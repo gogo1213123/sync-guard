@@ -1,0 +1,47 @@
+name: outpatient_diag
+description: 门诊诊断明细跨库同步（全部为模拟数据，与真实系统无关）
+
+source:
+  dsn: sqlite:///../data/source.db
+  table: src_visit_diag
+
+target:
+  dsn: sqlite:///../data/target.db
+  table: dwd_visit_diag
+
+# 业务主键（不是自增 ID）
+key: [visit_id, diag_seq]
+
+columns:
+  - row_id
+  - visit_id
+  - diag_seq
+  - patient_key
+  - dept_code
+  - diag_code
+  - diag_name
+  - visit_time
+  - doctor_hash
+  - amount
+  - gender
+  - visit_type
+  - region_code
+
+shard:
+  column: row_id
+  size: 5000
+
+page:
+  size: 1000
+  mode: keyset        # keyset | offset
+
+write:
+  mode: upsert        # upsert | insert
+  unique_key: true
+  tech_columns: true  # 目标端增加 _batch_id/_shard_no/_row_hash/_loaded_at
+  empty_source: abort # 源端为空时熔断，不清空目标
+
+commit:
+  mode: per_shard     # per_shard | single
+
+run_dir: ../runs

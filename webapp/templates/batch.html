@@ -1,0 +1,72 @@
+{% extends "base.html" %}
+{% block title %}批次 {{ b.batch_id }}{% endblock %}
+{% block content %}
+
+<section class="panel">
+  <h2>批次 {{ b.batch_id }}</h2>
+  <p>
+    <span class="badge s-{{ b.status }}">{{ b.status }}</span>
+    &nbsp; 分片 {{ b.total_shards }} &nbsp; 开始 {{ b.started_at }} &nbsp; 结束 {{ b.finished_at }}
+  </p>
+  <form method="post" action="/action/rollback/{{ b.batch_id }}"
+        onsubmit="return confirm('回滚会删除该批次写入的所有行，确定？')">
+    <button class="bad">回滚这一批</button>
+  </form>
+</section>
+
+<section class="panel">
+  <h2>分片进度</h2>
+  <table>
+    <thead><tr><th>分片</th><th>区间</th><th>状态</th><th>读</th><th>写</th><th style="width:32%">进度</th><th>数据提交时间</th></tr></thead>
+    <tbody>
+    {% for s in shards %}
+      <tr>
+        <td>{{ s.shard_no }}</td>
+        <td class="mono">{{ s.lo }} - {{ s.hi }}</td>
+        <td><span class="badge s-{{ s.status }}">{{ s.status }}</span></td>
+        <td>{{ "{:,}".format(s.rows_read or 0) }}</td>
+        <td>{{ "{:,}".format(s.rows_written or 0) }}</td>
+        <td><div class="bar"><i style="width: {{ s.pct }}%"></i></div></td>
+        <td class="mono">{{ s.data_at }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+
+<section class="panel">
+  <h2>四层对账 {% if passed is sameas true %}<span class="badge PASS">通过</span>{% elif passed is sameas false %}<span class="badge FAIL">不通过</span>{% endif %}</h2>
+  {% if recon %}
+  <table>
+    <thead><tr><th>层</th><th>结论</th><th>明细</th></tr></thead>
+    <tbody>
+    {% for r in recon %}
+      <tr>
+        <td class="mono">{{ r.layer }}</td>
+        <td><span class="badge {{ r.status }}">{{ r.status }}</span></td>
+        <td class="mono" style="word-break:break-all">{{ r.detail }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="hint">这一批还没做过对账。回到看板点「四层对账」。</p>
+  {% endif %}
+</section>
+
+<section class="panel">
+  <h2>审计事件</h2>
+  <table>
+    <thead><tr><th>时间</th><th>事件</th><th>详情</th></tr></thead>
+    <tbody>
+    {% for a in audit %}
+      <tr><td class="mono">{{ a.ts }}</td><td class="mono">{{ a.event }}</td><td>{{ a.detail or '' }}</td></tr>
+    {% else %}
+      <tr><td colspan="3" class="hint">无</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+
+<p><a href="/">← 返回看板</a></p>
+{% endblock %}

@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% block title %}{{ t.schema }}.{{ t.table }}{% endblock %}
+{% block content %}
+
+<section class="panel">
+  <h2>{{ t.schema }}.{{ t.table }} &nbsp;<span class="badge s-committed">{{ t.kind }}</span></h2>
+  <p class="hint">{{ t.comment or '（这张表没有表注释）' }}</p>
+  <p>精确行数 <strong>{{ "{:,}".format(rows) }}</strong> &nbsp; 大小 <strong>{{ t.size }}</strong>
+     &nbsp; 字段 <strong>{{ t.column_count }}</strong></p>
+</section>
+
+<section class="panel">
+  <h2>字段定义</h2>
+  <table>
+    <thead><tr><th>#</th><th>字段</th><th>类型</th><th>可空</th><th>默认值</th><th>注释</th></tr></thead>
+    <tbody>
+    {% for c in t.columns %}
+      <tr>
+        <td>{{ c.ordinal }}</td>
+        <td class="mono">{{ c.name }}</td>
+        <td class="mono">{{ c.type }}</td>
+        <td>{{ '是' if c.nullable == 'YES' else '否' }}</td>
+        <td class="mono">{{ c.default or '—' }}</td>
+        <td>{{ c.comment or '—' }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+
+<section class="panel">
+  <h2>索引</h2>
+  {% if indexes %}
+  <table>
+    <thead><tr><th>名称</th><th>定义</th></tr></thead>
+    <tbody>
+    {% for i in indexes %}
+      <tr><td class="mono">{{ i.indexname }}</td><td class="mono" style="word-break:break-all">{{ i.indexdef }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="hint">没有索引。</p>
+  {% endif %}
+</section>
+
+<p><a href="/catalog">← 返回目录</a></p>
+{% endblock %}

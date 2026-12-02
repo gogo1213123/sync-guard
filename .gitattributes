@@ -1,0 +1,8 @@
+# 统一换行：仓库内一律 LF，Windows 检出时也不自动改 CRLF
+* text=auto eol=lf
+
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.xlsx binary
+*.ico binary

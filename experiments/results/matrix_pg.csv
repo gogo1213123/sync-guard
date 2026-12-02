@@ -1,0 +1,7 @@
+﻿source_rows,target_rows,distinct_keys,duplicate_rows,missing_rows,id,title,commit,tech,mode,unique,action,rows_after_crash,reread_rows,recovery_seconds,can_locate,can_rollback
+30000,30000,30000,0,0,S1,单事务 · 无批次列 · 追加写,single,False,insert,False,full_rerun,0,30000,9.69,否,否
+30000,45000,30000,15000,0,S2,分片提交 · 无批次列 · 追加写,per_shard,False,insert,False,full_rerun,15000,30000,12.6,否,否
+30000,30000,30000,0,0,S3,分片提交 · 批次列 · 追加写,per_shard,True,insert,False,resume,15000,15000,7.13,是,是
+30000,30000,30000,0,0,S4,分片提交 · 批次列 · UPSERT,per_shard,True,upsert,True,resume,15000,15000,10.56,是,是
+30000,90000,30000,60000,0,S5,重复执行 3 次 · 追加写（无唯一键）,per_shard,True,insert,False,rerun_x3,-,90000,0,是,是
+30000,30000,30000,0,0,S6,重复执行 3 次 · UPSERT（唯一键）,per_shard,True,upsert,True,rerun_x3,-,90000,0,是,是

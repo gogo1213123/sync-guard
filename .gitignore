@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
+
+# 运行产物（可重新生成）
+data/
+runs/
+runs_pg/
+_tmp/
+experiments/_work/
+*.log
+
+# 本地凭据：绝不要提交
+local_env.ps1
+
+# PyCharm：只保留运行配置，其余是本机状态
+.idea/*
+!.idea/runConfigurations/
+.idea/.idea/

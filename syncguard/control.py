@@ -1,0 +1,142 @@
+"""控制面：批次登记、分片状态机、审计日志、对账结果。
+
+状态机：
+  batch: pending -> running -> committed | failed | rolled_back
+  shard: pending -> running -> data_committed -> committed | failed
+关键点：data_committed 与 committed 是两个事务。
+数据已落库但检查点未提交 = 崩溃后的"未知状态分片"，这正是恢复逻辑要处理的。
+"""
+from __future__ import annotations
+
+import datetime as _dt
+import json
+import uuid
+
+from syncguard.db import Db
+from syncguard.schema import CONTROL_DDL
+
+
+def now() -> str:
+    return _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+
+def new_batch_id() -> str:
+    return "B" + _dt.datetime.now(_dt.timezone.utc).strftime("%Y%m%dT%H%M%S") + "-" + uuid.uuid4().hex[:4]
+
+
+def ensure_control(db: Db) -> None:
+    for stmt in CONTROL_DDL:
+        db.execute(stmt)
+
+
+def audit(db: Db, batch_id: str | None, event: str, detail: str = "") -> None:
+    db.execute(
+        "INSERT INTO ctl_audit(event_id, ts, batch_id, event, detail) VALUES (?,?,?,?,?)",
+        (uuid.uuid4().hex, now(), batch_id, event, detail),
+    )
+
+
+def create_batch(db: Db, job: str, shards: list[dict], params: dict) -> str:
+    batch_id = new_batch_id()
+    with db.transaction():
+        db.execute(
+            "INSERT INTO ctl_batch(batch_id, job, status, started_at, total_shards, params) "
+            "VALUES (?,?,?,?,?,?)",
+            (batch_id, job, "running", now(), len(shards), json.dumps(params, ensure_ascii=False)),
+        )
+        for s in shards:
+            db.execute(
+                "INSERT INTO ctl_shard(batch_id, shard_no, lo, hi, status) VALUES (?,?,?,?,?)",
+                (batch_id, s["shard_no"], s["lo"], s["hi"], "pending"),
+            )
+    audit(db, batch_id, "BATCH_CREATED", f"shards={len(shards)}")
+    return batch_id
+
+
+def get_batch(db: Db, batch_id: str):
+    return db.one("SELECT * FROM ctl_batch WHERE batch_id=?", (batch_id,))
+
+
+def latest_batch(db: Db, job: str):
+    return db.one("SELECT * FROM ctl_batch WHERE job=? ORDER BY started_at DESC LIMIT 1", (job,))
+
+
+def set_batch_status(db: Db, batch_id: str, status: str, note: str | None = None) -> None:
+    fin = now() if status in ("committed", "failed", "rolled_back") else None
+    db.execute(
+        "UPDATE ctl_batch SET status=?, finished_at=COALESCE(?, finished_at), note=COALESCE(?, note) "
+        "WHERE batch_id=?",
+        (status, fin, note, batch_id),
+    )
+
+
+def list_shards(db: Db, batch_id: str) -> list[dict]:
+    return db.rows(
+        "SELECT * FROM ctl_shard WHERE batch_id=? ORDER BY shard_no", (batch_id,)
+    )
+
+
+def shard_begin(db: Db, batch_id: str, shard_no: int) -> None:
+    with db.transaction():
+        db.execute(
+            "UPDATE ctl_shard SET status='running', started_at=? WHERE batch_id=? AND shard_no=?",
+            (now(), batch_id, shard_no),
+        )
+
+
+def shard_data_committed(db: Db, batch_id: str, shard_no: int, rows_read: int, rows_written: int) -> None:
+    """数据事务提交后立即写入的中间态。与下一个事务之间是崩溃窗口。"""
+    with db.transaction():
+        db.execute(
+            "UPDATE ctl_shard SET status='data_committed', rows_read=?, rows_written=?, data_at=? "
+            "WHERE batch_id=? AND shard_no=?",
+            (rows_read, rows_written, now(), batch_id, shard_no),
+        )
+
+
+def shard_checkpoint(db: Db, batch_id: str, shard_no: int) -> None:
+    with db.transaction():
+        db.execute(
+            "UPDATE ctl_shard SET status='committed', finished_at=? WHERE batch_id=? AND shard_no=?",
+            (now(), batch_id, shard_no),
+        )
+
+
+def shard_fail(db: Db, batch_id: str, shard_no: int, error: str) -> None:
+    db.execute(
+        "UPDATE ctl_shard SET status='failed', error=?, finished_at=? WHERE batch_id=? AND shard_no=?",
+        (error[:2000], now(), batch_id, shard_no),
+    )
+
+
+def shard_summary(db: Db, batch_id: str) -> dict:
+    rows = db.rows(
+        "SELECT status, COUNT(*) AS n, COALESCE(SUM(rows_written),0) AS w "
+        "FROM ctl_shard WHERE batch_id=? GROUP BY status",
+        (batch_id,),
+    )
+    out = {"total": 0, "rows_written": 0}
+    for r in rows:
+        out[r["status"]] = r["n"]
+        out["total"] += r["n"]
+        out["rows_written"] += r["w"]
+    return out
+
+
+def save_recon(db: Db, batch_id: str, layers: list[dict]) -> None:
+    with db.transaction():
+        for layer in layers:
+            db.execute("DELETE FROM ctl_recon WHERE batch_id=? AND layer=?", (batch_id, layer["layer"]))
+            db.execute(
+                "INSERT INTO ctl_recon(batch_id, layer, status, detail, checked_at) VALUES (?,?,?,?,?)",
+                (batch_id, layer["layer"], layer["status"],
+                 json.dumps(layer.get("detail", {}), ensure_ascii=False, default=str), now()),
+            )
+
+
+def read_audit(db: Db, batch_id: str | None = None, limit: int = 50) -> list[dict]:
+    if batch_id:
+        return db.rows(
+            "SELECT * FROM ctl_audit WHERE batch_id=? ORDER BY ts DESC LIMIT ?", (batch_id, limit)
+        )
+    return db.rows("SELECT * FROM ctl_audit ORDER BY ts DESC LIMIT ?", (limit,))

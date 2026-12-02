@@ -1,0 +1,129 @@
+"""极薄的数据库访问层。
+
+默认后端 SQLite（源库、目标库各一个独立连接，模拟真实跨库场景），
+可选 PostgreSQL（同一套 SQL，仅占位符与事务控制不同）。
+刻意不引入 ORM：让 keyset 分页、分片事务边界、批次回滚这些
+关键动作在代码里一眼可见。
+"""
+from __future__ import annotations
+
+import contextlib
+import os
+import sqlite3
+from typing import Any, Sequence
+
+
+class DbError(RuntimeError):
+    pass
+
+
+class Db:
+    """一个 DSN 对应一个物理连接。源端与目标端必须是两个 Db 实例。"""
+
+    def __init__(self, dsn: str):
+        self.dsn = dsn
+        if dsn.startswith("sqlite:///"):
+            self.kind = "sqlite"
+            self.path = dsn[len("sqlite:///"):]
+            os.makedirs(os.path.dirname(os.path.abspath(self.path)), exist_ok=True)
+            self.conn = sqlite3.connect(self.path, isolation_level=None, timeout=30)
+            self.conn.row_factory = sqlite3.Row
+            self.conn.execute("PRAGMA journal_mode=WAL")
+            self.conn.execute("PRAGMA busy_timeout=30000")
+        elif dsn.startswith(("postgresql://", "postgres://")):
+            import psycopg2  # 可选依赖
+            self.kind = "postgres"
+            self.conn = psycopg2.connect(dsn)
+            # 与 sqlite 的 isolation_level=None 对齐：默认自动提交，
+            # 只有 transaction() 里才显式关掉。否则 DDL 会挂在隐式事务里不提交。
+            self.conn.autocommit = True
+        else:
+            raise DbError(f"不支持的 DSN：{dsn}")
+
+    # ---------- 基础操作 ----------
+    def _adapt(self, sql: str) -> str:
+        if self.kind == "postgres":
+            return sql.replace("?", "%s")
+        return sql
+
+    def execute(self, sql: str, params: Sequence[Any] = ()):
+        cur = self.conn.cursor()
+        q = self._adapt(sql)
+        # psycopg2 只要收到第二个参数就会做 % 展开。SQL 里带字面量 %（如 ILIKE '%x%'）
+        # 又传了空元组时会报 "unsupported format character"。空参数就不传。
+        if params:
+            cur.execute(q, tuple(params))
+        else:
+            cur.execute(q)
+        return cur
+
+    def executemany(self, sql: str, seq):
+        cur = self.conn.cursor()
+        cur.executemany(self._adapt(sql), [tuple(p) for p in seq])
+        return cur
+
+    def rows(self, sql: str, params: Sequence[Any] = ()) -> list[dict]:
+        cur = self.execute(sql, params)
+        cols = [d[0] for d in cur.description]
+        return [dict(zip(cols, r)) for r in cur.fetchall()]
+
+    def one(self, sql: str, params: Sequence[Any] = ()):
+        r = self.rows(sql, params)
+        return r[0] if r else None
+
+    def scalar(self, sql: str, params: Sequence[Any] = ()):
+        cur = self.execute(sql, params)
+        row = cur.fetchone()
+        return None if row is None else row[0]
+
+    def stream(self, sql: str, params: Sequence[Any] = ()):
+        """逐行游标（大表对账用，不把结果集读进内存）。"""
+        cur = self.execute(sql, params)
+        cols = [d[0] for d in cur.description]
+        for r in cur:
+            yield dict(zip(cols, r))
+
+    # ---------- 批量写 ----------
+    def bulk_write(self, prefix: str, suffix: str, ncols: int, seq, page_size: int = 2000) -> int:
+        """批量写入。prefix 形如 'INSERT INTO t (a,b)'，suffix 形如 'ON CONFLICT ... DO UPDATE ...'。
+
+        PostgreSQL 用 psycopg2 的 execute_values（每 2000 行一次往返），
+        比 executemany 快一个数量级；SQLite 用 executemany（在事务内已经很快）。
+        """
+        rows = [tuple(r) for r in seq]
+        if not rows:
+            return 0
+        if self.kind == "postgres":
+            from psycopg2.extras import execute_values
+            cur = self.conn.cursor()
+            execute_values(cur, f"{prefix} VALUES %s {suffix}".strip(), rows, page_size=page_size)
+            return len(rows)
+        cur = self.conn.cursor()
+        marks = ", ".join(["?"] * ncols)
+        cur.executemany(f"{prefix} VALUES ({marks}) {suffix}".strip(), rows)
+        return len(rows)
+
+    # ---------- 事务 ----------
+    @contextlib.contextmanager
+    def transaction(self):
+        """显式事务。SQLite 用 BEGIN IMMEDIATE 避免并发写升级时死锁。"""
+        if self.kind == "sqlite":
+            self.conn.execute("BEGIN IMMEDIATE")
+        else:
+            self.conn.autocommit = False
+        try:
+            yield self
+        except BaseException:
+            self.conn.rollback()
+            raise
+        else:
+            self.conn.commit()
+        finally:
+            if self.kind == "postgres":
+                self.conn.autocommit = True
+
+    def close(self):
+        try:
+            self.conn.close()
+        except Exception:
+            pass

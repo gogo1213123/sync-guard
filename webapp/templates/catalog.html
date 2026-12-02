@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+{% block title %}数仓目录{% endblock %}
+{% block content %}
+
+<section class="cards">
+  <div class="card"><div class="k">表数量</div><div class="v">{{ tables|length }}</div><div class="hint">public schema</div></div>
+  <div class="card"><div class="k">字段总数</div><div class="v">{{ total_cols }}</div><div class="hint">含技术列</div></div>
+  <div class="card"><div class="k">注释覆盖率</div><div class="v">{{ coverage }}%</div><div class="hint">{{ commented }} / {{ total_cols }} 个字段有注释</div></div>
+  <div class="card"><div class="k">最近快照</div><div class="v mono" style="font-size:13px">{{ latest.taken_at if latest else '—' }}</div><div class="hint">{{ '已留档' if latest else '还没有快照' }}</div></div>
+</section>
+
+<section class="panel">
+  <h2>结构漂移检测</h2>
+  <div class="actions" style="margin-bottom:12px">
+    <form method="post" action="/action/catalog">
+      <button>刷新快照并比对</button>
+    </form>
+    <span class="hint">第一次只留档；之后每次会跟上一个快照比，报出加列 / 删列 / 改类型 / 加表 / 删表</span>
+  </div>
+  {% if drift %}
+  <table>
+    <thead><tr><th>发现时间</th><th>变更</th><th>对象</th><th>字段</th><th>旧值</th><th>新值</th></tr></thead>
+    <tbody>
+    {% for x in drift %}
+      <tr>
+        <td class="mono">{{ x.detected_at }}</td>
+        <td><span class="badge {{ 's-failed' if 'REMOVED' in x.change_type else 's-running' }}">{{ x.change_type }}</span></td>
+        <td class="mono">{{ x.schema_name }}.{{ x.table_name }}</td>
+        <td class="mono">{{ x.column_name or '—' }}</td>
+        <td class="mono">{{ x.old_value or '—' }}</td>
+        <td class="mono">{{ x.new_value or '—' }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="hint">暂无结构变更记录。</p>
+  {% endif %}
+</section>
+
+<section class="panel">
+  <h2>表清单</h2>
+  <table>
+    <thead><tr><th>表</th><th>类型</th><th>行数(估)</th><th>大小</th><th>字段</th><th>注释</th><th>说明</th></tr></thead>
+    <tbody>
+    {% for t in tables %}
+      <tr>
+        <td><a class="mono" href="/catalog/{{ t.schema }}/{{ t.table }}">{{ t.schema }}.{{ t.table }}</a></td>
+        <td>{{ t.kind }}</td>
+        <td>{{ "{:,}".format(t.row_estimate) if t.row_estimate is not none else '—' }}</td>
+        <td>{{ t.size }}</td>
+        <td>{{ t.column_count }}</td>
+        <td>{{ t.commented_columns }}/{{ t.column_count }}</td>
+        <td class="hint">{{ t.comment or '（无注释）' }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  <p class="hint" style="margin-top:10px">行数是 PostgreSQL 统计信息里的估算值（reltuples），点表名可看精确行数与完整字段定义。</p>
+</section>
+
+{% endblock %}

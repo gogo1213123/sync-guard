@@ -1,0 +1,101 @@
+"""数据标准（码表）单元测试：SQLite 上就能跑，不依赖 PostgreSQL。"""
+import pytest
+
+from syncguard import standards
+from syncguard.db import Db
+from syncguard.schema import BUSINESS_COLUMNS
+from syncguard.simulator import generate
+
+
+def test_every_code_set_has_standard_no():
+    for s in standards.CODE_SETS:
+        assert s["standard_no"], s["set_code"]
+        assert s["standard_kind"] in ("国家标准", "卫生行业标准", "院内字典"), s["set_code"]
+        assert s["items"], s["set_code"]
+        codes = [i[0] for i in s["items"]]
+        assert len(codes) == len(set(codes)), f"{s['set_code']} 码值重复"
+
+
+def test_placeholder_set_is_marked_unverified():
+    """没核实的码表必须标「待核对」，不允许冒充已核实。"""
+    for s in standards.CODE_SETS:
+        if s["verified"] == "已核实":
+            continue
+        assert "待核对" in s["verified"] or "标准号" in s["verified"], s["set_code"]
+
+
+def test_field_standards_cover_all_business_columns():
+    cols = [f["column"] for f in standards.FIELD_STANDARDS]
+    assert cols == BUSINESS_COLUMNS
+    cov = standards.coverage()
+    assert cov["with_standard"] + cov["local"] == cov["total"]
+
+
+def test_seed_is_idempotent(make_job):
+    cfg = make_job(name="std")
+    db = Db(cfg.source_dsn)
+    n1 = standards.seed_standards(db)
+    n2 = standards.seed_standards(db)
+    assert n1 == n2
+    total = db.scalar("SELECT COUNT(*) FROM std_code_item")
+    assert total == n1
+    assert db.scalar("SELECT COUNT(*) FROM std_code_set") == len(standards.CODE_SETS)
+
+
+def test_clean_data_passes_and_unverified_is_warn(make_job):
+    cfg = make_job(name="clean")
+    src = Db(cfg.source_dsn)
+    generate(src, cfg.source_table, 500, dirty=0.0)
+    standards.seed_standards(src)
+    rep = standards.check_report(src, cfg.source_table)
+
+    by_col = {f["column"]: f for f in rep["fields"]}
+    assert by_col["gender"]["status"] == "PASS"
+    assert by_col["gender"]["rate"] == 100.0
+    assert by_col["region_code"]["status"] == "PASS"
+    # 标准码值还没核实：只统计，不能判 PASS 也不能判 FAIL
+    assert by_col["visit_type"]["status"] == "WARN"
+    assert rep["fail"] == 0
+
+
+def test_dirty_codes_are_caught(make_job):
+    cfg = make_job(name="dirty")
+    src = Db(cfg.source_dsn)
+    generate(src, cfg.source_table, 500, dirty=1.0)
+    standards.seed_standards(src)
+    rep = standards.check_report(src, cfg.source_table)
+
+    by_col = {f["column"]: f for f in rep["fields"]}
+    assert by_col["gender"]["status"] == "FAIL"
+    assert by_col["region_code"]["status"] == "FAIL"
+    assert rep["fail"] == 2
+    assert rep["unmatched_rows"] > 0
+    assert rep["unmatched_pct"] > 0
+    # 脏码要能给出样本，否则排查不了
+    assert by_col["gender"]["samples"] or by_col["region_code"]["samples"]
+
+
+def test_field_without_standard_is_skipped(make_job):
+    cfg = make_job(name="noset")
+    src = Db(cfg.source_dsn)
+    generate(src, cfg.source_table, 100)
+    standards.seed_standards(src)
+    rep = standards.check_report(src, cfg.source_table)
+    by_col = {f["column"]: f for f in rep["fields"]}
+    assert by_col["visit_id"]["status"] == "-"
+    assert by_col["dept_code"]["status"] == "-"
+
+
+def test_std_view_is_postgres_only(make_job):
+    cfg = make_job(name="view")
+    db = Db(cfg.source_dsn)
+    assert standards.ensure_std_view(db, cfg.source_table) is False
+
+
+def test_check_report_on_missing_table_does_not_raise(make_job):
+    cfg = make_job(name="missing")
+    db = Db(cfg.source_dsn)
+    standards.seed_standards(db)
+    rep = standards.check_report(db, "no_such_table")
+    assert rep["fail"] == 0
+    assert all(f["status"] in ("INFO", "-") for f in rep["fields"])

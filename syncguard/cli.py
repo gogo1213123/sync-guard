@@ -1,0 +1,281 @@
+"""命令行入口。"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+
+from syncguard import control, engine
+from syncguard import preflight as pf
+from syncguard import standards
+from syncguard import reconcile as rc
+from syncguard.config import ConfigError, load_job
+from syncguard.db import Db
+from syncguard.schema import apply_comments, source_comment_map, target_comment_map
+from syncguard.simulator import generate
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def _checks(checks: list[dict]) -> list[str]:
+    return [f"  [{c['level']:<4}] {c['code']:<7} {c['message']}" for c in checks]
+
+
+def cmd_init(a):
+    cfg = load_job(a.job)
+    engine.init_all(cfg, force=a.force)
+    print(f"已初始化：")
+    print(f"  源端 {cfg.source_dsn} / {cfg.source_table}")
+    print(f"  目标端 {cfg.target_dsn} / {cfg.target_table}")
+    return 0
+
+
+def cmd_gen(a):
+    cfg = load_job(a.job)
+    src = Db(cfg.source_dsn)
+    if not a.append:
+        try:
+            src.execute(f"DELETE FROM {cfg.source_table}")
+        except Exception:
+            pass  # 表还不存在
+    n = generate(src, cfg.source_table, a.rows, a.seed, dirty=a.dirty)
+    print(f"已生成 {n} 行模拟数据 -> {cfg.source_table}")
+    if a.dirty > 0:
+        print(f"  其中约 {a.dirty * 100:.0f}% 的行注入了非国标码值（性别/行政区划），用于验证码表校验")
+    return 0
+
+
+def cmd_preflight(a):
+    cfg = load_job(a.job)
+    checks = pf.preflight(cfg)
+    print(f"预检：{cfg.name}")
+    for line in _checks(checks):
+        print(line)
+    fails = [c for c in checks if c["level"] == "FAIL"]
+    print("结论：" + ("不通过，禁止跑批" if fails else "通过"))
+    return 2 if fails else 0
+
+
+def cmd_run(a):
+    cfg = load_job(a.job)
+    fault = None if a.fault in (None, "", "none") else a.fault
+    try:
+        stats = engine.run(cfg, batch_id=a.batch, fault=fault, fault_shard=a.fault_shard)
+    except engine.EmptySource as e:
+        print(f"[熔断] {e}")
+        return 5
+    except engine.InjectedCrash as e:
+        print(f"[崩溃] {e}")
+        return 3
+    print("统计：" + json.dumps(stats, ensure_ascii=False))
+    return 0
+
+
+def cmd_status(a):
+    cfg = load_job(a.job)
+    tgt = Db(cfg.target_dsn)
+    control.ensure_control(tgt)
+    b = control.get_batch(tgt, a.batch) if a.batch else control.latest_batch(tgt, cfg.name)
+    if not b:
+        print("没有批次记录")
+        return 1
+    print(f"批次 {b['batch_id']}  状态={b['status']}  开始={b['started_at']}  结束={b['finished_at'] or '-'}")
+    print(f"{'分片':<5}{'区间':<20}{'状态':<16}{'读':>7}{'写':>7}")
+    for s in control.list_shards(tgt, b["batch_id"]):
+        print(f"{s['shard_no']:<5}{str(s['lo'])+'-'+str(s['hi']):<20}{s['status']:<16}"
+              f"{s['rows_read']:>7}{s['rows_written']:>7}")
+    sm = control.shard_summary(tgt, b["batch_id"])
+    print("汇总：" + ", ".join(f"{k}={v}" for k, v in sm.items()))
+    aud = control.read_audit(tgt, b["batch_id"], limit=8)
+    if aud:
+        print("最近事件：")
+        for ev in reversed(aud):
+            print(f"  {ev['ts']}  {ev['event']:<22} {ev['detail'] or ''}")
+    return 0
+
+
+def cmd_reconcile(a):
+    cfg = load_job(a.job)
+    res = rc.reconcile(cfg, batch_id=a.batch)
+    for line in rc.report_lines(res):
+        print(line)
+    print(f"报告：{os.path.join(cfg.run_dir, res['batch_id'], 'recon.json')}")
+    return 0 if res["passed"] else 1
+
+
+def cmd_rollback(a):
+    cfg = load_job(a.job)
+    n = engine.rollback(cfg, a.batch, dry_run=a.dry_run)
+    verb = "将删除" if a.dry_run else "已删除"
+    print(f"{verb} {n} 行（批次 {a.batch}）")
+    return 0
+
+
+def cmd_comment(a):
+    cfg = load_job(a.job)
+    src, tgt = Db(cfg.source_dsn), Db(cfg.target_dsn)
+    n = apply_comments(src, source_comment_map(cfg)) + apply_comments(tgt, target_comment_map(cfg))
+    if n == 0:
+        print("当前后端不支持原生表/字段注释（SQLite），未做任何修改；请用 PostgreSQL 作业配置")
+    else:
+        print(f"已写入 {n} 条注释（表 + 字段）")
+    return 0
+
+
+def cmd_std(a):
+    cfg = load_job(a.job)
+    tgt = Db(cfg.target_dsn)
+    if a.do in ("seed", "all"):
+        n = standards.seed_standards(tgt)
+        print(f"码表已写入目标库：{len(standards.CODE_SETS)} 张码表 / {n} 条码值")
+    if a.do in ("view", "all"):
+        ok = standards.ensure_std_view(tgt, cfg.target_table, cfg.tech_columns)
+        if ok:
+            print(f"标准视图已创建：{standards.STD_VIEW}")
+        else:
+            print("当前后端是 SQLite，不支持 CREATE OR REPLACE VIEW，已跳过视图")
+    if a.do in ("check", "all"):
+        rep = standards.check_report(tgt, cfg.target_table)
+        for line in standards.report_lines(rep):
+            print(line)
+        return 0 if rep["fail"] == 0 else 1
+    return 0
+
+
+def cmd_demo(a):
+    cfg = load_job(a.job)
+    print("=" * 68)
+    print("演示：崩溃 → 恢复 → 对账 → 篡改被抓住 → 按批次回滚")
+    print("=" * 68)
+
+    engine.init_all(cfg, force=True)
+    src = Db(cfg.source_dsn)
+    n = generate(src, cfg.source_table, a.rows, 42)
+    print(f"\n① 生成模拟数据 {n} 行，切分 {max(1, (n + cfg.shard_size - 1)//cfg.shard_size)} 个分片")
+    checks = pf.preflight(cfg)
+    print("   预检：" + "; ".join(f"{c['code']}={c['level']}" for c in checks))
+
+    print("\n② 跑到分片 3、数据事务提交后直接杀进程（模拟真实崩溃）")
+    proc = subprocess.run(
+        [sys.executable, "-m", "syncguard", "run", "--job", cfg.path,
+         "--fault", "hard-exit", "--fault-shard", "3"],
+        cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    for line in (proc.stdout or "").strip().splitlines():
+        print("   " + line)
+    tgt = Db(cfg.target_dsn)
+    b = control.latest_batch(tgt, cfg.name)
+    landed = tgt.scalar(f"SELECT COUNT(*) FROM {cfg.target_table} WHERE _batch_id=?", (b["batch_id"],))
+    print(f"   子进程退出码={proc.returncode}（4=被强杀）  批次状态={b['status']}  已落库={landed} 行")
+    for s in control.list_shards(tgt, b["batch_id"]):
+        print(f"     分片{s['shard_no']:<2} {s['status']:<15} 写{s['rows_written']:>6}")
+
+    print("\n③ 恢复：同一个批次号继续跑（检查点缺失的分片会被识别并清理残行）")
+    proc = subprocess.run(
+        [sys.executable, "-m", "syncguard", "run", "--job", cfg.path, "--batch", b["batch_id"]],
+        cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    for line in (proc.stdout or "").strip().splitlines():
+        print("   " + line)
+    total = tgt.scalar(f"SELECT COUNT(*) FROM {cfg.target_table} WHERE _batch_id=?", (b["batch_id"],))
+    print(f"   恢复后本批行数={total}")
+
+    print("\n④ 四层对账")
+    res = rc.reconcile(cfg, batch_id=b["batch_id"])
+    for line in rc.report_lines(res):
+        print("   " + line)
+
+    print("\n⑤ 人为删除 3 行后重新对账（模拟下游误操作/部分丢失）")
+    victims = tgt.rows(
+        f"SELECT {', '.join(cfg.key)} FROM {cfg.target_table} WHERE _batch_id=? LIMIT 3",
+        (b["batch_id"],))
+    cond = " AND ".join(f"{k}=?" for k in cfg.key)
+    with tgt.transaction():
+        for r in victims:
+            tgt.execute(f"DELETE FROM {cfg.target_table} WHERE {cond} AND _batch_id=?",
+                        [r[k] for k in cfg.key] + [b["batch_id"]])
+    res2 = rc.reconcile(cfg, batch_id=b["batch_id"], write_report=False)
+    for line in rc.report_lines(res2):
+        print("   " + line)
+
+    print("\n⑥ 按批次回滚")
+    deleted = engine.rollback(cfg, b["batch_id"])
+    left = tgt.scalar(f"SELECT COUNT(*) FROM {cfg.target_table}")
+    print(f"   已删除 {deleted} 行，目标表剩余 {left} 行")
+    print("\n演示结束。")
+    return 0
+
+
+def build_parser():
+    p = argparse.ArgumentParser(prog="syncguard", description="医疗数据同步可靠性保障平台（演示版）")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    def common(sp):
+        sp.add_argument("--job", required=True, help="作业配置 YAML 路径")
+
+    sp = sub.add_parser("init", help="建表（目标端 + 控制面）")
+    common(sp); sp.add_argument("--force", action="store_true", help="删表重建")
+    sp.set_defaults(func=cmd_init)
+
+    sp = sub.add_parser("gen", help="生成模拟数据到源端")
+    common(sp); sp.add_argument("--rows", type=int, default=30000)
+    sp.add_argument("--seed", type=int, default=42)
+    sp.add_argument("--append", action="store_true", help="保留源端已有数据")
+    sp.add_argument("--dirty", type=float, default=0.01,
+                    help="注入非国标码值的比例，默认 0.01；传 0 生成全合规数据")
+    sp.set_defaults(func=cmd_gen)
+
+    sp = sub.add_parser("preflight", help="跑批前预检")
+    common(sp); sp.set_defaults(func=cmd_preflight)
+
+    sp = sub.add_parser("run", help="执行同步")
+    common(sp)
+    sp.add_argument("--batch", help="恢复指定批次（缺省=新建批次）")
+    sp.add_argument("--fault", choices=["none", "hard-exit", "crash"], default="none")
+    sp.add_argument("--fault-shard", type=int, default=3)
+    sp.set_defaults(func=cmd_run)
+
+    sp = sub.add_parser("status", help="查看批次与分片状态")
+    common(sp); sp.add_argument("--batch")
+    sp.set_defaults(func=cmd_status)
+
+    sp = sub.add_parser("reconcile", help="四层对账")
+    common(sp); sp.add_argument("--batch")
+    sp.set_defaults(func=cmd_reconcile)
+
+    sp = sub.add_parser("rollback", help="按批次回滚")
+    common(sp); sp.add_argument("--batch", required=True)
+    sp.add_argument("--dry-run", action="store_true")
+    sp.set_defaults(func=cmd_rollback)
+
+    sp = sub.add_parser("std", help="数据标准：写入国标码表 / 建标准视图 / 码表校验")
+    common(sp)
+    sp.add_argument("--do", choices=["seed", "view", "check", "all"], default="all",
+                    help="seed=写入码表 / view=建标准化视图 / check=码表校验 / all=全部")
+    sp.set_defaults(func=cmd_std)
+
+    sp = sub.add_parser("comment", help="给所有表和字段写注释（仅 PostgreSQL）")
+    common(sp); sp.set_defaults(func=cmd_comment)
+
+    sp = sub.add_parser("demo", help="端到端演示")
+    common(sp); sp.add_argument("--rows", type=int, default=30000)
+    sp.set_defaults(func=cmd_demo)
+    return p
+
+
+def main(argv=None) -> int:
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+    args = build_parser().parse_args(argv)
+    try:
+        return args.func(args)
+    except ConfigError as e:
+        print(f"配置错误：{e}")
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

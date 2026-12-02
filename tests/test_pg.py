@@ -1,0 +1,105 @@
+"""PostgreSQL 端到端回归（默认跳过，没配环境变量就不跑）。
+
+一次性准备（用管理员账号执行）：
+
+    CREATE ROLE syncguard LOGIN PASSWORD '你的本地口令';
+    CREATE DATABASE syncguard_src OWNER syncguard;
+    CREATE DATABASE syncguard_dst OWNER syncguard;
+
+运行：
+
+    $env:SYNCGUARD_PG_SRC = 'postgresql://syncguard:口令@127.0.0.1:5432/syncguard_src'
+    $env:SYNCGUARD_PG_DST = 'postgresql://syncguard:口令@127.0.0.1:5432/syncguard_dst'
+    python -m pytest tests/test_pg.py -v
+"""
+import os
+import uuid
+
+import pytest
+import yaml
+
+from syncguard import control, engine
+from syncguard.config import load_job
+from syncguard.db import Db
+from syncguard.reconcile import reconcile
+from syncguard.simulator import generate
+
+SRC = os.environ.get("SYNCGUARD_PG_SRC")
+DST = os.environ.get("SYNCGUARD_PG_DST")
+pytestmark = pytest.mark.skipif(
+    not (SRC and DST), reason="未设置 SYNCGUARD_PG_SRC / SYNCGUARD_PG_DST")
+
+PROJECT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+COLUMNS = ["row_id", "visit_id", "diag_seq", "patient_key", "dept_code",
+           "diag_code", "diag_name", "visit_time", "doctor_hash", "amount"]
+
+
+@pytest.fixture()
+def pg_job():
+    root = os.path.join(PROJECT, "_tmp", "pg", uuid.uuid4().hex[:8])
+    os.makedirs(root, exist_ok=True)
+    cfg = {
+        "name": "pg_" + uuid.uuid4().hex[:6],
+        "source": {"dsn": SRC, "table": "src_visit_diag"},
+        "target": {"dsn": DST, "table": "dwd_visit_diag"},
+        "key": ["visit_id", "diag_seq"],
+        "columns": COLUMNS,
+        "shard": {"column": "row_id", "size": 500},
+        "page": {"size": 200, "mode": "keyset"},
+        "write": {"mode": "upsert", "unique_key": True, "tech_columns": True,
+                  "empty_source": "abort"},
+        "commit": {"mode": "per_shard"},
+        "run_dir": os.path.join(root, "runs"),
+    }
+    path = os.path.join(root, "job.yaml")
+    with open(path, "w", encoding="utf-8") as f:
+        yaml.safe_dump(cfg, f, allow_unicode=True, sort_keys=False)
+    return load_job(path)
+
+
+def test_pg_crash_resume_and_reconcile(pg_job):
+    engine.init_all(pg_job, force=True)
+    src = Db(pg_job.source_dsn)
+    generate(src, pg_job.source_table, 2000)
+
+    with pytest.raises(engine.InjectedCrash):
+        engine.run(pg_job, fault="crash", fault_shard=2, log=lambda *a: None)
+
+    tgt = Db(pg_job.target_dsn)
+    batch = control.latest_batch(tgt, pg_job.name)
+    landed = tgt.scalar(
+        f"SELECT COUNT(*) FROM {pg_job.target_table} WHERE _batch_id=?", (batch["batch_id"],))
+    assert landed == 1000          # 分片1 已提交 + 分片2 数据已落库
+
+    engine.run(pg_job, batch_id=batch["batch_id"], log=lambda *a: None)
+    total = tgt.scalar(f"SELECT COUNT(*) FROM {pg_job.target_table}")
+    assert total == 2000
+    assert reconcile(pg_job, write_report=False)["passed"]
+
+
+def test_pg_upsert_rerun_is_idempotent(pg_job):
+    engine.init_all(pg_job, force=True)
+    generate(Db(pg_job.source_dsn), pg_job.source_table, 1000)
+    engine.run(pg_job, log=lambda *a: None)
+    engine.run(pg_job, log=lambda *a: None)
+    tgt = Db(pg_job.target_dsn)
+    assert tgt.scalar(f"SELECT COUNT(*) FROM {pg_job.target_table}") == 1000
+
+def test_pg_all_tables_and_columns_have_comments(pg_job):
+    """重建表后，表和字段注释必须自动补齐（不依赖手工补丁）。"""
+    engine.init_all(pg_job, force=True)
+    tgt = Db(pg_job.target_dsn)
+
+    no_table_comment = tgt.rows(
+        "select c.relname as t from pg_class c "
+        "join pg_namespace n on n.oid=c.relnamespace "
+        "where n.nspname='public' and c.relkind='r' and obj_description(c.oid) is null")
+    assert not no_table_comment, f"这些表没有注释：{no_table_comment}"
+
+    missing = tgt.rows(
+        "select c.relname as t, count(*) filter (where col_description(a.attrelid, a.attnum) is null) as miss "
+        "from pg_class c join pg_namespace n on n.oid=c.relnamespace "
+        "join pg_attribute a on a.attrelid=c.oid and a.attnum>0 and not a.attisdropped "
+        "where n.nspname='public' and c.relkind='r' group by 1")
+    assert missing, "没有找到任何表"
+    assert all(r["miss"] == 0 for r in missing), f"存在缺注释的字段：{missing}"

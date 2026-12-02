@@ -1,0 +1,8 @@
+PyYAML>=6.0
+FastAPI>=0.110
+uvicorn>=0.27
+python-multipart>=0.0.9
+# 可选：连接 PostgreSQL 时才需要
+# psycopg2-binary>=2.9
+# 测试
+pytest>=8.0

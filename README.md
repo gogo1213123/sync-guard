@@ -1,0 +1,244 @@
+# 医疗数据同步可靠性保障平台（sync-guard）
+
+![tests](https://github.com/gogo1213123/sync-guard/actions/workflows/tests.yml/badge.svg)
+
+一个针对**跨库批量同步**的可运行 Demo：解决"不丢、不重、可续跑、可追责"。
+
+需求不是编的：来自一段医疗 ETL 实习中反复出现 13 周的真实故障——
+断点漂移、数据与断点不同事务、无幂等、无对账、批次无法归因、源端空表静默清空。
+本仓库把这些故障抽象成可复现的实验，再给出可验证的解法。
+
+> 所有数据由程序生成，不包含任何真实医院、患者、表结构或连接信息。
+
+---
+
+## 主目标：PostgreSQL
+
+这个组件是为 PostgreSQL 写的跨库同步：源库、目标库是**两个独立 database**，两条独立连接，
+没有跨库事务——和真实生产环境的约束一致。
+
+一次性准备（用管理员账号执行，仅本地演示用）：
+
+```sql
+CREATE ROLE syncguard LOGIN PASSWORD '<自定一个本地口令>';   -- 只在本机 demo 用，别写进仓库
+CREATE DATABASE syncguard_src OWNER syncguard;
+CREATE DATABASE syncguard_dst OWNER syncguard;
+```
+
+```powershell
+cd <项目目录>
+. .\local_env.ps1                                   # PGPASSWORD + 两个 DSN（该文件已 gitignore）
+python -m pytest tests/test_pg.py -v                # PG 端到端回归
+python -m syncguard demo --job jobs/outpatient_diag_pg.yaml --rows 20000
+python experiments/run_matrix.py --backend pg       # 六场景矩阵（PG 版）
+```
+
+已在 **PostgreSQL 18.4** 实测：崩溃→恢复→对账→回滚全流程通过，
+六个场景的数字与 SQLite 侧完全一致（见 `experiments/results/matrix_pg.md`）。
+
+---
+
+## 没有 PostgreSQL？走 SQLite 降级路径
+
+SQLite 是 Python 解释器自带的嵌入式库（`import sqlite3`），**不需要安装**。
+保留它只是为了：没装 PG 的机器、以及 CI 上也能跑测试和演示。
+
+```powershell
+python -m pytest
+python -m syncguard demo --job jobs/outpatient_diag.yaml --rows 20000
+```
+
+两者共用同一套引擎，只有连接层不同（`syncguard/db.py`）。
+## 可视化看板
+
+```powershell
+python run_web.py        # 或 PyCharm 运行配置「⑨ 启动可视化」
+```
+
+浏览器打开 <http://127.0.0.1:5000>；接口文档（FastAPI 自动生成）在 <http://127.0.0.1:5000/docs>。
+
+![看板](docs/screenshots/dashboard.png)
+
+![批次详情](docs/screenshots/batch.png)
+
+![数据标准](docs/screenshots/standards.png)
+
+看板上的六个按钮——生成数据、执行同步、四层对账、注入崩溃、恢复未完成批次、清空数据——
+调用的都是 `syncguard` 包里同一套函数，界面本身不含业务逻辑。
+「注入崩溃」走的是进程内异常（`fault=crash`），不会杀掉 Web 服务；
+命令行里的 `--fault hard-exit` 才是真的 `os._exit`。
+### 表与字段注释
+
+业务表、控制面、码表、目录四类对象共 11 张表、121 个字段全部带中文注释，Navicat 设计表视图直接可见：
+
+```powershell
+python -m syncguard comment --job jobs/outpatient_diag_pg.yaml
+```
+
+`init` 建表时也会自动写入注释，重建表不会丢。SQLite 没有原生的表和列注释机制，
+该命令在 SQLite 上会跳过并提示——这不是缺陷，是两种数据库的能力差异。
+
+---
+
+## 数据标准（码表）
+
+码表不是"随便找几个码值写进去"，每条都必须能追溯到标准号：
+
+| 码表 | 标准号 | 标准性质 | 核实状态 |
+|---|---|---|---|
+| 性别 `GENDER` | GB/T 2261.1-2003 | 国家标准 | 已核实（全量 4 条） |
+| 就诊类型 `VISIT_TYPE` | WS/T 364-2023 | 卫生行业标准 | **待核对**（码值占位，不参与判定） |
+| 疾病诊断 `DIAG_ICD10` | GB/T 14396-2016 | 国家标准 | 已核实（标准号，仅示例条目） |
+| 行政区划 `REGION` | GB/T 2260 | 国家标准 | 已核实（标准号，仅示例条目） |
+
+同样重要的一点：**不是所有字段都有国标**。就诊流水号、患者主索引、医生工号、院内科室编码
+从来就没有全国统一码，只能是院内字典。仓库把这 13 个字段逐个登记了"有标准 / 院内自定义"，
+不假装它们有国标（见 `syncguard/standards.py` 的 `FIELD_STANDARDS`）。
+
+```powershell
+python main.py std --job jobs/outpatient_diag_pg.yaml --do all
+```
+
+- `--do seed` 写入码表（幂等，重复执行不产生重复行）
+- `--do view` 建/刷新标准化视图 `v_dwd_visit_diag_std`（码值 → 标准名称 + 命中标记）
+- `--do check` 码表校验：PASS / WARN / FAIL 三档
+- 看板页面：<http://127.0.0.1:5000/standards>
+
+**一个刻意的设计**：演示数据默认注入 1% 非国标码值（`--dirty 0.01`），
+所以典型结果是 **四层对账全 PASS，同时码表校验 FAIL 2 项**——同步没错，是上游数据脏。
+跑批成功不等于数据可用，这两件事必须分开看。
+
+细节与踩坑（临床版 ICD 差异、区划码≠机构码、码表版本管理）见
+[docs/data_standards.md](docs/data_standards.md)；
+码表还没核实完的条目，按 [docs/standard_lookup_checklist.md](docs/standard_lookup_checklist.md)
+的清单逐条核对，再用 `tools/import_standard.py` 导入。
+
+---
+
+## 核心机制
+
+```
+源库 ──keyset 分页──> 抽取 ──写入(带批次列)──> 目标库
+                         │                        │
+                         └──> 控制面 ctl_* 表 <───┘
+                              批次 / 分片状态 / 审计 / 对账结果
+```
+
+**1. 每个分片两个提交点**
+
+```
+T1  置分片 running
+T2  写数据 ──────────────── 提交（数据已落库）
+     ← 崩溃窗口：数据在，检查点没写
+T3  置分片 data_committed
+T4  置分片 committed
+```
+
+崩溃后能识别出"状态是 running 但库里有 5000 行"的分片，这就是"未知状态分片"。
+
+**2. 目标端每行带身份**
+
+`_batch_id`、`_shard_no`、`_row_hash`、`_loaded_at`。
+有了它，才能回答"这批数据是哪次跑出来的""按批次回滚要删哪些行"。
+
+**3. 两种恢复策略（按写模式区分）**
+
+| 写模式 | 恢复动作 | 为什么 |
+|---|---|---|
+| `insert`（追加） | 先按 `(_batch_id,_shard_no)` 删残行，再重写 | 追加写不幂等，必须清理 |
+| `upsert` | 直接重写，不删 | 结果相同；删除反而可能删掉被本批覆盖的旧行 |
+
+**4. 四层对账（只查行数是假对账）**
+
+| 层 | 查什么 | 能抓什么 |
+|---|---|---|
+| L1 提交状态 | 批次与全部分片是否 committed | 作业"看起来成功"但分片没走完 |
+| L2 行数 | 源端分片范围行数 vs 目标端本批行数 | 丢数、重复写入 |
+| L3 主键集合 | 主键多重集合差异（目标端全表口径） | 跨批次重复、键错位 |
+| L4 内容指纹 | 目标端按业务列**重算** md5 后比对 | 行数对、主键对，但字段被改 |
+
+L4 刻意**不信任** `_row_hash` 列本身：它用业务列重算，再顺带比对
+`_row_hash` 是否与内容一致。否则改数据不改 hash 就能骗过对账。
+
+---
+
+## 实验矩阵（真实跑出来的数）
+
+30000 行、分片 5000 行、在第 3 个分片**数据提交后**强杀进程：
+
+| 场景 | 设计 | 崩溃后已落库 | 恢复动作 | 恢复重读行 | 最终行数 | 重复行 | 缺失行 | 可按批次定位 | 可按批次回滚 |
+|---|---|---:|---|---:|---:|---:|---:|:---:|:---:|
+| S1 | 单事务 · 无批次列 · 追加写 | 0 | 重跑全量 | 30000 | 30000 | 0 | 0 | 否 | 否 |
+| S2 | 分片提交 · 无批次列 · 追加写 | 15000 | 重跑全量 | 30000 | 45000 | **15000** | 0 | 否 | 否 |
+| S3 | 分片提交 · 批次列 · 追加写 | 15000 | 断点续跑 | **15000** | 30000 | 0 | 0 | 是 | 是 |
+| S4 | 分片提交 · 批次列 · UPSERT | 15000 | 断点续跑 | **15000** | 30000 | 0 | 0 | 是 | 是 |
+| S5 | 重复执行 3 次 · 追加写（无唯一键） | - | 连续跑 3 次 | 90000 | 90000 | **60000** | 0 | 是 | 是 |
+| S6 | 重复执行 3 次 · UPSERT（唯一键） | - | 连续跑 3 次 | 90000 | 30000 | 0 | 0 | 是 | 是 |
+
+复跑：`python experiments/run_matrix.py`，结果写入 `experiments/results/`。
+
+**怎么读这张表**
+
+- S1 说明"单事务"不是安全，是**把风险推迟**：崩溃后一行不剩，还得全量重来；而且没有进度记录，不知道跑到哪。
+- S2 是最常见的现场：分片提交有进度，但**没有身份**，重跑就是 15000 行重复。
+- S3 和 S4 用**同一个崩溃点**做到 0 丢 0 重，恢复只重读 15000 行而不是 30000。
+- S5/S6 说明幂等不靠自觉：**没有唯一键，跑三次就是三倍数据**。
+
+---
+
+## 已知边界（v1 没做，以及为什么）
+
+| 限制 | 原因 | 后续 |
+|---|---|---|
+| 原地 UPSERT 会改写 `_batch_id` | 回滚只能删"最后写过它"的批次，无法还原被覆盖的旧值 | 加 `_first_batch_id` 或 before-image 表 |
+| 不支持"先清空再写入" | 那正是源端空表静默清空目标的原因（源端为空时熔断） | 若必须支持，需配合快照重命名 |
+| 只支持单进程 | 演示聚焦崩溃恢复，不涉及并发调度 | 可用 `ctl_shard` 行锁做多进程抢占 |
+| 不做 CDC / 增量水位线 | 先证明"同步可靠"，再谈"同步实时" | 二期 |
+| SQLite 单机 | 零依赖、可复现 | — |
+| PG 对账用客户端游标 | `Db.stream` 在 PG 上是 fetchall，亿级表会把结果集读进内存 | 换 server-side cursor（named cursor） |
+
+---
+
+## 与公司工作的边界
+
+- 不含任何公司源码、表名、字段名、连接串、账号
+- 不含任何真实患者或业务数据；模拟数据由 `syncguard/simulator.py` 生成
+- 只借用"问题定义"，不借用实现
+- 本目录可独立对外演示
+
+---
+
+## 目录
+
+```
+./  （仓库根目录）
+├─ main.py               命令行入口（PyCharm / 命令行都从它开始）
+├─ run_web.py            看板启动入口
+├─ webapp/               可视化看板（FastAPI + Jinja2）
+├─ syncguard/            核心代码
+│  ├─ db.py              连接与事务（SQLite / PostgreSQL）
+│  ├─ schema.py          源/目标/控制面建表语句
+│  ├─ control.py         批次登记、分片状态机、审计
+│  ├─ extract.py         分片规划 + keyset/offset 分页
+│  ├─ load.py            批次列写入 + UPSERT + 行指纹
+│  ├─ engine.py          执行、两个提交点、崩溃恢复、回滚
+│  ├─ reconcile.py       四层对账
+│  ├─ preflight.py       跑批前预检
+│  ├─ standards.py       数据标准：国标码表 / 字段对照 / 码表校验
+│  ├─ catalog.py         数仓目录：元数据扫描 / 快照 / 结构漂移
+│  ├─ simulator.py       模拟数据
+│  └─ cli.py             命令行
+├─ jobs/
+│  ├─ outpatient_diag.yaml       SQLite 版作业配置
+│  └─ outpatient_diag_pg.yaml    PostgreSQL 版作业配置
+├─ tools/
+│  └─ import_standard.py 标准码值导入器（CSV/XLSX → std_code_item，支持 dry-run）
+├─ tests/                22 个 SQLite 测试 + 3 个 PG 测试（未配环境变量时自动跳过）
+├─ experiments/          对照实验矩阵（SQLite / PG 两套结果）
+├─ local_env.ps1         PG 环境变量（gitignored）
+├─ docs/design.md        设计说明与面试讲解
+├─ docs/data_standards.md 数据标准说明（哪些字段有国标、哪些没有）
+├─ docs/standard_lookup_checklist.md 待核对标准的核对清单与导入流程
+├─ .github/workflows/    CI：每次 push 自动跑测试
+└─ LICENSE               MIT
+```

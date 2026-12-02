@@ -1,0 +1,75 @@
+{% extends "base.html" %}
+{% block content %}
+
+<section class="cards">
+  <div class="card">
+    <div class="k">源表行数</div>
+    <div class="v">{{ "{:,}".format(src_rows) }}</div>
+    <div class="hint">{{ src_table }}</div>
+  </div>
+  <div class="card">
+    <div class="k">目标表行数</div>
+    <div class="v">{{ "{:,}".format(tgt_rows) }}</div>
+    <div class="hint">{{ tgt_table }}</div>
+  </div>
+  <div class="card">
+    <div class="k">最新批次</div>
+    <div class="v mono" style="font-size:14px">{{ latest.batch_id if latest else '—' }}</div>
+    <div class="hint">
+      {% if latest %}<span class="badge s-{{ latest.status }}">{{ latest.status }}</span>{% else %}还没有批次{% endif %}
+    </div>
+  </div>
+  <div class="card">
+    <div class="k">最新对账</div>
+    <div class="v {% if passed is sameas true %}ok{% elif passed is sameas false %}bad{% endif %}"
+         style="color:{% if passed is sameas true %}var(--ok){% elif passed is sameas false %}var(--bad){% else %}var(--muted){% endif %}">
+      {% if passed is sameas true %}PASS{% elif passed is sameas false %}FAIL{% else %}—{% endif %}
+    </div>
+    <div class="hint">L1~L4 四层</div>
+  </div>
+</section>
+
+<section class="panel">
+  <h2>操作</h2>
+  <div class="actions">
+    <form method="post" action="/action/gen">
+      <input name="rows" value="30000" size="6" title="行数"> 行
+      <input name="seed" value="42" size="3" title="随机种子">
+      <input name="dirty" value="0.01" size="3" title="注入非国标码值的比例"> 脏码率
+      <button>生成数据</button>
+    </form>
+    <form method="post" action="/action/run"><button>执行同步</button></form>
+    <form method="post" action="/action/reconcile"><button>四层对账</button></form>
+    <form method="post" action="/action/crash"><button class="warn">注入崩溃（分片3）</button></form>
+    <form method="post" action="/action/resume"><button>恢复未完成批次</button></form>
+    <form method="post" action="/action/clear" onsubmit="return confirm('确定清空两个库的数据？表结构会保留。')">
+      <button class="bad">清空数据</button>
+    </form>
+  </div>
+</section>
+
+<section class="panel">
+  <h2>批次记录</h2>
+  {% if batches %}
+  <table>
+    <thead><tr><th>批次号</th><th>状态</th><th>分片</th><th>写入行数</th><th>开始时间</th><th>结束时间</th><th></th></tr></thead>
+    <tbody>
+    {% for b in batches %}
+      <tr>
+        <td class="mono">{{ b.batch_id }}</td>
+        <td><span class="badge s-{{ b.status }}">{{ b.status }}</span></td>
+        <td>{{ b.shards_committed }}/{{ b.shards_total }}</td>
+        <td>{{ "{:,}".format(b.rows_written or 0) }}</td>
+        <td class="mono">{{ b.started_at }}</td>
+        <td class="mono">{{ b.finished_at }}</td>
+        <td><a href="/batch/{{ b.batch_id }}">详情 →</a></td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="hint">还没有批次。先点「生成数据」，再点「执行同步」。</p>
+  {% endif %}
+</section>
+
+{% endblock %}
