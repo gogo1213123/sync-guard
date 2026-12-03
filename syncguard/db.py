@@ -77,11 +77,46 @@ class Db:
         return None if row is None else row[0]
 
     def stream(self, sql: str, params: Sequence[Any] = ()):
-        """逐行游标（大表对账用，不把结果集读进内存）。"""
+        """逐行游标（大表对账用，不把结果集读进内存）。
+
+        PostgreSQL 走服务端游标（named cursor）：结果集留在服务端，客户端按 itersize 分块取，
+        不会像普通游标那样把整张表 fetchall 进内存；SQLite 由 sqlite3 自身流式迭代。
+        """
+        if self.kind == "postgres":
+            yield from self._pg_stream(sql, params)
+            return
         cur = self.execute(sql, params)
         cols = [d[0] for d in cur.description]
         for r in cur:
             yield dict(zip(cols, r))
+
+    def _pg_stream(self, sql: str, params: Sequence[Any] = (), itersize: int = 5000):
+        import uuid as _uuid
+        prev_autocommit = self.conn.autocommit
+        self.conn.autocommit = False      # named cursor 必须活在事务里
+        cur = None
+        try:
+            cur = self.conn.cursor(name="sg_" + _uuid.uuid4().hex[:10])
+            cur.itersize = itersize
+            cur.execute(self._adapt(sql), tuple(params) if params else None)
+            # 服务端游标的 description 要等第一次取数之后才可用
+            first = cur.fetchone()
+            cols = [d[0] for d in cur.description]
+            if first is not None:
+                yield dict(zip(cols, first))
+            for r in cur:
+                yield dict(zip(cols, r))
+        finally:
+            if cur is not None:
+                try:
+                    cur.close()
+                except Exception:
+                    pass
+            try:
+                self.conn.rollback()      # 只读流：结束即释放快照，不提交任何东西
+            except Exception:
+                pass
+            self.conn.autocommit = prev_autocommit
 
     # ---------- 批量写 ----------
     def bulk_write(self, prefix: str, suffix: str, ncols: int, seq, page_size: int = 2000) -> int:

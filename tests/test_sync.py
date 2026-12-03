@@ -154,7 +154,8 @@ def test_reconcile_detects_silent_content_change(make_job):
     assert layers["L2_rowcount"]["status"] == "PASS"
     assert layers["L3_keyset"]["status"] == "PASS"
     assert layers["L4_fingerprint"]["status"] == "FAIL"
-    assert layers["L4_fingerprint"]["detail"]["missing_in_target"] == 1
+    assert layers["L4_fingerprint"]["detail"]["missing_in_target"] == 0
+    assert layers["L4_fingerprint"]["detail"]["content_mismatch"] == 1
     assert layers["L4_fingerprint"]["detail"]["hash_column_mismatch"] == 1
 
 

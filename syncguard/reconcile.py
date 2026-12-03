@@ -2,12 +2,14 @@
 
 L1 提交状态   批次与全部分片是否 committed（防"看起来跑完"）
 L2 行数       源端分片范围内行数 vs 目标端本批行数
-L3 主键集合   源端主键多重集 vs 目标端全表主键多重集（能抓跨批次重复）
-L4 内容指纹   目标端按业务列重算 md5，再与源端比对；同时校验 _row_hash 列没被绕过
+L3 主键集合   两侧按主键排序后归并比对：缺失、多出、跨批次重复
+L4 内容指纹   归并同一主键时按业务列重算 md5 比对，并校验 _row_hash 没被绕过
 
-设计取舍：L3/L4 用目标端全表口径而不是只算本批。
-只算本批的话，"上一批已经写进去、这一批又写了一遍"这种重复永远看不见 ——
-而那正是台账里 P-03/P-13 的原型。
+L3/L4 用目标端全表口径而不是只算本批 —— 只算本批的话，"上一批已经写进去、
+这一批又写了一遍"这种重复永远看不见。
+
+内存：v0.1 是两侧各建一个 Counter（O(n)）。v0.2 改成两侧 ORDER BY 主键后
+流式归并，峰值只与"单个主键下的重复行数"有关，不随表大小线性增长。
 """
 from __future__ import annotations
 
@@ -21,6 +23,9 @@ from syncguard.db import Db
 from syncguard.load import row_hash
 
 PASS, FAIL, WARN = "PASS", "FAIL", "WARN"
+
+_TEXT_TYPES = ("text", "character varying", "character", "varchar",
+               "char", "nchar", "nvarchar", "clob")
 
 
 def _utcnow() -> str:
@@ -78,59 +83,162 @@ def reconcile(cfg: JobConfig, batch_id: str | None = None, write_report: bool = 
                    "scope": "batch" if cfg.tech_columns else "whole_table(无批次列)"},
     })
 
-    # ---------- L3 主键集合（目标端全表口径） ----------
-    key_sql = ", ".join(cfg.key)
-    src_keys: Counter = Counter()
-    for r in src.stream(f"SELECT {key_sql} FROM {st} WHERE {col} >= ? AND {col} <= ?", (lo, hi)):
-        src_keys[tuple(r[c] for c in cfg.key)] += 1
-    tgt_keys: Counter = Counter()
-    for r in tgt.stream(f"SELECT {key_sql} FROM {t}"):
-        tgt_keys[tuple(r[c] for c in cfg.key)] += 1
+    # ---------- L3 + L4：一次按主键归并（两侧都流式、有序） ----------
+    m = _merge_compare(src, tgt, cfg, st, t, lo, hi)
 
-    only_src = src_keys - tgt_keys
-    only_tgt = tgt_keys - src_keys
-    dup_src = sum(v - 1 for v in src_keys.values() if v > 1)
-    dup_tgt = sum(v - 1 for v in tgt_keys.values() if v > 1)
-    ok3 = not only_src and not only_tgt and dup_tgt == 0
+    ok3 = (m["only_in_source"] == 0 and m["only_in_target"] == 0
+           and m["duplicate_keys_in_target"] == 0)
     layers.append({
         "layer": "L3_keyset", "status": PASS if ok3 else FAIL,
-        "detail": {"source_keys": len(src_keys), "target_keys": len(tgt_keys),
-                   "only_in_source": sum(only_src.values()),
-                   "only_in_target": sum(only_tgt.values()),
-                   "duplicate_keys_in_source": dup_src,
-                   "duplicate_keys_in_target": dup_tgt,
-                   "sample_only_source": [list(k) for k in list(only_src)[:3]],
-                   "sample_only_target": [list(k) for k in list(only_tgt)[:3]]},
+        "detail": {"source_keys": m["source_keys"], "target_keys": m["target_keys"],
+                   "only_in_source": m["only_in_source"],
+                   "only_in_target": m["only_in_target"],
+                   "duplicate_keys_in_source": m["duplicate_keys_in_source"],
+                   "duplicate_keys_in_target": m["duplicate_keys_in_target"],
+                   "sample_only_source": m["sample_only_source"],
+                   "sample_only_target": m["sample_only_target"]},
     })
 
-    # ---------- L4 内容指纹（按目标端业务列重算，不信任 _row_hash） ----------
-    col_sql = ", ".join(cols)
-    src_h: Counter = Counter()
-    for r in src.stream(f"SELECT {col_sql} FROM {st} WHERE {col} >= ? AND {col} <= ?", (lo, hi)):
-        src_h[row_hash([r[c] for c in cols])] += 1
-
-    tgt_h: Counter = Counter()
-    hash_col_mismatch = 0
-    scope = f"SELECT {col_sql}" + (", _row_hash" if cfg.tech_columns else "") + f" FROM {t}"
-    for r in tgt.stream(scope):
-        h = row_hash([r[c] for c in cols])
-        tgt_h[h] += 1
-        if cfg.tech_columns and r["_row_hash"] != h:
-            hash_col_mismatch += 1
-
-    miss = src_h - tgt_h
-    extra = tgt_h - src_h
-    ok4 = not miss and not extra and hash_col_mismatch == 0
+    ok4 = (m["only_in_source"] == 0 and m["only_in_target"] == 0
+           and m["content_mismatch"] == 0 and m["hash_column_mismatch"] == 0)
     layers.append({
         "layer": "L4_fingerprint", "status": PASS if ok4 else FAIL,
-        "detail": {"source_hashes": len(src_h), "target_hashes": len(tgt_h),
-                   "missing_in_target": sum(miss.values()),
-                   "extra_in_target": sum(extra.values()),
-                   "recomputed_rows": sum(tgt_h.values()),
-                   "hash_column_mismatch": hash_col_mismatch},
+        "detail": {"source_hashes": m["source_rows"],
+                   "target_hashes": m["target_rows"],
+                   "missing_in_target": m["only_in_source"],
+                   "extra_in_target": m["only_in_target"],
+                   "content_mismatch": m["content_mismatch"],
+                   "recomputed_rows": m["target_rows"],
+                   "hash_column_mismatch": m["hash_column_mismatch"],
+                   "note": "source_hashes/target_hashes 自 v0.2 起表示参与归并的行数，"
+                           "不再是去重后的哈希个数"},
     })
 
     return _finish(cfg, batch_id, layers, write_report)
+
+
+# =====================================================================
+# 按主键归并比对
+# =====================================================================
+
+def _merge_compare(src: Db, tgt: Db, cfg: JobConfig, st: str, t: str, lo, hi) -> dict:
+    keys, cols, tech = cfg.key, cfg.columns, cfg.tech_columns
+    sel_src = ", ".join(keys + cols)                                  # 源端没有技术列
+    sel_tgt = ", ".join(keys + cols + (["_row_hash"] if tech else []))
+
+    for db, table, label in ((src, st, "源端"), (tgt, t, "目标端")):
+        nulls = db.scalar(
+            f"SELECT COUNT(*) FROM {table} WHERE " + " OR ".join(f"{k} IS NULL" for k in keys)
+        ) or 0
+        if nulls:
+            raise RuntimeError(f"{label}主键存在 NULL（{nulls} 行），无法按主键归并比对")
+
+    src_sql = (f"SELECT {sel_src} FROM {st} "
+               f"WHERE {cfg.shard_column} >= ? AND {cfg.shard_column} <= ? "
+               f"ORDER BY {_order_expr(src, st, keys)}")
+    tgt_sql = f"SELECT {sel_tgt} FROM {t} ORDER BY {_order_expr(tgt, t, keys)}"
+
+    m = {"source_rows": 0, "target_rows": 0, "source_keys": 0, "target_keys": 0,
+         "only_in_source": 0, "only_in_target": 0,
+         "duplicate_keys_in_source": 0, "duplicate_keys_in_target": 0,
+         "content_mismatch": 0, "hash_column_mismatch": 0,
+         "sample_only_source": [], "sample_only_target": []}
+
+    sg = _grouped(src.stream(src_sql, (lo, hi)), keys)
+    tg = _grouped(tgt.stream(tgt_sql), keys)
+    s, g = next(sg, None), next(tg, None)
+
+    while s is not None or g is not None:
+        if g is None or (s is not None and s[0] < g[0]):
+            k, rows = s
+            m["source_rows"] += len(rows)
+            m["source_keys"] += 1
+            m["only_in_source"] += len(rows)
+            if len(m["sample_only_source"]) < 3:
+                m["sample_only_source"].append(list(k))
+            s = next(sg, None)
+            continue
+        if s is None or (g is not None and g[0] < s[0]):
+            k, rows = g
+            m["target_rows"] += len(rows)
+            m["target_keys"] += 1
+            m["only_in_target"] += len(rows)
+            m["hash_column_mismatch"] += _hash_col_mismatch(rows, cols, tech)
+            if len(m["sample_only_target"]) < 3:
+                m["sample_only_target"].append(list(k))
+            g = next(tg, None)
+            continue
+
+        srows, grows = s[1], g[1]
+        m["source_rows"] += len(srows)
+        m["target_rows"] += len(grows)
+        m["source_keys"] += 1
+        m["target_keys"] += 1
+        if len(srows) > 1:
+            m["duplicate_keys_in_source"] += len(srows) - 1
+        if len(grows) > 1:
+            m["duplicate_keys_in_target"] += len(grows) - 1
+        if len(srows) > len(grows):
+            m["only_in_source"] += len(srows) - len(grows)
+        elif len(grows) > len(srows):
+            m["only_in_target"] += len(grows) - len(srows)
+
+        sc = Counter(row_hash([r[c] for c in cols]) for r in srows)
+        tc = Counter(row_hash([r[c] for c in cols]) for r in grows)
+        m["content_mismatch"] += sum((sc - tc).values())
+        m["hash_column_mismatch"] += _hash_col_mismatch(grows, cols, tech)
+        s, g = next(sg, None), next(tg, None)
+
+    return m
+
+
+def _grouped(rows, keys):
+    """把已按主键排序的行流，切成 (key_tuple, [rows]) 组。"""
+    cur, buf = None, None
+    for r in rows:
+        k = tuple(r[c] for c in keys)
+        if buf is None:
+            cur, buf = k, [r]
+        elif k == cur:
+            buf.append(r)
+        else:
+            yield cur, buf
+            cur, buf = k, [r]
+    if buf is not None:
+        yield cur, buf
+
+
+def _hash_col_mismatch(rows, cols, tech) -> int:
+    if not tech:
+        return 0
+    return sum(1 for r in rows if r.get("_row_hash") != row_hash([r[c] for c in cols]))
+
+
+def _column_types(db: Db, table: str) -> dict:
+    try:
+        if db.kind == "postgres":
+            rows = db.rows(
+                "SELECT column_name AS c, data_type AS t FROM information_schema.columns "
+                "WHERE table_schema = current_schema() AND table_name = ?", (table,))
+            return {r["c"]: (r["t"] or "") for r in rows}
+        return {r["name"]: (r["type"] or "") for r in db.rows(f"PRAGMA table_info({table})")}
+    except Exception:
+        return {}
+
+
+def _order_expr(db: Db, table: str, cols: list[str]) -> str:
+    """文本主键在 PG 上用 C collation，与 SQLite BINARY 的字节序对齐，保证两侧归并顺序一致。"""
+    if db.kind != "postgres":
+        return ", ".join(cols)
+    types = _column_types(db, table)
+    parts = []
+    for c in cols:
+        t = (types.get(c) or "").lower()
+        if any(x in t for x in _TEXT_TYPES):
+            parts.append(f'{c} COLLATE "C"')
+        else:
+            parts.append(c)
+    return ", ".join(parts)
 
 
 def _finish(cfg: JobConfig, batch_id: str, layers: list[dict], write_report: bool) -> dict:
