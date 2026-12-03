@@ -36,6 +36,7 @@ class JobConfig:
     empty_source: str       # abort | allow
     commit_mode: str        # per_shard | single
     run_dir: str
+    quality_rules: list[dict] = None   # 数据质量规则（可空）
 
     @property
     def tech_cols(self) -> list[str]:
@@ -93,6 +94,7 @@ def load_job(path: str) -> JobConfig:
             empty_source=str(write.get("empty_source", "abort")),
             commit_mode=str(commit.get("mode", "per_shard")),
             run_dir=os.path.normpath(os.path.join(base, raw.get("run_dir", "runs"))),
+            quality_rules=list((raw.get("quality") or {}).get("rules") or []),
         )
     except KeyError as e:
         raise ConfigError(f"配置缺少必填字段：{e}") from e
@@ -110,4 +112,41 @@ def load_job(path: str) -> JobConfig:
     for k in cfg.key:
         if k not in cfg.columns:
             raise ConfigError(f"业务主键 {k} 不在 columns 中")
+    _validate_quality(cfg.quality_rules or [], cfg)
     return cfg
+_QUALITY_TYPES = ("not_null", "domain", "range", "unique")
+
+
+def _validate_quality(rules: list, cfg: "JobConfig") -> None:
+    """质量规则在加载时就校验，避免跑完才在 SQL 里炸。"""
+    seen = set()
+    for i, r in enumerate(rules):
+        if not isinstance(r, dict):
+            raise ConfigError(f"quality.rules[{i}] 必须是对象")
+        rid = r.get("id")
+        if not rid:
+            raise ConfigError(f"quality.rules[{i}] 缺少 id")
+        if rid in seen:
+            raise ConfigError(f"quality.rules 里的 id 重复：{rid}")
+        seen.add(rid)
+        kind = r.get("type")
+        if kind not in _QUALITY_TYPES:
+            raise ConfigError(f"规则 {rid}: type 只能是 {'/'.join(_QUALITY_TYPES)}")
+        if str(r.get("severity", "fail")).lower() not in ("fail", "warn"):
+            raise ConfigError(f"规则 {rid}: severity 只能是 fail 或 warn")
+        cols = []
+        if kind == "unique":
+            cols = list(r.get("columns") or ([r["column"]] if r.get("column") else []))
+            if not cols:
+                raise ConfigError(f"规则 {rid}: unique 需要 columns")
+        else:
+            if not r.get("column"):
+                raise ConfigError(f"规则 {rid}: 缺少 column")
+            cols = [r["column"]]
+        for c in cols:
+            if c not in cfg.columns:
+                raise ConfigError(f"规则 {rid}: 字段 {c} 不在 columns 中")
+        if kind == "domain" and not r.get("allowed"):
+            raise ConfigError(f"规则 {rid}: domain 需要 allowed 列表")
+        if kind == "range" and r.get("min") is None and r.get("max") is None:
+            raise ConfigError(f"规则 {rid}: range 至少需要 min 或 max")

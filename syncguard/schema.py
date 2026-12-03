@@ -94,7 +94,17 @@ CONTROL_DDL = [
         detail     TEXT,
         checked_at TIMESTAMPTZ NOT NULL,
         PRIMARY KEY (batch_id, layer)
-    )""",    """CREATE TABLE IF NOT EXISTS ctl_before_image (
+    )""",    """CREATE TABLE IF NOT EXISTS ctl_quality (
+        batch_id     TEXT NOT NULL,
+        rule_id      TEXT NOT NULL,
+        status       TEXT NOT NULL,
+        checked_rows INTEGER NOT NULL DEFAULT 0,
+        failed_rows  INTEGER NOT NULL DEFAULT 0,
+        detail       TEXT,
+        checked_at   TIMESTAMPTZ NOT NULL,
+        PRIMARY KEY (batch_id, rule_id)
+    )""",
+    """CREATE TABLE IF NOT EXISTS ctl_before_image (
         batch_id    TEXT NOT NULL,
         shard_no    INTEGER NOT NULL,
         table_name  TEXT NOT NULL,
@@ -173,6 +183,18 @@ CONTROL_COMMENTS = {
             "event": "事件类型：BATCH_CREATED / BATCH_RESUMED / RECOVER_RESIDUAL / "
                      "RECOVER_IDEMPOTENT / BATCH_COMMITTED / BATCH_ROLLED_BACK / SOURCE_EMPTY",
             "detail": "事件详情，例如受影响行数",
+        },
+    ),
+    "ctl_quality": (
+        "数据质量规则结果：每条规则每批次一行（batch_id 为空串表示全表口径）",
+        {
+            "batch_id": "批次号；空串表示未绑定批次的整表检查",
+            "rule_id": "规则 ID，对应 jobs/*.yaml 里 quality.rules[].id",
+            "status": "结论：PASS / WARN / FAIL（severity=warn 的失败降级为 WARN）",
+            "checked_rows": "本次检查的行数",
+            "failed_rows": "命中规则（不合规）的行数",
+            "detail": "规则明细 JSON：类型、阈值、样本值等",
+            "checked_at": "检查时间（timestamptz）",
         },
     ),
     "ctl_before_image": (

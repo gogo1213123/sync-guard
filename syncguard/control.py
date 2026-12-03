@@ -181,3 +181,16 @@ def read_audit(db: Db, batch_id: str | None = None, limit: int = 50) -> list[dic
             "SELECT * FROM ctl_audit WHERE batch_id=? ORDER BY ts DESC LIMIT ?", (batch_id, limit)
         )
     return db.rows("SELECT * FROM ctl_audit ORDER BY ts DESC LIMIT ?", (limit,))
+def save_quality(db: Db, batch_id: str, results: list[dict]) -> None:
+    with db.transaction():
+        for r in results:
+            db.execute("DELETE FROM ctl_quality WHERE batch_id=? AND rule_id=?",
+                       (batch_id, r["rule_id"]))
+            detail = {"type": r["type"], "desc": r["desc"], "severity": r["severity"]}
+            detail.update(r["detail"])
+            db.execute(
+                "INSERT INTO ctl_quality(batch_id, rule_id, status, checked_rows, failed_rows, detail, checked_at) "
+                "VALUES (?,?,?,?,?,?,?)",
+                (batch_id, r["rule_id"], r["status"], r["checked_rows"], r["failed_rows"],
+                 json.dumps(detail, ensure_ascii=False, default=str), now()),
+            )

@@ -31,7 +31,8 @@ pytestmark = pytest.mark.skipif(
 
 PROJECT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 COLUMNS = ["row_id", "visit_id", "diag_seq", "patient_key", "dept_code",
-           "diag_code", "diag_name", "visit_time", "doctor_hash", "amount"]
+           "diag_code", "diag_name", "visit_time", "doctor_hash", "amount",
+           "gender", "visit_type", "region_code"]
 
 
 @pytest.fixture()

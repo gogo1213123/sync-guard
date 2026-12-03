@@ -9,7 +9,7 @@
 <body>
 <header class="topbar">
   <div class="brand"><a href="/">sync-guard</a><span class="sub">医疗数据同步可靠性保障</span></div>
-  <nav><a href="/">同步看板</a> &nbsp;|&nbsp; <a href="/catalog">数仓目录</a> &nbsp;|&nbsp; <a href="/standards">数据标准</a></nav>
+  <nav><a href="/">同步看板</a> &nbsp;|&nbsp; <a href="/catalog">数仓目录</a> &nbsp;|&nbsp; <a href="/standards">数据标准</a> &nbsp;|&nbsp; <a href="/quality">数据质量</a></nav>
 </header>
 {% if request.query_params.get('msg') %}
   <div class="flash {{ 'ok' if request.query_params.get('ok') == '1' else 'bad' }}">{{ request.query_params.get('msg') }}</div>

@@ -45,3 +45,31 @@ commit:
   mode: per_shard     # per_shard | single
 
 run_dir: ../runs
+
+# 数据质量规则：跑批成功 ≠ 数据可用，这一层单独判定
+quality:
+  rules:
+    - id: gender_domain
+      type: domain
+      column: gender
+      allowed: ["0", "1", "2", "9"]
+      severity: fail
+      desc: 性别码值必须是 GB/T 2261.1 的取值
+    - id: amount_range
+      type: range
+      column: amount
+      min: 0
+      max: 1000000
+      severity: fail
+      desc: 金额必须落在 [0, 100 万] 之间
+    - id: pk_unique
+      type: unique
+      columns: [visit_id, diag_seq]
+      severity: fail
+      desc: 业务主键 (visit_id, diag_seq) 不得重复
+    - id: dept_not_null
+      type: not_null
+      column: dept_code
+      max_null_rate: 0.05
+      severity: warn
+      desc: 科室编码缺失率不得超过 5%

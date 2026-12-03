@@ -16,7 +16,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from syncguard import catalog, control, engine, standards
+from syncguard import catalog, control, engine, quality, standards
 from syncguard import reconcile as rc
 from syncguard.config import load_job
 from syncguard.db import Db
@@ -272,6 +272,26 @@ def standards_page(request: Request):
     n_codes = sum(len(st["codes"]) for st in sets)
     return page(request, "standards.html", sets=sets, rep=rep, n_codes=n_codes,
                 fields=rep["fields"], cov=rep["coverage"])
+
+
+@app.get("/quality", response_class=HTMLResponse)
+def quality_page(request: Request):
+    c = cfg()
+    res = quality.check(c, write=False)
+    return page(request, "quality.html", res=res)
+
+
+@app.post("/action/quality")
+def action_quality(request: Request):
+    try:
+        c = cfg()
+        res = quality.check(c)
+        s = res["summary"]
+        if res["passed"] is None:
+            return back(request, f"未配置质量规则：{res['message']}", False)
+        return back(request, f"质量检查完成：PASS {s['pass']} / WARN {s['warn']} / FAIL {s['fail']}")
+    except Exception as e:
+        return back(request, f"质量检查失败：{type(e).__name__}: {e}", False)
 
 
 @app.post("/action/std/seed")

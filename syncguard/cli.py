@@ -9,6 +9,7 @@ import sys
 
 from syncguard import control, engine
 from syncguard import preflight as pf
+from syncguard import quality
 from syncguard import standards
 from syncguard import reconcile as rc
 from syncguard.config import ConfigError, load_job
@@ -130,6 +131,15 @@ def cmd_comment(a):
         print(f"已写入 {n} 条注释（表 + 字段）")
     return 0
 
+
+def cmd_quality(a):
+    cfg = load_job(a.job)
+    res = quality.check(cfg, batch_id=a.batch)
+    for line in quality.report_lines(res):
+        print(line)
+    if res["passed"] is None:
+        return 0
+    return 0 if res["passed"] else 1
 
 def cmd_std(a):
     cfg = load_job(a.job)
@@ -263,6 +273,10 @@ def build_parser():
     sp.add_argument("--do", choices=["seed", "view", "check", "all"], default="all",
                     help="seed=写入码表 / view=建标准化视图 / check=码表校验 / all=全部")
     sp.set_defaults(func=cmd_std)
+
+    sp = sub.add_parser("quality", help="数据质量规则检查（非空率 / 值域 / 范围 / 唯一）")
+    common(sp); sp.add_argument("--batch", help="只检查该批次写入的行；缺省=整表口径")
+    sp.set_defaults(func=cmd_quality)
 
     sp = sub.add_parser("comment", help="给所有表和字段写注释（仅 PostgreSQL）")
     common(sp); sp.set_defaults(func=cmd_comment)
