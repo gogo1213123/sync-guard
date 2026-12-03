@@ -19,7 +19,7 @@ git clone https://github.com/gogo1213123/sync-guard.git
 cd sync-guard
 pip install -r requirements.txt
 
-python -m pytest                                          # 40 个用例；未配 PG 时 5 个自动跳过
+python -m pytest                                          # 68 个用例；未配 PG 时 8 个自动跳过
 python -m syncguard demo --job jobs/outpatient_diag.yaml --rows 5000
 ```
 
@@ -27,6 +27,19 @@ python -m syncguard demo --job jobs/outpatient_diag.yaml --rows 5000
 → 四层对账（全 PASS）→ 删掉 3 行再对账（L2/L3/L4 必须 FAIL）→ 按批次回滚。
 
 只想看界面：`python run_web.py`，然后打开 <http://127.0.0.1:5000>。
+
+---
+
+## 版本历史
+
+| 版本 | 能力 | 一句话 |
+|---|---|---|
+| v0.1 | 同步引擎 | 分片双提交点 + 行级批次标识 + 四层对账 + 国标码表 + 数仓目录 |
+| v0.2 | 可靠性补强 | 覆盖前镜像回滚、归并对账、多进程抢占、质量规则、批次指标 |
+| v0.3.0 | 方言判定 | SQLite / PostgreSQL / MySQL 的能力表 + 连接探测 |
+| v0.3.1 | 连接档案 | `conn add/list/test/rm`，密码永不落盘 |
+| v0.4.0 | 作业引用连接 | `source/target` 可用 `connection:` 代替 `dsn:` |
+| v0.5.0 | 字段映射 | 直取 / 常量 / 类型转换 / 码值映射 / 拼接，PG→PG 跑通 |
 
 ---
 
@@ -217,7 +230,7 @@ python -m syncguard map --job jobs/map_outpatient_diag.yaml --do sync --reset
 
 | 位置 | 放什么 | 是否公开 |
 |---|---|---|
-| 仓库内 `connections.yaml` | 只放 demo（`demo_sqlite` / `demo_pg`） | 是 |
+| 仓库内 `connections.yaml` | 只放 demo（`demo_sqlite` / `demo_pg_src` / `demo_pg_dst`） | 是 |
 | 仓库外 `SYNCGUARD_HOME`（默认 `D:\GitHub\sync-guard-data`） | 真实连接 | 否 |
 
 ```powershell
@@ -229,6 +242,17 @@ python -m syncguard conn rm mysql_local
 
 规则：DSN 里**不能带密码**（带了会被拒绝）；`conn test` 把密码只在内存里拼进 DSN，
 不写文件、不进日志、不打印（输出统一走 `mask_dsn`）。
+
+v0.4.0 起，作业配置可以直接引用连接名，不用再写完整 DSN：
+
+```yaml
+source:
+  connection: demo_pg_src      # 与 dsn: 二选一
+  table: src_visit_diag
+target:
+  connection: demo_pg_dst
+  table: dwd_visit_diag
+```
 
 ---
 
@@ -264,6 +288,9 @@ python -m syncguard conn rm mysql_local
 | 不做 CDC / 增量水位线 | 先证明"同步可靠"，再谈"同步实时" | 二期 |
 | SQLite 上 `--workers` 无收益 | SQLite 单写者，并发会被写锁串行化 | 并发只在 PG 上有意义 |
 | 前镜像会随覆盖次数增长 | 每次覆盖存一份旧行快照，宽表 / 高频覆盖会放大存储 | 加保留期清理（按批次或时间） |
+| 映射只验证 PG→PG | 方言层尚未接 MySQL，先验证"规格 + 校验 + 执行"这条链路 | v0.6 接 MySQL 后再做异构映射 |
+| 映射不做自动推断 | 误映射的代价高于人工确认 | 后续做"候选建议 + 人工确认"，不直接执行 |
+| 映射只有 5 种转换 | 刻意不执行任意 SQL 表达式，避免注入与不可控行为 | 更复杂转换按白名单逐步加 |
 
 **v0.2 修掉的三条**：UPSERT 改写批次归属（→ 前镜像 + 回滚还原）、只支持单进程（→ `run --workers N`）、
 PG 对账把整表读进内存（→ 服务端游标 + 按主键归并）。
