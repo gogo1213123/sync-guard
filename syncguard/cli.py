@@ -9,6 +9,7 @@ import sys
 
 from syncguard import control, engine
 from syncguard import preflight as pf
+from syncguard import metrics as mx
 from syncguard import quality
 from syncguard import standards
 from syncguard import reconcile as rc
@@ -95,6 +96,7 @@ def cmd_status(a):
               f"{s['rows_read']:>7}{s['rows_written']:>7}")
     sm = control.shard_summary(tgt, b["batch_id"])
     print("汇总：" + ", ".join(f"{k}={v}" for k, v in sm.items()))
+    print(mx.summary_line(mx.batch_metrics(tgt, b["batch_id"])))
     aud = control.read_audit(tgt, b["batch_id"], limit=8)
     if aud:
         print("最近事件：")

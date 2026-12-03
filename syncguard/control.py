@@ -94,11 +94,12 @@ def shard_data_committed(db: Db, batch_id: str, shard_no: int, rows_read: int, r
         )
 
 
-def shard_checkpoint(db: Db, batch_id: str, shard_no: int) -> None:
+def shard_checkpoint(db: Db, batch_id: str, shard_no: int, elapsed_ms: int | None = None) -> None:
     with db.transaction():
         db.execute(
-            "UPDATE ctl_shard SET status='committed', finished_at=? WHERE batch_id=? AND shard_no=?",
-            (now(), batch_id, shard_no),
+            "UPDATE ctl_shard SET status='committed', finished_at=?, elapsed_ms=? "
+            "WHERE batch_id=? AND shard_no=?",
+            (now(), elapsed_ms, batch_id, shard_no),
         )
 
 

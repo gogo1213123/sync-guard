@@ -16,6 +16,7 @@ from __future__ import annotations
 import datetime as _dt
 import json
 import os
+import time
 
 from syncguard import control, standards
 from syncguard.config import JobConfig
@@ -122,16 +123,20 @@ def run(cfg: JobConfig, batch_id: str | None = None, fault: str | None = None,
         if worker:
             raise RuntimeError("commit.mode=single 不支持多进程（整批只有一个事务）")
         total = 0
+        spent: dict[int, int] = {}
         with tgt.transaction():
             for sh in shards:
+                t0 = time.perf_counter()
                 n = _process_single(src, tgt, cfg, writer, sh, page_hook)
+                spent[sh["shard_no"]] = int((time.perf_counter() - t0) * 1000)
                 total += n
                 if fault and fault_shard == sh["shard_no"]:
                     _inject(fault, batch_id, sh["shard_no"], log, rows=total)
         with tgt.transaction():
             for sh in shards:
-                tgt.execute("UPDATE ctl_shard SET status='committed', rows_read=rows_written, finished_at=? "
-                            "WHERE batch_id=? AND shard_no=?", (utc_now(), batch_id, sh["shard_no"]))
+                tgt.execute("UPDATE ctl_shard SET status='committed', rows_read=rows_written, finished_at=?, "
+                            "elapsed_ms=? WHERE batch_id=? AND shard_no=?",
+                            (utc_now(), spent.get(sh["shard_no"]), batch_id, sh["shard_no"]))
         stats["written"] = total
         stats["read"] = total
         control.set_batch_status(tgt, batch_id, "committed")
@@ -153,11 +158,13 @@ def run(cfg: JobConfig, batch_id: str | None = None, fault: str | None = None,
                 log(f"[recover] 分片 {no} 发现上次崩溃残留 {rec} 行，已按批次+分片清理")
             control.shard_begin(tgt, batch_id, no)
 
+            t0 = time.perf_counter()
             read, written = _process_shard(src, tgt, cfg, writer, sh, batch_id, page_hook)
+            elapsed_ms = int((time.perf_counter() - t0) * 1000)
             if fault and fault_shard == no:
                 _inject(fault, batch_id, no, log, rows=written)
             control.shard_data_committed(tgt, batch_id, no, read, written)
-            control.shard_checkpoint(tgt, batch_id, no)
+            control.shard_checkpoint(tgt, batch_id, no, elapsed_ms)
             stats["read"] += read
             stats["written"] += written
             log(f"[shard {no}/{len(shards)}] 读 {read} 写 {written} 已提交")
@@ -169,9 +176,11 @@ def run(cfg: JobConfig, batch_id: str | None = None, fault: str | None = None,
             no = sh["shard_no"]
             rec = _recover_residual(cfg, tgt, batch_id, no)
             stats["recovered_rows"] += rec
+            t0 = time.perf_counter()
             read, written = _process_shard(src, tgt, cfg, writer, sh, batch_id, page_hook)
+            elapsed_ms = int((time.perf_counter() - t0) * 1000)
             control.shard_data_committed(tgt, batch_id, no, read, written)
-            control.shard_checkpoint(tgt, batch_id, no)
+            control.shard_checkpoint(tgt, batch_id, no, elapsed_ms)
             stats["read"] += read
             stats["written"] += written
             log(f"[{worker}][shard {no}/{len(shards)}] 读 {read} 写 {written} 已提交")

@@ -78,6 +78,7 @@ CONTROL_DDL = [
         finished_at  TIMESTAMPTZ,
         error        TEXT,
         worker       TEXT,
+        elapsed_ms   INTEGER,
         PRIMARY KEY (batch_id, shard_no)
     )""",
     """CREATE TABLE IF NOT EXISTS ctl_audit (
@@ -172,6 +173,7 @@ CONTROL_COMMENTS = {
             "finished_at": "检查点提交时间（timestamptz）：状态置为 committed 的时间",
             "error": "失败原因，截断到 2000 字符",
             "worker": "处理该分片的进程标识（多进程抢占时写入，单进程为空）",
+            "elapsed_ms": "该分片数据事务的耗时（毫秒），用于吞吐与慢分片分析",
         },
     ),
     "ctl_audit": (

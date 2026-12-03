@@ -14,10 +14,33 @@
   </form>
 </section>
 
+<section class="cards">
+  <div class="card">
+    <div class="k">写入行数</div>
+    <div class="v">{{ "{:,}".format(metrics.rows_written or 0) }}</div>
+    <div class="hint">已完成分片 {{ metrics.shards_committed }} / {{ metrics.shards }}</div>
+  </div>
+  <div class="card">
+    <div class="k">墙钟耗时</div>
+    <div class="v">{{ metrics.wall_seconds if metrics.wall_seconds is not none else '-' }}<span style="font-size:16px"> s</span></div>
+    <div class="hint">批次开始 → 全部分片提交</div>
+  </div>
+  <div class="card">
+    <div class="k">吞吐</div>
+    <div class="v">{{ metrics.rows_per_sec if metrics.rows_per_sec is not none else '-' }}</div>
+    <div class="hint">行 / 秒{% if metrics.worker_count %} · 并行度 {{ metrics.worker_count }}{% endif %}</div>
+  </div>
+  <div class="card">
+    <div class="k">分片耗时</div>
+    <div class="v">{{ metrics.shard_ms_total }}<span style="font-size:16px"> ms</span></div>
+    <div class="hint">{% if metrics.slowest_shard %}最慢 #{{ metrics.slowest_shard.shard_no }} · {{ metrics.slowest_shard.elapsed_ms }} ms{% else %}无已完成分片{% endif %}</div>
+  </div>
+</section>
+
 <section class="panel">
   <h2>分片进度</h2>
   <table>
-    <thead><tr><th>分片</th><th>区间</th><th>状态</th><th>读</th><th>写</th><th style="width:32%">进度</th><th>数据提交时间</th></tr></thead>
+    <thead><tr><th>分片</th><th>区间</th><th>状态</th><th>读</th><th>写</th><th style="width:32%">进度</th><th>耗时</th><th>数据提交时间</th></tr></thead>
     <tbody>
     {% for s in shards %}
       <tr>
@@ -27,6 +50,7 @@
         <td>{{ "{:,}".format(s.rows_read or 0) }}</td>
         <td>{{ "{:,}".format(s.rows_written or 0) }}</td>
         <td><div class="bar"><i style="width: {{ s.pct }}%"></i></div></td>
+        <td>{{ (s.elapsed_ms ~ " ms") if s.elapsed_ms is not none else "—" }}</td>
         <td class="mono">{{ s.data_at }}</td>
       </tr>
     {% endfor %}

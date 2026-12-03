@@ -17,6 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from syncguard import catalog, control, engine, quality, standards
+from syncguard import metrics as mx
 from syncguard import reconcile as rc
 from syncguard.config import load_job
 from syncguard.db import Db
@@ -113,6 +114,7 @@ def batch_detail(request: Request, batch_id: str):
     b["started_at"] = _fmt(b["started_at"])
     b["finished_at"] = _fmt(b["finished_at"])
     return page(request, "batch.html", b=b, shards=shards, recon=recon, audit=audit,
+                metrics=mx.batch_metrics(tgt, batch_id),
                 passed=all(r["status"] != "FAIL" for r in recon) if recon else None)
 
 
