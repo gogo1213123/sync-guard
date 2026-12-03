@@ -9,6 +9,7 @@ import sys
 
 from syncguard import control, engine
 from syncguard import preflight as pf
+from syncguard import auth
 from syncguard import connstore as cs
 from syncguard import dialect as dg
 from syncguard import mapping as mp
@@ -136,6 +137,66 @@ def cmd_comment(a):
         print(f"已写入 {n} 条注释（表 + 字段）")
     return 0
 
+
+def _ask_password():
+    import getpass
+    p1 = getpass.getpass("输入新密码（至少 6 位）：")
+    p2 = getpass.getpass("再输一次：")
+    if p1 != p2:
+        raise auth.AuthError("两次输入不一致")
+    return p1
+
+
+def cmd_user(a):
+    try:
+        if a.user_cmd == "list":
+            users = auth.list_users()
+            if not users:
+                print("还没有账号。先跑 syncguard user init 生成管理员")
+                return 0
+            print(f"{'用户名':<16}{'角色':<10}{'状态':<6}创建时间")
+            for u in users:
+                print(f"{u['username']:<16}{u['role']:<10}{'启用' if u['active'] else '停用':<6}{u['created_at']}")
+            print(f"\n账号文件：{auth.app_db_path()}")
+            return 0
+
+        if a.user_cmd == "init":
+            pwd = auth.ensure_bootstrap()
+            if pwd:
+                print("已创建管理员账号 admin，初始密码（只显示这一次）：")
+                print(f"    {pwd}")
+                print("请立即改掉：syncguard user passwd --name admin")
+            else:
+                print("已存在账号，未创建")
+            return 0
+
+        if a.user_cmd == "add":
+            pwd = a.password or _ask_password()
+            auth.create_user(a.name, pwd, a.role)
+            print(f"已创建账号 {a.name}（角色 {a.role}）")
+            return 0
+
+        if a.user_cmd == "passwd":
+            pwd = a.password or _ask_password()
+            auth.set_password(a.name, pwd)
+            print(f"已重置 {a.name} 的密码")
+            return 0
+
+        if a.user_cmd == "disable":
+            auth.set_active(a.name, False)
+            print(f"已停用 {a.name}")
+            return 0
+
+        if a.user_cmd == "enable":
+            auth.set_active(a.name, True)
+            print(f"已启用 {a.name}")
+            return 0
+
+        print(f"未知子命令：{a.user_cmd}")
+        return 2
+    except auth.AuthError as e:
+        print(f"失败：{e}")
+        return 3
 
 def cmd_conn(a):
     from urllib.parse import urlsplit
@@ -429,6 +490,28 @@ def build_parser():
     sp.add_argument("--do", choices=["seed", "view", "check", "all"], default="all",
                     help="seed=写入码表 / view=建标准化视图 / check=码表校验 / all=全部")
     sp.set_defaults(func=cmd_std)
+
+    sp = sub.add_parser("user", help="账号管理（管理员建号，不开放注册）")
+    sub3 = sp.add_subparsers(dest="user_cmd", required=True)
+    p3 = sub3.add_parser("init", help="首次创建管理员 admin（随机初始密码）")
+    p3.set_defaults(func=cmd_user)
+    p3 = sub3.add_parser("list", help="列出账号")
+    p3.set_defaults(func=cmd_user)
+    p3 = sub3.add_parser("add", help="新建账号")
+    p3.add_argument("--name", required=True)
+    p3.add_argument("--role", choices=["viewer", "operator", "admin"], default="viewer")
+    p3.add_argument("--password", default=None, help="不传则交互输入（推荐）")
+    p3.set_defaults(func=cmd_user)
+    p3 = sub3.add_parser("passwd", help="重置密码")
+    p3.add_argument("--name", required=True)
+    p3.add_argument("--password", default=None)
+    p3.set_defaults(func=cmd_user)
+    p3 = sub3.add_parser("disable", help="停用账号")
+    p3.add_argument("--name", required=True)
+    p3.set_defaults(func=cmd_user)
+    p3 = sub3.add_parser("enable", help="启用账号")
+    p3.add_argument("--name", required=True)
+    p3.set_defaults(func=cmd_user)
 
     sp = sub.add_parser("conn", help="连接档案管理（密码不落盘，连接时输入）")
     sub2 = sp.add_subparsers(dest="conn_cmd", required=True)

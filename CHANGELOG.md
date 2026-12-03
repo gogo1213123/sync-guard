@@ -1,5 +1,23 @@
 # Changelog
 
+## v0.6.0 — 2026-12-03
+
+登录与账号（L2 小型团队版的第一块）。
+
+- 新增 `syncguard/auth.py`
+  - 密码 PBKDF2-HMAC-SHA256（20 万轮 + 每用户随机盐），只用标准库
+  - 会话为 HMAC 签名 cookie（HttpOnly + SameSite=Lax，8 小时过期），服务端不存 session 表
+  - 三种角色：`viewer`（只读）/ `operator`（可执行）/ `admin`（可管理账号）
+  - 账号存 `SYNCGUARD_HOME/app.db`，与目标库解耦
+- 新增 CLI：`user init / list / add / passwd / disable / enable`
+  - **不开放注册**：账号只能由管理员创建；首次 `user init` 生成随机密码的 admin
+- Web：全站登录守卫（未登录跳 `/login`，`/api/*` 返回 401）、登录页、退出、`/healthz`
+  - `viewer` 提交 `/action/*` 会被拒绝
+- `run_web.py`：支持 `SYNCGUARD_HOST`（默认 127.0.0.1；`0.0.0.0` 时打印局域网地址）
+- `requirements.txt` 补 `Jinja2` 与 `httpx`（此前漏了，模板与接口测试需要）
+- 新增 11 个用例（密码/会话/角色/停用/登录流程/未登录拦截/只读账号被拒）
+
+已知边界：CSRF 目前只靠 SameSite=Lax，尚未加入一次性 token。
 ## v0.5.1 — 2026-12-03
 
 CI 修复：`test-pg` job 在 GitHub 上失败。

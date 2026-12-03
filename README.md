@@ -208,6 +208,34 @@ L4 刻意**不信任** `_row_hash` 列本身：它用业务列重算，再顺带
 
 ---
 
+## 登录与账号（v0.6.0）
+
+默认只监听 `127.0.0.1`（本机）。要让同事访问，用 `SYNCGUARD_HOST=0.0.0.0` 启动，
+程序会打印局域网地址；账号由你创建，**不开放注册**。
+
+```powershell
+# 首次：建管理员（随机初始密码只打印这一次）
+python -m syncguard user init
+
+# 建账号（角色：viewer 只读 / operator 可执行 / admin 可管账号）
+python -m syncguard user add --name zhangsan --role operator
+python -m syncguard user passwd --name zhangsan
+python -m syncguard user list
+
+# 启动（只给本机用）
+python run_web.py
+# 给局域网用
+$env:SYNCGUARD_HOST = "0.0.0.0"; python run_web.py
+```
+
+| 角色 | 能看 | 能执行 | 能管账号 |
+|---|---|---|---|
+| viewer | ✅ | ❌ | ❌ |
+| operator | ✅ | ✅ | ❌ |
+| admin | ✅ | ✅ | ✅ |
+
+---
+
 ## 字段映射（v0.5.0）
 
 把"源表字段 → 目标表字段"写成一份规格，校验、生成建表语句、按映射同步：

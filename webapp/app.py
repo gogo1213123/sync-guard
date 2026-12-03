@@ -16,6 +16,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
+from syncguard import auth
 from syncguard import catalog, control, engine, quality, standards
 from syncguard import metrics as mx
 from syncguard import reconcile as rc
@@ -28,9 +29,30 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BASE = os.path.dirname(os.path.abspath(__file__))
 JOB_PATH = os.environ.get("SYNCGUARD_JOB", os.path.join(ROOT, "jobs", "outpatient_diag_pg.yaml"))
 
-app = FastAPI(title="sync-guard", description="医疗数据同步可靠性保障平台", version="0.5.1")
+app = FastAPI(title="sync-guard", description="医疗数据同步可靠性保障平台", version="0.6.0")
 app.mount("/static", StaticFiles(directory=os.path.join(BASE, "static")), name="static")
 templates = Jinja2Templates(directory=os.path.join(BASE, "templates"))
+
+# ---------------- 登录守卫（v0.6.0） ----------------
+PUBLIC_PATHS = ("/login", "/healthz")
+PUBLIC_PREFIXES = ("/static",)
+
+
+@app.middleware("http")
+async def auth_guard(request: Request, call_next):
+    path = request.url.path
+    if path in PUBLIC_PATHS or path.startswith(PUBLIC_PREFIXES):
+        return await call_next(request)
+    sess = auth.verify_session(request.cookies.get(auth.COOKIE_NAME))
+    if not sess:
+        if path.startswith("/api/"):
+            return JSONResponse({"error": "unauthorized", "login": "/login"}, status_code=401)
+        return RedirectResponse(f"/login?next={path}", status_code=303)
+    request.state.user = sess
+    if path.startswith("/action/") and request.method == "POST" and not auth.can(sess["role"], "operator"):
+        return back(request, "只读账号不能执行写操作", False)
+    return await call_next(request)
+
 
 
 def _fmt(v: Any) -> Any:
@@ -60,6 +82,38 @@ def page(request: Request, name: str, status_code: int = 200, **ctx) -> HTMLResp
 def back(request: Request, msg: str, ok: bool = True) -> RedirectResponse:
     url = str(request.url_for("index")) + "?" + urlencode({"msg": msg, "ok": 1 if ok else 0})
     return RedirectResponse(url=url, status_code=303)   # 303：POST 之后改用 GET
+
+
+# ---------------- 登录 / 登出 / 健康检查 ----------------
+@app.get("/healthz")
+def healthz():
+    return JSONResponse({"ok": True, "version": __import__("syncguard").__version__})
+
+
+@app.get("/login", response_class=HTMLResponse)
+def login_form(request: Request, next: str = "/"):
+    return page(request, "login.html", next=next, error=None)
+
+
+@app.post("/login")
+def login_submit(request: Request, username: str = Form(...), password: str = Form(...),
+                 next: str = Form("/")):
+    user = auth.verify_login(username, password)
+    if not user:
+        return page(request, "login.html", next=next,
+                    error="用户名或密码错误（账号由管理员创建，不能自行注册）", status_code=401)
+    target = next if next.startswith("/") and not next.startswith("//") else "/"
+    resp = RedirectResponse(target, status_code=303)
+    resp.set_cookie(auth.COOKIE_NAME, auth.sign_session(user["username"], user["role"]),
+                    httponly=True, samesite="lax", max_age=8 * 3600, path="/")
+    return resp
+
+
+@app.post("/logout")
+def logout(request: Request):
+    resp = RedirectResponse("/login", status_code=303)
+    resp.delete_cookie(auth.COOKIE_NAME, path="/")
+    return resp
 
 
 # ---------- 页面 ----------
