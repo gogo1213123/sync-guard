@@ -12,6 +12,24 @@
 
 ---
 
+## 三分钟验证（不需要 PostgreSQL）
+
+```powershell
+git clone https://github.com/gogo1213123/sync-guard.git
+cd sync-guard
+pip install -r requirements.txt
+
+python -m pytest                                          # 22 passed, 3 skipped
+python -m syncguard demo --job jobs/outpatient_diag.yaml --rows 5000
+```
+
+`demo` 会自己走完一条完整链路：生成 5000 行模拟数据 → 分片同步 → 人为崩溃 → 断点恢复
+→ 四层对账（全 PASS）→ 删掉 3 行再对账（L2/L3/L4 必须 FAIL）→ 按批次回滚。
+
+只想看界面：`python run_web.py`，然后打开 <http://127.0.0.1:5000>。
+
+---
+
 ## 主目标：PostgreSQL
 
 这个组件是为 PostgreSQL 写的跨库同步：源库、目标库是**两个独立 database**，两条独立连接，
@@ -49,6 +67,7 @@ python -m syncguard demo --job jobs/outpatient_diag.yaml --rows 20000
 ```
 
 两者共用同一套引擎，只有连接层不同（`syncguard/db.py`）。
+
 ## 可视化看板
 
 ```powershell

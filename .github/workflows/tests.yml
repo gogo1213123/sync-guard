@@ -2,7 +2,9 @@ name: tests
 
 on:
   push:
+    branches: [main]        # 只在推 main 时跑；推 tag 不会再触发一遍
   pull_request:
+    branches: [main]
 
 jobs:
   test:
