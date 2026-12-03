@@ -23,7 +23,7 @@ jobs:
       - name: Run tests (SQLite path; PG tests auto-skip)
         run: python -m pytest
 
-  # PG job：真起一个 PostgreSQL 18，跑前镜像回滚、归并对账、多进程抢占
+  # PG job：真起一个 PostgreSQL 18，跑前镜像回滚、归并对账、多进程抢占、映射
   test-pg:
     runs-on: ubuntu-latest
     services:
@@ -50,9 +50,16 @@ jobs:
           python-version: "3.12"
       - name: Install (with PG driver)
         run: pip install -r requirements.txt psycopg2-binary
+      # 用容器自带的 psql 建库：不依赖 runner 上是否装了客户端
       - name: Create test databases
         run: |
-          PGPASSWORD=syncguard psql -h 127.0.0.1 -U syncguard -d postgres -c "CREATE DATABASE syncguard_src"
-          PGPASSWORD=syncguard psql -h 127.0.0.1 -U syncguard -d postgres -c "CREATE DATABASE syncguard_dst"
+          docker exec ${{ job.services.postgres.id }} psql -U syncguard -d postgres -c "CREATE DATABASE syncguard_src"
+          docker exec ${{ job.services.postgres.id }} psql -U syncguard -d postgres -c "CREATE DATABASE syncguard_dst"
+          docker exec ${{ job.services.postgres.id }} psql -U syncguard -d postgres -c "\l"
+      - name: Check connection
+        run: python -c "import os, psycopg2; c=psycopg2.connect(os.environ['SYNCGUARD_PG_SRC']); print('pg server_version =', c.server_version)"
       - name: Run PostgreSQL tests
-        run: python -m pytest tests/test_pg.py -v
+        run: python -m pytest tests/test_pg.py tests/test_mapping.py -v --tb=short
+      - name: Dump PostgreSQL logs on failure
+        if: failure()
+        run: docker logs ${{ job.services.postgres.id }} 2>&1 || true

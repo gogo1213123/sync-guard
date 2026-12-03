@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.5.1 — 2026-12-03
+
+CI 修复：`test-pg` job 在 GitHub 上失败。
+
+- 建库改用 `docker exec <postgres 容器> psql`，不再依赖 runner 是否安装 psql 客户端
+- 新增连接自检步骤（打印 `server_version`）
+- PG job 同时跑 `tests/test_pg.py` 与 `tests/test_mapping.py`（映射端到端纳入 CI）
+- 失败时自动 `docker logs` 输出数据库日志，便于定位
 ## v0.5.0 — 2026-12-03
 
 字段映射 + 码值映射（PG→PG）。
