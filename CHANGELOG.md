@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.4.0 — 2026-12-03
+
+作业引用连接名。
+
+- `jobs/*.yaml` 的 `source` / `target` 支持 `connection: <名称>`，与 `dsn:` **二选一**
+  - 同时写两者、或两者都不写 → 配置错误并给出明确提示
+  - 连接名通过 `connstore` 解析；找不到时提示先跑 `syncguard conn list`
+- 老写法 `dsn:` 完全兼容，仓库内 4 个原有 job 配置无需修改
+- 新增示例 `jobs/outpatient_diag_conn.yaml`（引用 `demo_pg_src` / `demo_pg_dst`）
+- 仓库内 demo 连接补为三条：`demo_sqlite` / `demo_pg_src` / `demo_pg_dst`（均无密码）
+- 新增 5 个用例，覆盖连接解析、未知连接、二选一冲突、缺省报错、全部 job 文件可加载
 ## v0.3.1 — 2026-12-03
 
 连接档案（密码不落盘）。

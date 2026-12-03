@@ -1,0 +1,48 @@
+# 和 outpatient_diag_pg.yaml 完全等价，只是把 dsn 换成了连接名。
+# 连接档案在仓库外（SYNCGUARD_HOME），仓库里只有 demo 连接，不含密码。
+name: outpatient_diag_conn
+description: 门诊诊断明细跨库同步（引用连接名版本）
+
+source:
+  connection: demo_pg_src
+  table: src_visit_diag
+
+target:
+  connection: demo_pg_dst
+  table: dwd_visit_diag
+
+key: [visit_id, diag_seq]
+
+columns:
+  - row_id
+  - visit_id
+  - diag_seq
+  - patient_key
+  - dept_code
+  - diag_code
+  - diag_name
+  - visit_time
+  - doctor_hash
+  - amount
+  - gender
+  - visit_type
+  - region_code
+
+shard:
+  column: row_id
+  size: 5000
+
+page:
+  size: 1000
+  mode: keyset
+
+write:
+  mode: upsert
+  unique_key: true
+  tech_columns: true
+  empty_source: abort
+
+commit:
+  mode: per_shard
+
+run_dir: ../runs_pg

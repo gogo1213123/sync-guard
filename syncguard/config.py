@@ -37,6 +37,7 @@ class JobConfig:
     commit_mode: str        # per_shard | single
     run_dir: str
     quality_rules: list[dict] = None   # 数据质量规则（可空）
+    mapping: object = None             # 映射规格（v0.5，可空）
 
     @property
     def tech_cols(self) -> list[str]:
@@ -62,6 +63,24 @@ def _resolve_dsn(dsn: str, base_dir: str) -> str:
     return dsn
 
 
+def _pick_dsn(side: dict, base_dir: str, side_name: str) -> str:
+    """source/target 的连接来源：dsn 与 connection 二选一。"""
+    dsn = side.get("dsn")
+    conn = side.get("connection")
+    if dsn and conn:
+        raise ConfigError(f"{side_name} 只能二选一：dsn 或 connection（当前两个都写了）")
+    if conn:
+        from syncguard import connstore
+        try:
+            return connstore.find(conn).dsn
+        except connstore.ConnError as e:
+            raise ConfigError(
+                f"{side_name}.connection 解析失败：{e}。先跑 syncguard conn list 看看有哪些连接"
+            ) from e
+    if not dsn:
+        raise ConfigError(f"{side_name} 必须提供 dsn 或 connection")
+    return _resolve_dsn(dsn, base_dir)
+
 def load_job(path: str) -> JobConfig:
     path = os.path.abspath(path)
     with open(path, "r", encoding="utf-8") as f:
@@ -78,9 +97,9 @@ def load_job(path: str) -> JobConfig:
             path=path,
             name=raw["name"],
             description=raw.get("description", ""),
-            source_dsn=_resolve_dsn(src["dsn"], base),
+            source_dsn=_pick_dsn(src, base, "source"),
             source_table=src["table"],
-            target_dsn=_resolve_dsn(tgt["dsn"], base),
+            target_dsn=_pick_dsn(tgt, base, "target"),
             target_table=tgt["table"],
             key=list(raw["key"]),
             columns=list(raw["columns"]),

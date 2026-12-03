@@ -5,6 +5,9 @@ connections:
   - name: demo_sqlite
     dsn: sqlite:///data/target.db
     note: 仓库内 demo（SQLite，无需密码；路径相对仓库根目录）
-  - name: demo_pg
+  - name: demo_pg_src
+    dsn: postgresql://syncguard@127.0.0.1:5432/syncguard_src
+    note: 本机 PostgreSQL 源库 demo（密码不落盘）
+  - name: demo_pg_dst
     dsn: postgresql://syncguard@127.0.0.1:5432/syncguard_dst
-    note: 本机 PostgreSQL 演示库（密码不落盘，连接时提示输入）
+    note: 本机 PostgreSQL 目标库 demo（密码不落盘）
