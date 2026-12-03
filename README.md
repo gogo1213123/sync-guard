@@ -261,6 +261,7 @@ PG 对账把整表读进内存（→ 服务端游标 + 按主键归并）。
 │  ├─ standards.py       数据标准：国标码表 / 字段对照 / 码表校验
 │  ├─ quality.py         数据质量规则：非空率 / 值域 / 范围 / 唯一
 │  ├─ metrics.py         批次指标：墙钟耗时 / 吞吐 / 慢分片
+│  ├─ dialect.py         SQL 方言判定与能力声明（SQLite / PostgreSQL / MySQL）
 │  ├─ catalog.py         数仓目录：元数据扫描 / 快照 / 结构漂移
 │  ├─ simulator.py       模拟数据
 │  └─ cli.py             命令行

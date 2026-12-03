@@ -4,5 +4,6 @@ uvicorn>=0.27,<1.0
 python-multipart>=0.0.9,<1.0
 # 可选：连接 PostgreSQL 时才需要（PG 测试、--backend pg、标准视图都要它）
 # psycopg2-binary>=2.9,<3.0
+# pymysql>=1.1,<3.0
 # 测试（本地 7.4 与 CI 的 8/9 都兼容）
 pytest>=7.4,<10.0

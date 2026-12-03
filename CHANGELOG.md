@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.3.0 — 2026-12-03
+
+第一步：**SQL 方言判定**（为接入 MySQL 等异构库打底，不改动现有同步逻辑）。
+
+- 新增 `syncguard/dialect.py`
+  - 声明层 `detect(dsn)`：按 scheme 判定 SQLite / PostgreSQL / MySQL(MariaDB)；认不出就报错并列出支持列表
+  - 探测层 `probe(dsn)`：连库取服务端版本，核对"声明的方言"是否属实（如 `mariadb://` 实际返回 MariaDB）
+  - 能力表：占位符、标识符引号、upsert 关键字（`ON CONFLICT` vs `ON DUPLICATE KEY`）、游标、注释、时区等按方言声明；
+    约定业务代码只问 `dialect.supports("能力")`，不再写 `if backend == "postgres"`
+  - `mask_dsn()`：输出 DSN 前把密码替换为 `***`
+- 新增 CLI：`python -m syncguard dialect [--list] [--dsn <连接串>]`
+- 版本号统一为 `0.3.0`
 ## v0.2 — 2026-12-03
 
 **Breaking：控制面表结构变更，需要 `python -m syncguard init --job ... --force` 重建。**

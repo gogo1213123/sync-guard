@@ -9,6 +9,7 @@ import sys
 
 from syncguard import control, engine
 from syncguard import preflight as pf
+from syncguard import dialect as dg
 from syncguard import metrics as mx
 from syncguard import quality
 from syncguard import standards
@@ -133,6 +134,38 @@ def cmd_comment(a):
         print(f"已写入 {n} 条注释（表 + 字段）")
     return 0
 
+
+def cmd_dialect(a):
+    if a.list or not a.dsn:
+        print(f"支持的 SQL 方言（{len(dg.ALL)} 种）：")
+        for d in dg.ALL:
+            print(f"  {d.name:<9} {d.display:<11} scheme={'/'.join(d.schemes):<24} "
+                  f"驱动={d.driver or 'Python 内置'}")
+            print(f"            能力: {', '.join(sorted(d.capabilities))}")
+        if not a.dsn:
+            print("\n传入 --dsn postgresql://user:***@host:5432/db 可探测具体连接")
+        return 0
+
+    print(f"DSN        : {dg.mask_dsn(a.dsn)}")
+    d = dg.detect(a.dsn)
+    print(f"声明方言   : {d.display} ({d.name})  占位符={d.placeholder}  标识符引号={d.quote}")
+    print(f"声明能力   : {', '.join(sorted(d.capabilities))}")
+
+    try:
+        info = dg.probe(a.dsn)
+    except dg.DialectError as e:
+        print(f"探测失败   : {e}")
+        return 3
+    except Exception as e:                      # 连接失败等
+        print(f"探测失败   : {type(e).__name__}: {e}")
+        return 3
+
+    print(f"服务端版本 : {info['server_version']}")
+    if info["match"]:
+        print("方言核对   : 一致")
+        return 0
+    print(f"方言核对   : 不一致（声明 {d.name}，实际 {info['family']}）")
+    return 4
 
 def cmd_quality(a):
     cfg = load_job(a.job)
@@ -275,6 +308,11 @@ def build_parser():
     sp.add_argument("--do", choices=["seed", "view", "check", "all"], default="all",
                     help="seed=写入码表 / view=建标准化视图 / check=码表校验 / all=全部")
     sp.set_defaults(func=cmd_std)
+
+    sp = sub.add_parser("dialect", help="SQL 方言判定与连通性探测")
+    sp.add_argument("--dsn", help="要探测的连接串；不传则只列出支持的方言")
+    sp.add_argument("--list", action="store_true", help="列出支持的方言")
+    sp.set_defaults(func=cmd_dialect)
 
     sp = sub.add_parser("quality", help="数据质量规则检查（非空率 / 值域 / 范围 / 唯一）")
     common(sp); sp.add_argument("--batch", help="只检查该批次写入的行；缺省=整表口径")
