@@ -19,7 +19,7 @@ git clone https://github.com/gogo1213123/sync-guard.git
 cd sync-guard
 pip install -r requirements.txt
 
-python -m pytest                                          # 22 passed, 3 skipped
+python -m pytest                                          # 40 个用例；未配 PG 时 5 个自动跳过
 python -m syncguard demo --job jobs/outpatient_diag.yaml --rows 5000
 ```
 
@@ -88,7 +88,7 @@ python run_web.py        # 或 PyCharm 运行配置「⑨ 启动可视化」
 命令行里的 `--fault hard-exit` 才是真的 `os._exit`。
 ### 表与字段注释
 
-业务表、控制面、码表、目录四类对象共 11 张表、121 个字段全部带中文注释，Navicat 设计表视图直接可见：
+源端 1 张 + 目标端 12 张，共 13 张表、116 个字段全部带中文注释，Navicat 设计表视图直接可见：
 
 ```powershell
 python -m syncguard comment --job jobs/outpatient_diag_pg.yaml
@@ -181,6 +181,20 @@ L4 刻意**不信任** `_row_hash` 列本身：它用业务列重算，再顺带
 
 ---
 
+## v0.2 新增的四个能力
+
+| 能力 | 怎么用 | 解决什么 |
+|---|---|---|
+| 覆盖前镜像 | 自动：upsert 前把将被覆盖的旧行写入 `ctl_before_image` | 回滚能**还原**旧值，而不只是删掉本批写入 |
+| 多进程分片抢占 | `python -m syncguard run --job ... --workers 4` | 分片只被一个进程处理（PG 用 `FOR UPDATE SKIP LOCKED`） |
+| 配置化质量规则 | `python -m syncguard quality --job ...` | 非空率 / 值域 / 范围 / 唯一，和码表校验互补 |
+| 批次指标 | `python -m syncguard status --job ...` | 墙钟、吞吐、最慢分片，排障不用猜 |
+
+对账实现也换了：v0.1 两侧各建一个 `Counter`（O(n) 内存），v0.2 改成两侧按主键排序后**流式归并**，
+内存只与"单个主键下的重复行数"有关；PG 侧走服务端游标（named cursor）。5 万行实测对账 4 秒级。
+
+---
+
 ## 实验矩阵（真实跑出来的数）
 
 30000 行、分片 5000 行、在第 3 个分片**数据提交后**强杀进程：
@@ -209,12 +223,13 @@ L4 刻意**不信任** `_row_hash` 列本身：它用业务列重算，再顺带
 
 | 限制 | 原因 | 后续 |
 |---|---|---|
-| 原地 UPSERT 会改写 `_batch_id` | 回滚只能删"最后写过它"的批次，无法还原被覆盖的旧值 | 加 `_first_batch_id` 或 before-image 表 |
 | 不支持"先清空再写入" | 那正是源端空表静默清空目标的原因（源端为空时熔断） | 若必须支持，需配合快照重命名 |
-| 只支持单进程 | 演示聚焦崩溃恢复，不涉及并发调度 | 可用 `ctl_shard` 行锁做多进程抢占 |
 | 不做 CDC / 增量水位线 | 先证明"同步可靠"，再谈"同步实时" | 二期 |
-| SQLite 单机 | 零依赖、可复现 | — |
-| PG 对账用客户端游标 | `Db.stream` 在 PG 上是 fetchall，亿级表会把结果集读进内存 | 换 server-side cursor（named cursor） |
+| SQLite 上 `--workers` 无收益 | SQLite 单写者，并发会被写锁串行化 | 并发只在 PG 上有意义 |
+| 前镜像会随覆盖次数增长 | 每次覆盖存一份旧行快照，宽表 / 高频覆盖会放大存储 | 加保留期清理（按批次或时间） |
+
+**v0.2 修掉的三条**：UPSERT 改写批次归属（→ 前镜像 + 回滚还原）、只支持单进程（→ `run --workers N`）、
+PG 对账把整表读进内存（→ 服务端游标 + 按主键归并）。
 
 ---
 
@@ -244,6 +259,8 @@ L4 刻意**不信任** `_row_hash` 列本身：它用业务列重算，再顺带
 │  ├─ reconcile.py       四层对账
 │  ├─ preflight.py       跑批前预检
 │  ├─ standards.py       数据标准：国标码表 / 字段对照 / 码表校验
+│  ├─ quality.py         数据质量规则：非空率 / 值域 / 范围 / 唯一
+│  ├─ metrics.py         批次指标：墙钟耗时 / 吞吐 / 慢分片
 │  ├─ catalog.py         数仓目录：元数据扫描 / 快照 / 结构漂移
 │  ├─ simulator.py       模拟数据
 │  └─ cli.py             命令行
@@ -252,7 +269,7 @@ L4 刻意**不信任** `_row_hash` 列本身：它用业务列重算，再顺带
 │  └─ outpatient_diag_pg.yaml    PostgreSQL 版作业配置
 ├─ tools/
 │  └─ import_standard.py 标准码值导入器（CSV/XLSX → std_code_item，支持 dry-run）
-├─ tests/                22 个 SQLite 测试 + 3 个 PG 测试（未配环境变量时自动跳过）
+├─ tests/                35 个 SQLite 测试 + 5 个 PG 测试（未配环境变量时自动跳过）
 ├─ experiments/          对照实验矩阵（SQLite / PG 两套结果）
 ├─ local_env.ps1         PG 环境变量（gitignored）
 ├─ docs/design.md        设计说明与面试讲解

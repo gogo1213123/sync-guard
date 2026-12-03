@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.2 — 2026-12-03
+
+**Breaking：控制面表结构变更，需要 `python -m syncguard init --job ... --force` 重建。**
+
+- **R1 覆盖前镜像**：UPSERT 前把将被覆盖的旧行写入 `ctl_before_image`；回滚改为「删除本批 + 还原旧值」，
+  被更晚批次覆盖的行计入 `conflicts` 并跳过。`engine.rollback()` 返回值由 `int` 改为 `{deleted, restored, conflicts}`。
+- **R2 对账重写**：L3/L4 改为按主键流式归并（内存 O(1)）；PG 侧使用服务端游标（named cursor）。
+  新增 `content_mismatch`；`source_hashes` / `target_hashes` 改为"参与归并的行数"口径。
+- **R3 多进程**：`ctl_shard.worker` + `claim_shard` 抢占；新增 `run --workers N`。
+- **R4 数据质量**：新增 `syncguard/quality.py`、`ctl_quality` 表、CLI `quality`、看板 `/quality`。
+  支持 `not_null` / `domain` / `range` / `unique` 四类规则。
+- **R5 可观测性**：`ctl_shard.elapsed_ms`；新增 `syncguard/metrics.py`（墙钟、吞吐、最慢分片），
+  `status` 与批次详情页展示。
+- **CI**：新增 `test-pg` job（`postgres:18` service），PG 用例不再只在本地跑。
+- **测试**：40 个用例（35 SQLite + 5 PG）。
 ## v0.1 — 2026-12-02
 
 首个公开版本，完成"不丢、不重、可续跑、可追责"的最小闭环：

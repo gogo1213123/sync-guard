@@ -7,6 +7,7 @@ on:
     branches: [main]
 
 jobs:
+  # 主 job：SQLite 路径 + 不含任何外部依赖，两个 Python 版本都跑
   test:
     runs-on: ubuntu-latest
     strategy:
@@ -21,3 +22,37 @@ jobs:
         run: pip install -r requirements.txt
       - name: Run tests (SQLite path; PG tests auto-skip)
         run: python -m pytest
+
+  # PG job：真起一个 PostgreSQL 18，跑前镜像回滚、归并对账、多进程抢占
+  test-pg:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: syncguard
+          POSTGRES_PASSWORD: syncguard
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U syncguard"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      SYNCGUARD_PG_SRC: postgresql://syncguard:syncguard@127.0.0.1:5432/syncguard_src
+      SYNCGUARD_PG_DST: postgresql://syncguard:syncguard@127.0.0.1:5432/syncguard_dst
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install (with PG driver)
+        run: pip install -r requirements.txt psycopg2-binary
+      - name: Create test databases
+        run: |
+          PGPASSWORD=syncguard psql -h 127.0.0.1 -U syncguard -d postgres -c "CREATE DATABASE syncguard_src"
+          PGPASSWORD=syncguard psql -h 127.0.0.1 -U syncguard -d postgres -c "CREATE DATABASE syncguard_dst"
+      - name: Run PostgreSQL tests
+        run: python -m pytest tests/test_pg.py -v

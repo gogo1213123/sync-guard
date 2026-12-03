@@ -161,3 +161,52 @@ python experiments/run_matrix.py --backend pg    # PostgreSQL
 
 六个场景各跑一次，含真实进程强杀。结果在 `experiments/results/matrix.md`
 与 `matrix_pg.md`，两套数字完全一致。
+
+---
+
+## 4. v0.2：把三条已知边界修掉
+
+### 4.1 覆盖前镜像（`ctl_before_image`）
+
+v0.1 的 UPSERT 把 `_batch_id` 一起覆盖，导致"这行原来是谁写的"永久丢失，回滚只能删，
+删完原值也回不来。
+
+v0.2 在每个分片的写事务内、UPSERT 之前，按业务主键回查将被覆盖的旧行，整行序列化存进
+`ctl_before_image`。抓取与覆盖在同一事务里：要么都成功，要么都不留痕。
+
+回滚顺序是"先删本批、再还原"：
+- 行已不存在 → 插回快照；
+- 行已被**更晚的批次**覆盖 → 计入 `conflicts` 并跳过，绝不破坏后来批次的数据；
+- 同一主键重复快照只取最早一条（覆盖本批内重试产生的噪声）。
+
+代价说清楚：每覆盖一次就多存一份旧行，宽表 + 高频覆盖会放大存储。这是后续要加保留期清理的原因。
+
+### 4.2 按主键归并的对账
+
+v0.1 的 L3/L4 在客户端把两侧主键/哈希都收进 `Counter`，复杂度 O(n) 内存；PG 上 `Db.stream`
+还是普通游标，`fetchall` 会把整张表读进来。
+
+v0.2 改成：两侧都 `ORDER BY` 业务主键后流式读取，逐组归并比较。
+- 缺失 / 多出 / 重复键按组计数；
+- 同一键两侧都在时，比较该键下业务列指纹的多重集（`content_mismatch`）；
+- PG 的文本主键加 `COLLATE "C"`，与 SQLite 的 BINARY 字节序对齐，保证两侧归并顺序一致；
+- PG 侧用 named cursor（`itersize=5000`），结果集留在服务端。
+
+主键含 NULL 时直接报错，不猜排序语义（当前 schema 全为 NOT NULL）。
+
+### 4.3 多进程分片抢占
+
+`ctl_shard` 增加 `worker` 列，抢占用一条 CAS：
+- PG：`SELECT ... ORDER BY shard_no LIMIT 1 FOR UPDATE SKIP LOCKED` + `UPDATE ... WHERE status='pending'`；
+- SQLite：`BEGIN IMMEDIATE` 把"查 + 改"串行化。
+
+父进程只建一次批次，子进程各自 `claim_shard` 直到抢不到为止。恢复时父进程先把未完成分片
+重置为 `pending`（`SHARDS_RESET` 审计事件），避免多个进程同时处理同一个残片。
+
+### 4.4 质量规则与指标
+
+质量规则（`quality.rules`）与码表校验互补：码表看"码值合不合国标"，规则看"数据合不合业务约束"。
+`severity: warn` 的失败降级为 WARN，不阻断。
+
+指标只从控制面算：`elapsed_ms` 在检查点写入，墙钟取 `ctl_batch` 首尾时间，
+吞吐 = 行数 / 墙钟。不引入任何外部指标系统。

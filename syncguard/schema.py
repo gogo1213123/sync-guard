@@ -238,7 +238,8 @@ def source_comment_map(cfg: JobConfig) -> dict:
 
 def target_comment_map(cfg: JobConfig) -> dict:
     cols = dict(BUSINESS_COMMENTS)
-    cols.update(TECH_COMMENTS)
+    if cfg.tech_columns:          # 没有技术列时不能给它写注释，否则 PG 会报字段不存在
+        cols.update(TECH_COMMENTS)
     out = {cfg.target_table: {
         "table": "目标端门诊诊断明细：业务列 + 批次/分片/指纹/写入时间四个技术列",
         "columns": cols,
