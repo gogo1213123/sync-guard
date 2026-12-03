@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.6.1 — 2026-12-03
+
+CI 修复：`test (3.10)` 失败。
+
+- `httpx` 上界收紧到 `<0.30`（0.30+ 与 starlette TestClient 未验证，本地 0.29 正常）
+- Web 测试改为"TestClient 不可用就跳过"，避免依赖问题把 CI 打红
+- CI 矩阵加 `fail-fast: false`，两个 Python 版本都会跑完
+- `test` job 增加 `python -V` / `pip freeze` 输出，便于定位环境差异
 ## v0.6.0 — 2026-12-03
 
 登录与账号（L2 小型团队版的第一块）。

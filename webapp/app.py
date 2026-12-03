@@ -29,7 +29,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BASE = os.path.dirname(os.path.abspath(__file__))
 JOB_PATH = os.environ.get("SYNCGUARD_JOB", os.path.join(ROOT, "jobs", "outpatient_diag_pg.yaml"))
 
-app = FastAPI(title="sync-guard", description="医疗数据同步可靠性保障平台", version="0.6.0")
+app = FastAPI(title="sync-guard", description="医疗数据同步可靠性保障平台", version="0.6.1")
 app.mount("/static", StaticFiles(directory=os.path.join(BASE, "static")), name="static")
 templates = Jinja2Templates(directory=os.path.join(BASE, "templates"))
 

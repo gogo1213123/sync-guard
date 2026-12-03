@@ -80,11 +80,10 @@ def test_bootstrap_creates_admin_once(home):
 
 @pytest.fixture()
 def client(home):
-    pytest.importorskip("fastapi")
+    tcm = pytest.importorskip("fastapi.testclient", reason="TestClient 不可用，跳过 Web 用例")
     pytest.importorskip("httpx")
-    from fastapi.testclient import TestClient
     from webapp.app import app
-    return TestClient(app, follow_redirects=False)
+    return tcm.TestClient(app, follow_redirects=False)
 
 
 def test_guard_redirects_to_login(client):

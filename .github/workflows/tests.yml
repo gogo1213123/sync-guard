@@ -11,6 +11,7 @@ jobs:
   test:
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         python-version: ["3.10", "3.12"]
     steps:
@@ -20,6 +21,10 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - name: Install
         run: pip install -r requirements.txt
+      - name: Show environment
+        run: |
+          python -V
+          pip freeze
       - name: Run tests (SQLite path; PG tests auto-skip)
         run: python -m pytest
 
