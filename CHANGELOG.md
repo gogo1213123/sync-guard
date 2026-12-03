@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.6.2 — 2026-12-03
+
+CI 修复（回退 v0.6.1 的错误改动）。
+
+- `httpx` 上界恢复为 `<1.0`：v0.6.1 收紧到 `<0.30` 后，三个 job 全部在 `pip install` 阶段失败
+  （含不依赖 webapp 的 `test-pg`，证明问题在依赖安装而非测试代码）
+- 保留 v0.6.1 的两项有效改动：Web 用例在 TestClient 不可用时**跳过**而非报错；CI 矩阵 `fail-fast: false`
+- 保留"Show environment"步骤（`python -V` + `pip freeze`），便于下次定位
 ## v0.6.1 — 2026-12-03
 
 CI 修复：`test (3.10)` 失败。

@@ -8,4 +8,4 @@ Jinja2>=3.1,<4.0
 # pymysql>=1.1,<3.0
 # 测试（本地 7.4 与 CI 的 8/9 都兼容）
 pytest>=7.4,<10.0
-httpx>=0.27,<0.30         # TestClient / 接口测试（0.30+ 与 starlette TestClient 尚未验证）
+httpx>=0.27,<1.0          # TestClient / 接口测试；若与 starlette 不兼容，Web 用例会自动跳过
