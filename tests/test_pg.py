@@ -121,3 +121,23 @@ def test_pg_rollback_restores_overwritten_rows(pg_job):
     after = tgt.one(f"SELECT amount, _batch_id FROM {pg_job.target_table} WHERE row_id=1")
     assert after["_batch_id"] == b1
     assert after["amount"] == before["amount"]
+def test_pg_multi_worker_claims_each_shard_once(pg_job):
+    """3 个进程抢 8 个分片：每个分片只被一个进程处理，结果与单进程一致。"""
+    engine.init_all(pg_job, force=True)
+    generate(Db(pg_job.source_dsn), pg_job.source_table, 4000)     # shard_size=500 → 8 片
+
+    stats = engine.run_parallel(pg_job, workers=3, log=lambda *a, **k: None)
+
+    tgt = Db(pg_job.target_dsn)
+    shards = control.list_shards(tgt, stats["batch_id"])
+    assert len(shards) == 8
+    assert all(s["status"] == "committed" for s in shards)
+    assert all(s["worker"] for s in shards), "每个分片都应记录处理它的 worker"
+    assert len({s["worker"] for s in shards}) >= 2, "3 个进程应当真的分摊了分片"
+
+    assert tgt.scalar(f"SELECT COUNT(*) FROM {pg_job.target_table}") == 4000
+    dup = tgt.scalar(
+        f"SELECT COUNT(*) FROM (SELECT visit_id, diag_seq FROM {pg_job.target_table} "
+        f"GROUP BY visit_id, diag_seq HAVING COUNT(*) > 1) d")
+    assert dup == 0
+    assert reconcile(pg_job, write_report=False)["passed"]

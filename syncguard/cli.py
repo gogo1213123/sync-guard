@@ -61,8 +61,14 @@ def cmd_preflight(a):
 def cmd_run(a):
     cfg = load_job(a.job)
     fault = None if a.fault in (None, "", "none") else a.fault
+    workers = max(1, int(getattr(a, "workers", 1) or 1))
     try:
-        stats = engine.run(cfg, batch_id=a.batch, fault=fault, fault_shard=a.fault_shard)
+        if workers > 1:
+            if fault:
+                print("[提示] 多进程模式不支持故障注入，--fault 已忽略")
+            stats = engine.run_parallel(cfg, workers=workers, batch_id=a.batch)
+        else:
+            stats = engine.run(cfg, batch_id=a.batch, fault=fault, fault_shard=a.fault_shard)
     except engine.EmptySource as e:
         print(f"[熔断] {e}")
         return 5
@@ -235,6 +241,8 @@ def build_parser():
     sp.add_argument("--batch", help="恢复指定批次（缺省=新建批次）")
     sp.add_argument("--fault", choices=["none", "hard-exit", "crash"], default="none")
     sp.add_argument("--fault-shard", type=int, default=3)
+    sp.add_argument("--workers", type=int, default=1,
+                    help="并发进程数，>1 时按 ctl_shard 抢占分片（SQLite 单写者无收益，建议只在 PG 用）")
     sp.set_defaults(func=cmd_run)
 
     sp = sub.add_parser("status", help="查看批次与分片状态")

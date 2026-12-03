@@ -77,6 +77,7 @@ CONTROL_DDL = [
         data_at      TIMESTAMPTZ,
         finished_at  TIMESTAMPTZ,
         error        TEXT,
+        worker       TEXT,
         PRIMARY KEY (batch_id, shard_no)
     )""",
     """CREATE TABLE IF NOT EXISTS ctl_audit (
@@ -160,6 +161,7 @@ CONTROL_COMMENTS = {
             "data_at": "数据事务提交时间（timestamptz）：数据已落库但检查点未写，崩溃窗口起点",
             "finished_at": "检查点提交时间（timestamptz）：状态置为 committed 的时间",
             "error": "失败原因，截断到 2000 字符",
+            "worker": "处理该分片的进程标识（多进程抢占时写入，单进程为空）",
         },
     ),
     "ctl_audit": (

@@ -109,6 +109,47 @@ def shard_fail(db: Db, batch_id: str, shard_no: int, error: str) -> None:
     )
 
 
+def reset_shards_for_resume(db: Db, batch_id: str) -> int:
+    """把未完成的分片重置为 pending。父进程在恢复批次前调用一次，避免多进程互相干扰。"""
+    with db.transaction():
+        n = db.scalar(
+            "SELECT COUNT(*) FROM ctl_shard WHERE batch_id=? "
+            "AND status IN ('running','data_committed','failed')", (batch_id,)) or 0
+        if n:
+            db.execute(
+                "UPDATE ctl_shard SET status='pending', worker=NULL, started_at=NULL, "
+                "data_at=NULL, error=NULL WHERE batch_id=? "
+                "AND status IN ('running','data_committed','failed')", (batch_id,))
+    if n:
+        audit(db, batch_id, "SHARDS_RESET", f"count={n}")
+    return n
+
+
+def claim_shard(db: Db, batch_id: str, worker: str) -> dict | None:
+    """原子抢占一个 pending 分片。
+
+    PostgreSQL：SELECT ... FOR UPDATE SKIP LOCKED，多进程互不阻塞也不会抢到同一个分片。
+    SQLite：BEGIN IMMEDIATE 把整个"查 + 改"串行化（单写者，够用）。
+    """
+    with db.transaction():
+        if db.kind == "postgres":
+            row = db.one(
+                "SELECT shard_no FROM ctl_shard WHERE batch_id=? AND status='pending' "
+                "ORDER BY shard_no LIMIT 1 FOR UPDATE SKIP LOCKED", (batch_id,))
+        else:
+            row = db.one(
+                "SELECT shard_no FROM ctl_shard WHERE batch_id=? AND status='pending' "
+                "ORDER BY shard_no LIMIT 1", (batch_id,))
+        if not row:
+            return None
+        no = row["shard_no"]
+        db.execute(
+            "UPDATE ctl_shard SET status='running', worker=?, started_at=? "
+            "WHERE batch_id=? AND shard_no=? AND status='pending'",
+            (worker, now(), batch_id, no),
+        )
+        return db.one("SELECT * FROM ctl_shard WHERE batch_id=? AND shard_no=?", (batch_id, no))
+
 def shard_summary(db: Db, batch_id: str) -> dict:
     rows = db.rows(
         "SELECT status, COUNT(*) AS n, COALESCE(SUM(rows_written),0) AS w "

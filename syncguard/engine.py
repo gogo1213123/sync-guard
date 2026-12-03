@@ -62,14 +62,11 @@ def init_all(cfg: JobConfig, force: bool = False) -> None:
     tgt.close()
 
 
-def run(cfg: JobConfig, batch_id: str | None = None, fault: str | None = None,
-        fault_shard: int = 0, log=print, page_hook=None) -> dict:
+def prepare_batch(cfg: JobConfig, batch_id: str | None = None, log=print) -> str:
+    """建批次，或恢复已有批次。多进程时由父进程调用一次，避免 N 个子进程抢着建批次。"""
     src = Db(cfg.source_dsn)
     tgt = Db(cfg.target_dsn)
     control.ensure_control(tgt)
-    writer = build_writer(cfg)
-    stats = {"batch_id": None, "read": 0, "written": 0, "skipped_shards": 0,
-             "recovered_rows": 0, "shards": 0}
 
     if batch_id:
         batch = control.get_batch(tgt, batch_id)
@@ -77,33 +74,53 @@ def run(cfg: JobConfig, batch_id: str | None = None, fault: str | None = None,
             raise RuntimeError(f"批次不存在：{batch_id}")
         if batch["status"] == "committed":
             log(f"[resume] 批次 {batch_id} 已提交，无需重跑")
-            stats["batch_id"] = batch_id
-            return stats
+            return batch_id
         control.set_batch_status(tgt, batch_id, "running")
         control.audit(tgt, batch_id, "BATCH_RESUMED")
-        log(f"[resume] 继续批次 {batch_id}")
-    else:
-        shards = plan_shards(src, cfg)
-        if not shards:
-            control.audit(tgt, None, "SOURCE_EMPTY", cfg.source_table)
-            if cfg.empty_source == "abort":
-                raise EmptySource(
-                    f"源表 {cfg.source_table} 为空（或分片列为空），按配置熔断，未写入任何数据"
-                )
-        batch_id = control.create_batch(
-            tgt, cfg.name, shards,
-            {"shard_size": cfg.shard_size, "page_size": cfg.page_size,
-             "page_mode": cfg.page_mode, "write_mode": cfg.write_mode,
-             "commit_mode": cfg.commit_mode, "tech_columns": cfg.tech_columns},
-        )
-        log(f"[batch] {batch_id}  分片数={len(shards)}")
+        reset = control.reset_shards_for_resume(tgt, batch_id)
+        log(f"[resume] 继续批次 {batch_id}，{reset} 个未完成分片重置为 pending")
+        return batch_id
 
-    stats["batch_id"] = batch_id
+    shards = plan_shards(src, cfg)
+    if not shards:
+        control.audit(tgt, None, "SOURCE_EMPTY", cfg.source_table)
+        if cfg.empty_source == "abort":
+            raise EmptySource(
+                f"源表 {cfg.source_table} 为空（或分片列为空），按配置熔断，未写入任何数据"
+            )
+    bid = control.create_batch(
+        tgt, cfg.name, shards,
+        {"shard_size": cfg.shard_size, "page_size": cfg.page_size,
+         "page_mode": cfg.page_mode, "write_mode": cfg.write_mode,
+         "commit_mode": cfg.commit_mode, "tech_columns": cfg.tech_columns},
+    )
+    log(f"[batch] {bid}  分片数={len(shards)}")
+    return bid
+
+
+def run(cfg: JobConfig, batch_id: str | None = None, fault: str | None = None,
+        fault_shard: int = 0, log=print, page_hook=None, worker: str | None = None) -> dict:
+    """执行同步。worker=None 走单进程顺序循环（与 v0.1 行为一致）；
+    指定 worker 时循环 claim_shard 抢占分片，供多进程并发执行。"""
+    batch_id = prepare_batch(cfg, batch_id, log)
+    src = Db(cfg.source_dsn)
+    tgt = Db(cfg.target_dsn)
+    control.ensure_control(tgt)
+    writer = build_writer(cfg)
+    stats = {"batch_id": batch_id, "read": 0, "written": 0, "skipped_shards": 0,
+             "recovered_rows": 0, "shards": 0, "worker": worker}
+
+    batch = control.get_batch(tgt, batch_id)
+    if batch and batch["status"] == "committed":
+        stats["shards"] = len(control.list_shards(tgt, batch_id))
+        return stats
+
     shards = control.list_shards(tgt, batch_id)
     stats["shards"] = len(shards)
 
     if cfg.commit_mode == "single":
-        # 单事务：整个过程只有一次提交。崩溃 = 全部回滚，且没有分片进度可查。
+        if worker:
+            raise RuntimeError("commit.mode=single 不支持多进程（整批只有一个事务）")
         total = 0
         with tgt.transaction():
             for sh in shards:
@@ -122,38 +139,109 @@ def run(cfg: JobConfig, batch_id: str | None = None, fault: str | None = None,
         log(f"[done] 单事务提交，共写入 {total} 行")
         return stats
 
-    for sh in shards:
-        no = sh["shard_no"]
-        if sh["status"] == "committed":
-            stats["skipped_shards"] += 1
-            continue
-        if sh["status"] in ("running", "data_committed", "failed"):
+    if worker is None:
+        for sh in shards:
+            no = sh["shard_no"]
+            if sh["status"] == "committed":
+                stats["skipped_shards"] += 1
+                continue
+            # 恢复批量时状态已被重置为 pending，所以这里不能只看"运行中"；
+            # 非 committed 的分片一律先查残行（upsert 下是 no-op，insert 下会清理）
             rec = _recover_residual(cfg, tgt, batch_id, no)
             stats["recovered_rows"] += rec
             if rec:
                 log(f"[recover] 分片 {no} 发现上次崩溃残留 {rec} 行，已按批次+分片清理")
-        control.shard_begin(tgt, batch_id, no)
+            control.shard_begin(tgt, batch_id, no)
 
-        read, written = 0, 0
-        with tgt.transaction():
-            for page in iter_rows(src, cfg, sh, on_page=page_hook):
-                written += writer(tgt, page, batch_id, no, utc_now())
-                read += len(page)
+            read, written = _process_shard(src, tgt, cfg, writer, sh, batch_id, page_hook)
+            if fault and fault_shard == no:
+                _inject(fault, batch_id, no, log, rows=written)
+            control.shard_data_committed(tgt, batch_id, no, read, written)
+            control.shard_checkpoint(tgt, batch_id, no)
+            stats["read"] += read
+            stats["written"] += written
+            log(f"[shard {no}/{len(shards)}] 读 {read} 写 {written} 已提交")
+    else:
+        while True:
+            sh = control.claim_shard(tgt, batch_id, worker)
+            if not sh:
+                break
+            no = sh["shard_no"]
+            rec = _recover_residual(cfg, tgt, batch_id, no)
+            stats["recovered_rows"] += rec
+            read, written = _process_shard(src, tgt, cfg, writer, sh, batch_id, page_hook)
+            control.shard_data_committed(tgt, batch_id, no, read, written)
+            control.shard_checkpoint(tgt, batch_id, no)
+            stats["read"] += read
+            stats["written"] += written
+            log(f"[{worker}][shard {no}/{len(shards)}] 读 {read} 写 {written} 已提交")
 
-        if fault and fault_shard == no:
-            _inject(fault, batch_id, no, log, rows=written)
-
-        control.shard_data_committed(tgt, batch_id, no, read, written)
-        control.shard_checkpoint(tgt, batch_id, no)
-        stats["read"] += read
-        stats["written"] += written
-        log(f"[shard {no}/{len(shards)}] 读 {read} 写 {written} 已提交")
-
-    control.set_batch_status(tgt, batch_id, "committed")
-    control.audit(tgt, batch_id, "BATCH_COMMITTED", f"rows={stats['written']}")
-    log(f"[done] 批次 {batch_id} 提交完成，共写入 {stats['written']} 行")
+    sm = control.shard_summary(tgt, batch_id)
+    if sm.get("total", 0) and sm.get("committed", 0) == sm.get("total", 0):
+        if not (batch and batch["status"] == "committed"):
+            control.set_batch_status(tgt, batch_id, "committed")
+            control.audit(tgt, batch_id, "BATCH_COMMITTED", f"rows={stats['written']}")
+        log(f"[done] 批次 {batch_id} 提交完成，共写入 {stats['written']} 行")
+    else:
+        log(f"[wait] 批次 {batch_id} 仍有未完成分片：{sm}")
     return stats
 
+
+def _process_shard(src: Db, tgt: Db, cfg: JobConfig, writer, sh: dict,
+                   batch_id: str, page_hook) -> tuple[int, int]:
+    """一个分片的数据事务：读源端分页 → 写入目标端 → 提交（T2）。"""
+    read = written = 0
+    with tgt.transaction():
+        for page in iter_rows(src, cfg, sh, on_page=page_hook):
+            written += writer(tgt, page, batch_id, sh["shard_no"], utc_now())
+            read += len(page)
+    return read, written
+
+
+def run_parallel(cfg: JobConfig, workers: int = 2, batch_id: str | None = None, log=print) -> dict:
+    """多进程跑同一批次：每个子进程用 claim_shard 抢占 pending 分片。"""
+    if cfg.commit_mode == "single":
+        raise RuntimeError("commit.mode=single 不支持多进程")
+    import multiprocessing as mp
+
+    batch_id = prepare_batch(cfg, batch_id, log)
+    ctx = mp.get_context("spawn")
+    q = ctx.Queue()
+    procs = [ctx.Process(target=_worker_entry, args=(cfg, batch_id, f"w{i + 1}", q))
+             for i in range(workers)]
+    for p in procs:
+        p.start()
+    for p in procs:
+        p.join()
+
+    agg = {"batch_id": batch_id, "read": 0, "written": 0, "skipped_shards": 0,
+           "recovered_rows": 0, "shards": 0, "workers_used": [], "errors": []}
+    for _ in procs:
+        try:
+            item = q.get(timeout=30)
+        except Exception:
+            continue
+        if not item.get("ok"):
+            agg["errors"].append(item.get("error"))
+            continue
+        agg["read"] += item.get("read", 0)
+        agg["written"] += item.get("written", 0)
+        agg["skipped_shards"] += item.get("skipped_shards", 0)
+        agg["recovered_rows"] += item.get("recovered_rows", 0)
+        agg["shards"] = max(agg["shards"], item.get("shards", 0))
+        agg["workers_used"].append(item.get("worker"))
+    if agg["errors"]:
+        raise RuntimeError("；".join(str(e) for e in agg["errors"]))
+    log(f"[parallel] {workers} 个进程完成批次 {batch_id}，共写入 {agg['written']} 行")
+    return agg
+
+
+def _worker_entry(cfg: JobConfig, batch_id: str, worker: str, q) -> None:
+    try:
+        st = run(cfg, batch_id=batch_id, worker=worker, log=lambda *a, **k: None)
+        q.put({"ok": True, "worker": worker, **st})
+    except BaseException as e:  # noqa: BLE001 - 子进程里必须把异常带回父进程
+        q.put({"ok": False, "worker": worker, "error": f"{type(e).__name__}: {e}"})
 
 def _process_single(src: Db, tgt: Db, cfg: JobConfig, writer, sh: dict, page_hook) -> int:
     n = 0
