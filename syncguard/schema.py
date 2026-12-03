@@ -93,6 +93,14 @@ CONTROL_DDL = [
         detail     TEXT,
         checked_at TIMESTAMPTZ NOT NULL,
         PRIMARY KEY (batch_id, layer)
+    )""",    """CREATE TABLE IF NOT EXISTS ctl_before_image (
+        batch_id    TEXT NOT NULL,
+        shard_no    INTEGER NOT NULL,
+        table_name  TEXT NOT NULL,
+        key_json    TEXT NOT NULL,
+        row_json    TEXT NOT NULL,
+        captured_at TIMESTAMPTZ NOT NULL,
+        PRIMARY KEY (batch_id, shard_no, table_name, key_json)
     )""",
 ]
 # =====================================================================
@@ -163,6 +171,17 @@ CONTROL_COMMENTS = {
             "event": "事件类型：BATCH_CREATED / BATCH_RESUMED / RECOVER_RESIDUAL / "
                      "RECOVER_IDEMPOTENT / BATCH_COMMITTED / BATCH_ROLLED_BACK / SOURCE_EMPTY",
             "detail": "事件详情，例如受影响行数",
+        },
+    ),
+    "ctl_before_image": (
+        "UPSERT 覆盖前镜像：一行在被子批次覆盖前，把旧值整行存下来，供回滚还原",
+        {
+            "batch_id": "所属批次号",
+            "shard_no": "分片序号",
+            "table_name": "目标表名",
+            "key_json": "业务主键的规范化 JSON，用于回滚时定位行",
+            "row_json": "被覆盖行的完整快照（业务列 + 技术列），JSON",
+            "captured_at": "抓取时间（timestamptz）",
         },
     ),
     "ctl_recon": (

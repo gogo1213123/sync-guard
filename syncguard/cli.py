@@ -107,9 +107,10 @@ def cmd_reconcile(a):
 
 def cmd_rollback(a):
     cfg = load_job(a.job)
-    n = engine.rollback(cfg, a.batch, dry_run=a.dry_run)
-    verb = "将删除" if a.dry_run else "已删除"
-    print(f"{verb} {n} 行（批次 {a.batch}）")
+    res = engine.rollback(cfg, a.batch, dry_run=a.dry_run)
+    verb = "将" if a.dry_run else "已"
+    print(f"{verb}删除 {res['deleted']} 行，{verb}还原 {res['restored']} 行，"
+          f"冲突跳过 {res['conflicts']} 行（批次 {a.batch}）")
     return 0
 
 
@@ -199,9 +200,10 @@ def cmd_demo(a):
         print("   " + line)
 
     print("\n⑥ 按批次回滚")
-    deleted = engine.rollback(cfg, b["batch_id"])
+    res = engine.rollback(cfg, b["batch_id"])
     left = tgt.scalar(f"SELECT COUNT(*) FROM {cfg.target_table}")
-    print(f"   已删除 {deleted} 行，目标表剩余 {left} 行")
+    print(f"   删除 {res['deleted']} 行，还原 {res['restored']} 行，"
+          f"冲突跳过 {res['conflicts']} 行，目标表剩余 {left} 行")
     print("\n演示结束。")
     return 0
 

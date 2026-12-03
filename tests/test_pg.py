@@ -103,3 +103,21 @@ def test_pg_all_tables_and_columns_have_comments(pg_job):
         "where n.nspname='public' and c.relkind='r' group by 1")
     assert missing, "没有找到任何表"
     assert all(r["miss"] == 0 for r in missing), f"存在缺注释的字段：{missing}"
+def test_pg_rollback_restores_overwritten_rows(pg_job):
+    """PG 端：覆盖前镜像 + 回滚还原。"""
+    engine.init_all(pg_job, force=True)
+    src = Db(pg_job.source_dsn)
+    generate(src, pg_job.source_table, 120)
+    b1 = engine.run(pg_job, log=lambda *a: None)["batch_id"]
+
+    tgt = Db(pg_job.target_dsn)
+    before = tgt.one(f"SELECT amount, _batch_id FROM {pg_job.target_table} WHERE row_id=1")
+    src.execute(f"UPDATE {pg_job.source_table} SET amount = 1234.56 WHERE row_id = 1")
+    b2 = engine.run(pg_job, log=lambda *a: None)["batch_id"]
+
+    res = engine.rollback(pg_job, b2)
+    assert res == {"deleted": 120, "restored": 120, "conflicts": 0}
+
+    after = tgt.one(f"SELECT amount, _batch_id FROM {pg_job.target_table} WHERE row_id=1")
+    assert after["_batch_id"] == b1
+    assert after["amount"] == before["amount"]

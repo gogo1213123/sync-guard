@@ -14,13 +14,14 @@
 from __future__ import annotations
 
 import datetime as _dt
+import json
 import os
 
 from syncguard import control, standards
 from syncguard.config import JobConfig
 from syncguard.db import Db
 from syncguard.extract import iter_rows, plan_shards
-from syncguard.load import build_writer
+from syncguard.load import build_writer, row_hash
 from syncguard.schema import (apply_comments, source_comment_map, source_ddl,
                                target_comment_map, target_ddl)
 
@@ -45,7 +46,7 @@ def init_all(cfg: JobConfig, force: bool = False) -> None:
         # 标准化视图依赖目标表，必须先删视图，否则 DROP TABLE 会被依赖挡住
         tgt.execute(f"DROP VIEW IF EXISTS {standards.STD_VIEW}")
         tgt.execute(f"DROP TABLE IF EXISTS {cfg.target_table}")
-        for t in ("ctl_batch", "ctl_shard", "ctl_audit", "ctl_recon"):
+        for t in ("ctl_batch", "ctl_shard", "ctl_audit", "ctl_recon", "ctl_before_image"):
             tgt.execute(f"DROP TABLE IF EXISTS {t}")
     for stmt in source_ddl(cfg.source_table):
         src.execute(stmt)
@@ -188,16 +189,74 @@ def _recover_residual(cfg: JobConfig, tgt: Db, batch_id: str, shard_no: int) -> 
     return 0
 
 
-def rollback(cfg: JobConfig, batch_id: str, dry_run: bool = False) -> int:
+def rollback(cfg: JobConfig, batch_id: str, dry_run: bool = False) -> dict:
+    """按批次回滚：删除本批写入的行，并用覆盖前镜像还原被本批覆盖的旧值。
+
+    返回 {"deleted", "restored", "conflicts"}。
+    conflicts = 该行后来又被更晚的批次覆盖过 —— 跳过，绝不破坏后来批次的数据。
+    """
     if not cfg.tech_columns:
         raise RuntimeError("该作业没有批次列，无法按批次回滚（这正是要暴露的问题）")
     tgt = Db(cfg.target_dsn)
     t = cfg.target_table
-    n = tgt.scalar(f"SELECT COUNT(*) FROM {t} WHERE _batch_id=?", (batch_id,))
+    batch = control.get_batch(tgt, batch_id)
+    if batch and batch["status"] == "rolled_back":
+        raise RuntimeError(f"批次 {batch_id} 已经回滚过，拒绝重复回滚")
+
+    owned = tgt.scalar(f"SELECT COUNT(*) FROM {t} WHERE _batch_id=?", (batch_id,)) or 0
+    images = _load_before_images(tgt, batch_id, t)
+
+    plan, conflicts = [], 0
+    for img in images:
+        key_vals = json.loads(img["key_json"])
+        where = " AND ".join(f"{k}=?" for k in cfg.key)
+        cur = tgt.one(f"SELECT _batch_id FROM {t} WHERE {where}", key_vals)
+        if cur is None or cur["_batch_id"] == batch_id:
+            plan.append(img)
+        else:
+            conflicts += 1
+
     if dry_run:
-        return n
+        return {"deleted": owned, "restored": len(plan), "conflicts": conflicts}
+
+    restored = 0
     with tgt.transaction():
-        tgt.execute(f"DELETE FROM {t} WHERE _batch_id=?", (batch_id,))
-    control.set_batch_status(tgt, batch_id, "rolled_back", f"deleted={n}")
-    control.audit(tgt, batch_id, "BATCH_ROLLED_BACK", f"deleted={n}")
-    return n
+        if owned:
+            tgt.execute(f"DELETE FROM {t} WHERE _batch_id=?", (batch_id,))
+        for img in plan:
+            _restore_one(tgt, cfg, img)
+            restored += 1
+
+    note = f"deleted={owned} restored={restored} conflicts={conflicts}"
+    control.set_batch_status(tgt, batch_id, "rolled_back", note)
+    control.audit(tgt, batch_id, "BATCH_ROLLED_BACK", note)
+    return {"deleted": owned, "restored": restored, "conflicts": conflicts}
+
+
+def _load_before_images(tgt: Db, batch_id: str, table: str) -> list[dict]:
+    """取本批的前镜像，同一主键只保留最早一条（本批内重试可能产生重复快照）。"""
+    try:
+        rows = tgt.rows(
+            "SELECT key_json, row_json FROM ctl_before_image "
+            "WHERE batch_id=? AND table_name=? ORDER BY captured_at, shard_no",
+            (batch_id, table),
+        )
+    except Exception:
+        return []          # v0.1 的库里没有这张表：退回"只删不还原"的旧行为
+    seen: dict[str, dict] = {}
+    for r in rows:
+        seen.setdefault(r["key_json"], r)
+    return list(seen.values())
+
+
+def _restore_one(tgt: Db, cfg: JobConfig, img: dict) -> None:
+    row = json.loads(img["row_json"])
+    # 恢复时重算指纹：JSON 往返会改变数值表示（123.40 与 123.4）
+    if "_row_hash" in row:
+        row["_row_hash"] = row_hash([row.get(c) for c in cfg.columns])
+    cols = [c for c in cfg.target_columns if c in row]
+    marks = ", ".join(["?"] * len(cols))
+    tgt.execute(
+        f"INSERT INTO {cfg.target_table} ({', '.join(cols)}) VALUES ({marks})",
+        [row[c] for c in cols],
+    )

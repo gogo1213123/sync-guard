@@ -188,8 +188,9 @@ def action_reconcile(request: Request):
 def action_rollback(request: Request, batch_id: str):
     try:
         c, _, _ = open_dbs()
-        n = engine.rollback(c, batch_id)
-        return back(request, f"已回滚批次 {batch_id}，删除 {n} 行")
+        res = engine.rollback(c, batch_id)
+        return back(request, f"已回滚批次 {batch_id}：删除 {res['deleted']} 行，"
+                             f"还原 {res['restored']} 行，冲突跳过 {res['conflicts']} 行")
     except Exception as e:
         return back(request, f"回滚失败：{type(e).__name__}: {e}", False)
 

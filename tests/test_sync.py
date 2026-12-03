@@ -162,8 +162,8 @@ def test_reconcile_after_rollback_fails_l2(make_job):
     cfg = make_job("rollback_then_recon")
     _prepare(cfg)
     bid = engine.run(cfg)["batch_id"]
-    deleted = engine.rollback(cfg, bid)
-    assert deleted == 2000
+    res = engine.rollback(cfg, bid)
+    assert res["deleted"] == 2000
     res = reconcile(cfg, batch_id=bid, write_report=False)
     assert not res["passed"]
 
@@ -191,8 +191,8 @@ def test_rollback_removes_only_that_batch(make_job):
         f"VALUES (999999,'VX1',1,'PX1','D01','E11.900','2型糖尿病','2026-01-01 00:00:00',"
         f"'deadbeef',1.0,'OTHER',0,'x','2026-01-01T00:00:00Z')")
 
-    deleted = engine.rollback(cfg, bid)
-    assert deleted == 2000
+    res = engine.rollback(cfg, bid)
+    assert res["deleted"] == 2000
     assert _count(cfg) == 1
     assert _count(cfg, "_batch_id='OTHER'") == 1
 
@@ -201,5 +201,62 @@ def test_rollback_refused_when_no_batch_column(make_job):
     cfg = make_job("no_batch_col", tech=False)
     _prepare(cfg)
     bid = engine.run(cfg)["batch_id"]
+    with pytest.raises(RuntimeError):
+        engine.rollback(cfg, bid)
+# ---------- 覆盖前镜像与回滚还原 ----------
+
+_quiet = lambda *a, **k: None
+
+
+def _snapshot(cfg):
+    tgt = Db(cfg.target_dsn)
+    out = {}
+    for r in tgt.rows(f"SELECT visit_id, diag_seq, amount, _batch_id FROM {cfg.target_table}"):
+        amt = None if r["amount"] is None else float(r["amount"])
+        out[(r["visit_id"], r["diag_seq"])] = (amt, r["_batch_id"])
+    return out
+
+
+def test_rollback_restores_overwritten_rows(make_job):
+    """批次 B 覆盖了 A 的行，回滚 B 后必须把 A 的原值还原回来。"""
+    cfg = make_job("bak_restore", rows=100, shard_size=50)
+    src = _prepare(cfg, rows=100)
+    b1 = engine.run(cfg, log=_quiet)["batch_id"]
+    before = _snapshot(cfg)
+
+    src.execute(f"UPDATE {cfg.source_table} SET amount = COALESCE(amount,0) + 7.5 WHERE row_id <= 40")
+    b2 = engine.run(cfg, log=_quiet)["batch_id"]
+    assert b2 != b1
+    assert _count(cfg) == 100
+
+    res = engine.rollback(cfg, b2)
+    assert res == {"deleted": 100, "restored": 100, "conflicts": 0}
+    assert _snapshot(cfg) == before
+
+
+def test_rollback_skips_rows_overwritten_by_later_batch(make_job):
+    """C 又覆盖了其中 5 行，回滚 B 时这 5 行必须跳过，不能破坏 C。"""
+    cfg = make_job("bak_conflict", rows=100, shard_size=50)
+    src = _prepare(cfg, rows=100)
+    engine.run(cfg, log=_quiet)
+    src.execute(f"UPDATE {cfg.source_table} SET amount = COALESCE(amount,0) + 1 WHERE row_id <= 40")
+    b2 = engine.run(cfg, log=_quiet)["batch_id"]
+
+    src.execute(f"DELETE FROM {cfg.source_table} WHERE row_id > 5")
+    src.execute(f"UPDATE {cfg.source_table} SET amount = COALESCE(amount,0) + 2")
+    b3 = engine.run(cfg, log=_quiet)["batch_id"]
+    assert _count(cfg, "_batch_id=?", (b3,)) == 5
+
+    res = engine.rollback(cfg, b2)
+    assert res == {"deleted": 95, "restored": 95, "conflicts": 5}
+    assert _count(cfg, "_batch_id=?", (b3,)) == 5
+    assert _count(cfg) == 100
+
+
+def test_rollback_twice_is_refused(make_job):
+    cfg = make_job("bak_twice", rows=60, shard_size=30)
+    _prepare(cfg, rows=60)
+    bid = engine.run(cfg, log=_quiet)["batch_id"]
+    engine.rollback(cfg, bid)
     with pytest.raises(RuntimeError):
         engine.rollback(cfg, bid)
