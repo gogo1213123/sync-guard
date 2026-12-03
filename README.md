@@ -195,6 +195,27 @@ L4 刻意**不信任** `_row_hash` 列本身：它用业务列重算，再顺带
 
 ---
 
+## 连接管理（v0.3.1）
+
+连接档案分两处，**密码永不落盘**：
+
+| 位置 | 放什么 | 是否公开 |
+|---|---|---|
+| 仓库内 `connections.yaml` | 只放 demo（`demo_sqlite` / `demo_pg`） | 是 |
+| 仓库外 `SYNCGUARD_HOME`（默认 `D:\GitHub\sync-guard-data`） | 真实连接 | 否 |
+
+```powershell
+python -m syncguard conn list
+python -m syncguard conn add --name mysql_local --dsn "mysql://root@127.0.0.1:3306/mysql"
+python -m syncguard conn test mysql_local      # 当场提示输入密码，不回显
+python -m syncguard conn rm mysql_local
+```
+
+规则：DSN 里**不能带密码**（带了会被拒绝）；`conn test` 把密码只在内存里拼进 DSN，
+不写文件、不进日志、不打印（输出统一走 `mask_dsn`）。
+
+---
+
 ## 实验矩阵（真实跑出来的数）
 
 30000 行、分片 5000 行、在第 3 个分片**数据提交后**强杀进程：

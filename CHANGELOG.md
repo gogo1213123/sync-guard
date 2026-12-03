@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.3.1 — 2026-12-03
+
+连接档案（密码不落盘）。
+
+- 新增 `syncguard/connstore.py`
+  - 只存非密码字段；**DSN 里带密码会被直接拒绝**，从源头杜绝"密码进文件"
+  - 真实连接默认落在仓库外 `SYNCGUARD_HOME`（缺省 `D:\GitHub\sync-guard-data`）；
+    仓库内 `connections.yaml` 只放 demo 连接，可公开
+  - local 档案优先于 repo：同名以 local 为准
+- 新增 CLI：`conn add / list / test / rm`
+  - `conn test` 在交互终端下用 `getpass` 当场要密码，只在内存拼进 DSN，不写文件、不打印
+- 新增 8 个用例（含"拒绝带密码 DSN"与"local 覆盖 repo"）
 ## v0.3.0 — 2026-12-03
 
 第一步：**SQL 方言判定**（为接入 MySQL 等异构库打底，不改动现有同步逻辑）。

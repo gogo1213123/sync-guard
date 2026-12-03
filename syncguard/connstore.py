@@ -1,0 +1,140 @@
+r"""连接档案：只存非密码字段。
+
+两条硬规矩（按用户要求）：
+  1. 密码**永不落盘**：档案里出现带密码的 DSN 会被直接拒绝；连接时由使用者当场输入。
+  2. 真实连接放**仓库外**：默认 `SYNCGUARD_HOME`（缺省 D:\GitHub\sync-guard-data）；
+     仓库内的 connections.yaml 只放 demo 连接，可以公开。
+
+档案格式（YAML）：
+
+    connections:
+      - name: demo_pg
+        dsn: postgresql://syncguard@127.0.0.1:5432/syncguard_dst
+        note: 本机 PG 演示库
+"""
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from urllib.parse import quote, urlsplit, urlunsplit
+
+import yaml
+
+from syncguard import dialect as dg
+
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+REPO_FILE = os.path.join(REPO_ROOT, "connections.yaml")
+
+
+class ConnError(RuntimeError):
+    pass
+
+
+@dataclass
+class Profile:
+    name: str
+    dsn: str
+    note: str = ""
+    store: str = "local"
+
+    @property
+    def dialect(self) -> dg.Dialect:
+        return dg.detect(self.dsn)
+
+
+def home_dir() -> str:
+    """真实连接档案的目录。用环境变量覆盖，默认放仓库外的 D 盘。"""
+    return os.environ.get("SYNCGUARD_HOME") or r"D:\GitHub\sync-guard-data"
+
+
+def store_path(store: str = "local") -> str:
+    if store == "repo":
+        return REPO_FILE
+    if store == "local":
+        return os.path.join(home_dir(), "connections.yaml")
+    raise ConnError(f"未知的 store：{store}（只能是 local 或 repo）")
+
+
+def _read(path: str) -> list[Profile]:
+    if not os.path.exists(path):
+        return []
+    with open(path, "r", encoding="utf-8") as f:
+        raw = yaml.safe_load(f) or {}
+    out = []
+    for i, it in enumerate(raw.get("connections") or []):
+        if not isinstance(it, dict) or not it.get("name") or not it.get("dsn"):
+            raise ConnError(f"{path} 第 {i + 1} 条连接缺少 name 或 dsn")
+        out.append(Profile(name=it["name"], dsn=it["dsn"], note=it.get("note") or "",
+                           store="repo" if path == REPO_FILE else "local"))
+    return out
+
+
+def _write(path: str, profiles: list[Profile]) -> None:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    data = {"connections": [{"name": p.name, "dsn": p.dsn, "note": p.note} for p in profiles]}
+    with open(path, "w", encoding="utf-8") as f:
+        yaml.safe_dump(data, f, allow_unicode=True, sort_keys=False)
+
+
+def assert_no_password(dsn: str) -> None:
+    """档案里不允许出现密码 —— 这是"密码不落盘"的兜底。"""
+    if urlsplit(dsn).password is not None:
+        raise ConnError(
+            "connection 的 DSN 里不能带密码（会被写进文件）。"
+            "请写成 postgresql://user@host:5432/db，密码在连接时输入。")
+
+
+def add(name: str, dsn: str, note: str = "", store: str = "local",
+        overwrite: bool = False) -> Profile:
+    assert_no_password(dsn)
+    dg.detect(dsn)                      # 协议不认识就提前失败
+    path = store_path(store)
+    profiles = _read(path)
+    if any(p.name == name for p in profiles):
+        if not overwrite:
+            raise ConnError(f"连接 {name} 已存在（加 --force 覆盖）")
+        profiles = [p for p in profiles if p.name != name]
+    p = Profile(name=name, dsn=dsn, note=note, store=store)
+    profiles.append(p)
+    _write(path, profiles)
+    return p
+
+
+def remove(name: str, store: str | None = None) -> Profile:
+    stores = [store] if store else ["local", "repo"]
+    for s in stores:
+        path = store_path(s)
+        profiles = _read(path)
+        hit = [p for p in profiles if p.name == name]
+        if hit:
+            _write(path, [p for p in profiles if p.name != name])
+            return hit[0]
+    raise ConnError(f"找不到连接：{name}")
+
+
+def all_profiles() -> list[Profile]:
+    """local 优先、repo 兜底：同名的以 local 为准。"""
+    merged: dict[str, Profile] = {}
+    for p in _read(REPO_FILE):
+        merged[p.name] = p
+    for p in _read(store_path("local")):
+        merged[p.name] = p
+    return list(merged.values())
+
+
+def find(name: str) -> Profile:
+    for p in all_profiles():
+        if p.name == name:
+            return p
+    raise ConnError(f"找不到连接：{name}（用 conn list 查看）")
+
+
+def with_password(dsn: str, password: str) -> str:
+    """把用户当场输入的密码临时拼进 DSN；只在内存里，不写文件、不打印。"""
+    u = urlsplit(dsn)
+    if not u.username:
+        raise ConnError("DSN 里缺少用户名，无法注入密码")
+    userinfo = f"{quote(u.username, safe='')}:{quote(password, safe='')}"
+    host = u.hostname or ""
+    netloc = f"{userinfo}@{host}" + (f":{u.port}" if u.port else "")
+    return urlunsplit((u.scheme, netloc, u.path, u.query, u.fragment))

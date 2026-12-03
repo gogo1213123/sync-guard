@@ -9,6 +9,7 @@ import sys
 
 from syncguard import control, engine
 from syncguard import preflight as pf
+from syncguard import connstore as cs
 from syncguard import dialect as dg
 from syncguard import metrics as mx
 from syncguard import quality
@@ -134,6 +135,74 @@ def cmd_comment(a):
         print(f"已写入 {n} 条注释（表 + 字段）")
     return 0
 
+
+def cmd_conn(a):
+    from urllib.parse import urlsplit
+
+    try:
+        if a.conn_cmd == "list":
+            profs = cs.all_profiles()
+            if a.json:
+                print(json.dumps([{"name": p.name, "dialect": p.dialect.name,
+                                   "dsn": dg.mask_dsn(p.dsn), "note": p.note,
+                                   "store": p.store} for p in profs],
+                                 ensure_ascii=False, indent=2))
+                return 0
+            if not profs:
+                print("还没有连接档案。加一个：")
+                print("  syncguard conn add --name pg_local --dsn postgresql://user@127.0.0.1:5432/db")
+                return 0
+            print(f"{'名称':<18}{'方言':<11}{'来源':<7}DSN")
+            for p in profs:
+                print(f"{p.name:<18}{p.dialect.name:<11}{p.store:<7}{dg.mask_dsn(p.dsn)}")
+                if p.note:
+                    print(f"{'':<36}{p.note}")
+            return 0
+
+        if a.conn_cmd == "add":
+            p = cs.add(a.name, a.dsn, a.note, a.store, a.force)
+            print(f"已保存连接 {p.name}（{p.dialect.display}，store={p.store}）")
+            print(f"  文件：{cs.store_path(p.store)}")
+            print(f"  DSN ：{dg.mask_dsn(p.dsn)}")
+            print("  提示：密码没有保存，连接时当场输入")
+            if p.store == "repo":
+                print("  [注意] 这是仓库内的档案，只能放 demo 连接")
+            return 0
+
+        if a.conn_cmd == "rm":
+            p = cs.remove(a.name, a.store)
+            print(f"已删除连接 {p.name}（store={p.store}）")
+            return 0
+
+        if a.conn_cmd == "test":
+            p = cs.find(a.name)
+            print(f"连接     : {p.name}（{p.dialect.display}，store={p.store}）")
+            print(f"DSN      : {dg.mask_dsn(p.dsn)}")
+            dsn = p.dsn
+            needs_pw = p.dialect.name != "sqlite" and urlsplit(dsn).password is None
+            if needs_pw and not a.no_prompt and sys.stdin.isatty():
+                import getpass
+                pw = getpass.getpass(f"请输入 {p.name} 的密码（不落盘，直接回车=用环境变量/免密）：")
+                if pw:
+                    dsn = cs.with_password(dsn, pw)
+            elif needs_pw and not a.no_prompt:
+                print("（当前不是交互终端，跳过密码提示，按环境变量/PGPASSWORD 尝试）")
+            info = dg.probe(dsn)
+            print(f"服务端版本: {info['server_version']}")
+            if info["match"]:
+                print("结论     : 连接可用，方言一致")
+                return 0
+            print(f"结论     : 方言不一致（声明 {info['declared']}，实际 {info['family']}）")
+            return 4
+
+        print(f"未知子命令：{a.conn_cmd}")
+        return 2
+    except (cs.ConnError, dg.DialectError) as e:
+        print(f"失败：{e}")
+        return 3
+    except Exception as e:
+        print(f"失败：{type(e).__name__}: {e}")
+        return 3
 
 def cmd_dialect(a):
     if a.list or not a.dsn:
@@ -308,6 +377,32 @@ def build_parser():
     sp.add_argument("--do", choices=["seed", "view", "check", "all"], default="all",
                     help="seed=写入码表 / view=建标准化视图 / check=码表校验 / all=全部")
     sp.set_defaults(func=cmd_std)
+
+    sp = sub.add_parser("conn", help="连接档案管理（密码不落盘，连接时输入）")
+    sub2 = sp.add_subparsers(dest="conn_cmd", required=True)
+
+    p2 = sub2.add_parser("add", help="新增连接档案")
+    p2.add_argument("--name", required=True)
+    p2.add_argument("--dsn", required=True, help="不能带密码，形如 postgresql://user@host:5432/db")
+    p2.add_argument("--note", default="")
+    p2.add_argument("--store", choices=["local", "repo"], default="local",
+                    help="local=仓库外（真实连接）；repo=仓库内（只放 demo）")
+    p2.add_argument("--force", action="store_true", help="同名时覆盖")
+    p2.set_defaults(func=cmd_conn)
+
+    p2 = sub2.add_parser("list", help="列出连接档案")
+    p2.add_argument("--json", action="store_true")
+    p2.set_defaults(func=cmd_conn)
+
+    p2 = sub2.add_parser("test", help="测试连接（会提示输入密码）")
+    p2.add_argument("name")
+    p2.add_argument("--no-prompt", action="store_true", help="不提示密码，只靠环境变量")
+    p2.set_defaults(func=cmd_conn)
+
+    p2 = sub2.add_parser("rm", help="删除连接档案")
+    p2.add_argument("name")
+    p2.add_argument("--store", choices=["local", "repo"], default=None)
+    p2.set_defaults(func=cmd_conn)
 
     sp = sub.add_parser("dialect", help="SQL 方言判定与连通性探测")
     sp.add_argument("--dsn", help="要探测的连接串；不传则只列出支持的方言")

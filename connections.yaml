@@ -1,0 +1,10 @@
+# 仓库内的连接档案：只放 demo，可以公开。
+# 真实连接请用 `syncguard conn add --store local`，落在仓库外（SYNCGUARD_HOME）。
+# 这里永远不写密码：连接时当场输入。
+connections:
+  - name: demo_sqlite
+    dsn: sqlite:///data/target.db
+    note: 仓库内 demo（SQLite，无需密码；路径相对仓库根目录）
+  - name: demo_pg
+    dsn: postgresql://syncguard@127.0.0.1:5432/syncguard_dst
+    note: 本机 PostgreSQL 演示库（密码不落盘，连接时提示输入）
