@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.6.4 — 2026-12-03
+
+修复多进程抢占的并发安全 bug（CI 暴露）。
+
+- 原因：每个 worker 启动时都调用 `prepare_batch(batch_id=...)`，其中会把 `running` 分片重置回
+  `pending` 并清空 `worker`。结果是 A 抢到的分片被 B 启动时"退回"，同一分片可能被处理两次
+- 修复：只有父进程执行 prepare（建批次 / 恢复时重置残片）；worker 只领取任务，
+  若未传 batch_id 直接报错
+- `test_pg_multi_worker_claims_each_shard_once` 现在能在 CI 稳定通过
 ## v0.6.3 — 2026-12-03
 
 修复：**空库时首页 500**（CI 暴露，真实用户首次使用也会遇到）。

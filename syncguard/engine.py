@@ -108,7 +108,13 @@ def run(cfg: JobConfig, batch_id: str | None = None, fault: str | None = None,
         fault_shard: int = 0, log=print, page_hook=None, worker: str | None = None) -> dict:
     """执行同步。worker=None 走单进程顺序循环（与 v0.1 行为一致）；
     指定 worker 时循环 claim_shard 抢占分片，供多进程并发执行。"""
-    batch_id = prepare_batch(cfg, batch_id, log)
+    if worker is None:
+        # 单进程：负责建批次 / 恢复时重置残片
+        batch_id = prepare_batch(cfg, batch_id, log)
+    elif not batch_id:
+        # 多进程：父进程已经 prepare 过；worker 若再 prepare，会把别的 worker
+        # 刚抢占的 running 分片重置回 pending（并发安全 bug）
+        raise RuntimeError("多进程模式必须先由父进程 prepare_batch，再传入 batch_id")
     src = Db(cfg.source_dsn)
     tgt = Db(cfg.target_dsn)
     control.ensure_control(tgt)
