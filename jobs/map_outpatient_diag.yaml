@@ -1,0 +1,29 @@
+# 映射示例：字段映射 + 码值映射。
+# 源表是既有的 src_visit_diag，目标表 dwd_visit_diag_map 由本规格的 DDL 生成。
+name: outpatient_diag_map
+description: 门诊诊断明细 -> 标准化目标表（性别/区划转标准名称，金额转 numeric）
+source:
+  connection: demo_pg_src
+  table: src_visit_diag
+target:
+  connection: demo_pg_dst
+  table: dwd_visit_diag_map
+key: [visit_id, diag_seq]
+shard:
+  column: row_id
+  size: 5000
+page:
+  size: 1000
+run_dir: ../runs_map
+fields:
+  - {target: visit_id,   source: visit_id,   type: text,    not_null: true}
+  - {target: diag_seq,   source: diag_seq,   type: integer, not_null: true}
+  - {target: patient_key, source: patient_key, type: text}
+  - {target: dept_code,  source: dept_code,  type: text}
+  - {target: diag_code,  source: diag_code,  type: text}
+  - {target: diag_name,  source: diag_name,  type: text}
+  - {target: visit_time, source: visit_time, type: timestamp}
+  - {target: amount,     source: amount,     type: "numeric(12,2)", cast: true}
+  - {target: gender_name, source: gender,    type: text, code_map: GENDER}
+  - {target: region_name, source: region_code, type: text, code_map: REGION}
+  - {target: src_system, const: outpatient,  type: text}

@@ -29,7 +29,8 @@ def plan_shards(db: Db, cfg: JobConfig) -> list[dict]:
 def iter_rows(db: Db, cfg: JobConfig, shard: dict, on_page=None):
     """逐页产出数据行。on_page(page_no, shard_no) 用于故障注入。"""
     col = cfg.shard_column
-    select = ", ".join(cfg.columns)
+    mapping = getattr(cfg, "mapping", None)
+    select = ", ".join(mapping.source_columns() if mapping else cfg.columns)
     table = cfg.source_table
     lo, hi = int(shard["lo"]), int(shard["hi"])
 
@@ -46,6 +47,8 @@ def iter_rows(db: Db, cfg: JobConfig, shard: dict, on_page=None):
                 return
             last = int(rows[-1][col])
             page += 1
+            if mapping:
+                rows = [mapping.transform_row(r) for r in rows]
             yield rows
             if on_page:
                 on_page(page, shard["shard_no"])
@@ -62,6 +65,8 @@ def iter_rows(db: Db, cfg: JobConfig, shard: dict, on_page=None):
                 return
             offset += len(rows)
             page += 1
+            if mapping:
+                rows = [mapping.transform_row(r) for r in rows]
             yield rows
             if on_page:
                 on_page(page, shard["shard_no"])

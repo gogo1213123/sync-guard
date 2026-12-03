@@ -9,6 +9,7 @@ venv/
 data/
 runs/
 runs_pg/
+runs_map/
 _tmp/
 experiments/_work/
 *.log

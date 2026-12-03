@@ -78,6 +78,14 @@ def test_missing_both_raises(clean_home):
 
 def test_all_shipped_jobs_still_load(clean_home):
     d = os.path.join(PROJECT, "jobs")
+    checked = 0
     for fn in os.listdir(d):
-        if fn.endswith(".yaml"):
-            load_job(os.path.join(d, fn))
+        if not fn.endswith(".yaml"):
+            continue
+        with open(os.path.join(d, fn), encoding="utf-8") as f:
+            raw = yaml.safe_load(f) or {}
+        if "fields" in raw:              # 映射规格不是 job 配置
+            continue
+        load_job(os.path.join(d, fn))
+        checked += 1
+    assert checked >= 3

@@ -195,6 +195,22 @@ L4 刻意**不信任** `_row_hash` 列本身：它用业务列重算，再顺带
 
 ---
 
+## 字段映射（v0.5.0）
+
+把"源表字段 → 目标表字段"写成一份规格，校验、生成建表语句、按映射同步：
+
+```powershell
+python -m syncguard map --job jobs/map_outpatient_diag.yaml --do validate   # 校验字段/主键/码表/类型
+python -m syncguard map --job jobs/map_outpatient_diag.yaml --do ddl        # 只打印建表语句
+python -m syncguard map --job jobs/map_outpatient_diag.yaml --do sync --reset
+```
+
+支持的 5 种转换：**直取 / 常量 / 类型转换 / 码值映射（查 `std_code_item`）/ 拼接**。
+码值未命中会置 NULL 并计数——所以典型结果是 **四层对账 PASS、码值未命中若干行**：
+同步是对的，数据本身不合规，这两件事必须分开看。
+
+---
+
 ## 连接管理（v0.3.1）
 
 连接档案分两处，**密码永不落盘**：
@@ -283,6 +299,7 @@ PG 对账把整表读进内存（→ 服务端游标 + 按主键归并）。
 │  ├─ quality.py         数据质量规则：非空率 / 值域 / 范围 / 唯一
 │  ├─ metrics.py         批次指标：墙钟耗时 / 吞吐 / 慢分片
 │  ├─ dialect.py         SQL 方言判定与能力声明（SQLite / PostgreSQL / MySQL）
+│  ├─ mapping.py         字段映射 + 码值映射（规格校验 / DDL / 转换）
 │  ├─ catalog.py         数仓目录：元数据扫描 / 快照 / 结构漂移
 │  ├─ simulator.py       模拟数据
 │  └─ cli.py             命令行

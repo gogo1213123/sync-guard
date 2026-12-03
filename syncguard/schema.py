@@ -37,6 +37,9 @@ def source_ddl(table: str) -> list[str]:
 
 
 def target_ddl(cfg: JobConfig) -> list[str]:
+    mp = getattr(cfg, "mapping", None)
+    if mp is not None:                    # 映射作业：目标表结构来自映射规格
+        return mp.ddl(tech_columns=cfg.tech_columns)
     t = cfg.target_table
     tech = ""
     if cfg.tech_columns:
@@ -237,6 +240,27 @@ def source_comment_map(cfg: JobConfig) -> dict:
 
 
 def target_comment_map(cfg: JobConfig) -> dict:
+    mp = getattr(cfg, "mapping", None)
+    if mp is not None:
+        cols = {}
+        for f in mp.fields:
+            if f.code_map:
+                text = f"映射字段：{f.source or f.kind} -> {f.target}，码值取自 {f.code_map}"
+            elif f.kind == "const":
+                text = f"映射字段：常量 {f.const!r}"
+            elif f.kind == "concat":
+                text = "映射字段：" + "+".join(f.concat or []) + " 拼接"
+            else:
+                text = f"映射字段：{f.source} 直取"
+            if f.not_null:
+                text += "；非空"
+            cols[f.target] = text
+        if cfg.tech_columns:
+            cols.update(TECH_COMMENTS)
+        return {cfg.target_table: {
+            "table": "映射生成的目标表（v0.5）：字段与类型由映射规格定义",
+            "columns": cols,
+        }}
     cols = dict(BUSINESS_COMMENTS)
     if cfg.tech_columns:          # 没有技术列时不能给它写注释，否则 PG 会报字段不存在
         cols.update(TECH_COMMENTS)

@@ -123,7 +123,11 @@ def reconcile(cfg: JobConfig, batch_id: str | None = None, write_report: bool = 
 
 def _merge_compare(src: Db, tgt: Db, cfg: JobConfig, st: str, t: str, lo, hi) -> dict:
     keys, cols, tech = cfg.key, cfg.columns, cfg.tech_columns
-    sel_src = ", ".join(keys + cols)                                  # 源端没有技术列
+    mapping = getattr(cfg, "mapping", None)
+    if mapping is not None:            # 映射作业：源端只取映射引用的列，读出来再转换
+        sel_src = ", ".join(mapping.source_columns())
+    else:
+        sel_src = ", ".join(keys + cols)
     sel_tgt = ", ".join(keys + cols + (["_row_hash"] if tech else []))
 
     for db, table, label in ((src, st, "源端"), (tgt, t, "目标端")):
@@ -144,7 +148,10 @@ def _merge_compare(src: Db, tgt: Db, cfg: JobConfig, st: str, t: str, lo, hi) ->
          "content_mismatch": 0, "hash_column_mismatch": 0,
          "sample_only_source": [], "sample_only_target": []}
 
-    sg = _grouped(src.stream(src_sql, (lo, hi)), keys)
+    src_iter = src.stream(src_sql, (lo, hi))
+    if mapping is not None:
+        src_iter = (mapping.transform_row(r) for r in src_iter)
+    sg = _grouped(src_iter, keys)
     tg = _grouped(tgt.stream(tgt_sql), keys)
     s, g = next(sg, None), next(tg, None)
 

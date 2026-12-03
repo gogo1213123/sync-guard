@@ -1,5 +1,19 @@
 # Changelog
 
+## v0.5.0 — 2026-12-03
+
+字段映射 + 码值映射（PG→PG）。
+
+- 新增 `syncguard/mapping.py`：映射规格（YAML）→ 校验 → DDL → 转换 → 复用现有同步引擎
+  - 5 种转换：直取 `source`、常量 `const`、类型转换 `cast`、码值映射 `code_map`、拼接 `concat`
+  - 码值映射查目标库 `std_code_item`；**未命中置 NULL 并计数**（不静默放过）
+  - 不做任意 SQL 表达式，也不做自动推断
+- 新增 CLI：`map --job <规格> --do validate|ddl|sync [--apply] [--reset]`
+- 映射在**抽取阶段**完成：分片、双提交点、崩溃恢复、四层对账全部沿用，不另写一套同步逻辑
+- 目标表 DDL 由映射的 `type` 生成，沿用 `_batch_id/_shard_no/_row_hash/_loaded_at`
+- 示例：`jobs/map_outpatient_diag.yaml`（`src_visit_diag` → `dwd_visit_diag_map`）
+- 修复：`init_all(force=True)` 在映射作业下不再误删源表、不再动标准化视图；`init --force` 现在会一起清 `ctl_quality`
+- 新增 6 个用例（5 种转换、码值命中/未命中、4 类校验失败、PG 端到端）
 ## v0.4.0 — 2026-12-03
 
 作业引用连接名。

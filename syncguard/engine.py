@@ -39,25 +39,30 @@ def utc_now() -> str:
     return _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
 
 
-def init_all(cfg: JobConfig, force: bool = False) -> None:
+def init_all(cfg: JobConfig, force: bool = False, create_source: bool = True) -> None:
     src = Db(cfg.source_dsn)
     tgt = Db(cfg.target_dsn)
     if force:
-        src.execute(f"DROP TABLE IF EXISTS {cfg.source_table}")
+        if create_source:              # 映射作业的源表是既有表，绝不能删
+            src.execute(f"DROP TABLE IF EXISTS {cfg.source_table}")
         # 标准化视图依赖目标表，必须先删视图，否则 DROP TABLE 会被依赖挡住
-        tgt.execute(f"DROP VIEW IF EXISTS {standards.STD_VIEW}")
+        if getattr(cfg, "mapping", None) is None:   # 视图只依赖固定业务列，映射作业别动它
+            tgt.execute(f"DROP VIEW IF EXISTS {standards.STD_VIEW}")
         tgt.execute(f"DROP TABLE IF EXISTS {cfg.target_table}")
-        for t in ("ctl_batch", "ctl_shard", "ctl_audit", "ctl_recon", "ctl_before_image"):
+        for t in ("ctl_batch", "ctl_shard", "ctl_audit", "ctl_recon", "ctl_before_image", "ctl_quality"):
             tgt.execute(f"DROP TABLE IF EXISTS {t}")
-    for stmt in source_ddl(cfg.source_table):
-        src.execute(stmt)
+    if create_source:                  # 映射作业里源表是既有表，不能按演示结构去建
+        for stmt in source_ddl(cfg.source_table):
+            src.execute(stmt)
     for stmt in target_ddl(cfg):
         tgt.execute(stmt)
     control.ensure_control(tgt)
-    apply_comments(src, source_comment_map(cfg))
+    if create_source:
+        apply_comments(src, source_comment_map(cfg))
     apply_comments(tgt, target_comment_map(cfg))
     # 码表建过就顺手把标准视图重建出来（没建过就跳过，等 std 命令再建）
-    if standards.has_standards(tgt):
+    # 标准化视图是按固定业务列写的；映射目标表的列由映射定义，不能套用
+    if getattr(cfg, "mapping", None) is None and standards.has_standards(tgt):
         standards.ensure_std_view(tgt, cfg.target_table, cfg.tech_columns)
     src.close()
     tgt.close()

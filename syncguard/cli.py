@@ -11,6 +11,7 @@ from syncguard import control, engine
 from syncguard import preflight as pf
 from syncguard import connstore as cs
 from syncguard import dialect as dg
+from syncguard import mapping as mp
 from syncguard import metrics as mx
 from syncguard import quality
 from syncguard import standards
@@ -203,6 +204,57 @@ def cmd_conn(a):
     except Exception as e:
         print(f"失败：{type(e).__name__}: {e}")
         return 3
+
+def cmd_map(a):
+    try:
+        spec = mp.load_mapping(a.job)
+    except Exception as e:
+        print(f"配置错误：{e}")
+        return 2
+
+    if a.do == "validate":
+        checks = mp.validate(spec)
+        for c in checks:
+            print(f"  [{c['level']:<4}] {c['code']:<5} {c['message']}")
+        fails = [c for c in checks if c["level"] == "FAIL"]
+        print("结论：" + ("不通过" if fails else "通过"))
+        return 2 if fails else 0
+
+    if a.do == "ddl":
+        stmts = spec.ddl()
+        for s in stmts:
+            print(s + ";")
+        if a.apply:
+            tgt = Db(spec.target_dsn)
+            for s in stmts:
+                tgt.execute(s)
+            print(f"\n已执行 {len(stmts)} 条 DDL -> {spec.target_table}")
+        else:
+            print("\n（只打印，未执行；加 --apply 才会建表）")
+        return 0
+
+    if a.do == "sync":
+        fails = [c for c in mp.validate(spec) if c["level"] == "FAIL"]
+        if fails:
+            for c in fails:
+                print(f"  [FAIL] {c['code']} {c['message']}")
+            return 2
+        cfg = spec.to_job()
+        engine.init_all(cfg, create_source=False, force=a.reset)
+        spec.miss.clear()
+        stats = engine.run(cfg)
+        print(f"同步完成：批次 {stats['batch_id']}，读 {stats['read']} 写 {stats['written']}")
+        if spec.miss:
+            print("码值未命中：" + "，".join(f"{k}={v} 行" for k, v in sorted(spec.miss.items())))
+        else:
+            print("码值未命中：0")
+        res = rc.reconcile(cfg)
+        for line in rc.report_lines(res):
+            print(line)
+        return 0 if res["passed"] else 1
+
+    print(f"未知 --do：{a.do}")
+    return 2
 
 def cmd_dialect(a):
     if a.list or not a.dsn:
@@ -403,6 +455,13 @@ def build_parser():
     p2.add_argument("name")
     p2.add_argument("--store", choices=["local", "repo"], default=None)
     p2.set_defaults(func=cmd_conn)
+
+    sp = sub.add_parser("map", help="字段映射 + 码值映射（validate / ddl / sync）")
+    common(sp)
+    sp.add_argument("--do", choices=["validate", "ddl", "sync"], default="validate")
+    sp.add_argument("--apply", action="store_true", help="ddl 时真正执行建表")
+    sp.add_argument("--reset", action="store_true", help="sync 前先删掉目标表重建")
+    sp.set_defaults(func=cmd_map)
 
     sp = sub.add_parser("dialect", help="SQL 方言判定与连通性探测")
     sp.add_argument("--dsn", help="要探测的连接串；不传则只列出支持的方言")
