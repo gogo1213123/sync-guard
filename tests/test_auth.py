@@ -126,3 +126,15 @@ def test_viewer_cannot_post_action(client):
     r = client.post("/action/gen", data={"rows": 10, "seed": 1, "dirty": 0})
     assert r.status_code == 303
     assert "ok=0" in r.headers["location"]      # 被拒后回到首页并带错误提示
+
+def test_dashboard_renders_on_empty_db(client, make_job, monkeypatch):
+    """全新环境（表还没建）登录后首页必须能打开，并给出初始化引导。"""
+    auth.create_user("erin", "secret123", "operator")
+    client.post("/login", data={"username": "erin", "password": "secret123", "next": "/"})
+
+    empty_job = make_job("empty_db", rows=10)      # SQLite 文件尚未创建
+    monkeypatch.setenv("SYNCGUARD_JOB", empty_job.path)
+
+    r = client.get("/")
+    assert r.status_code == 200, r.text[:500]
+    assert "还没有初始化" in r.text

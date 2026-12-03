@@ -27,9 +27,11 @@ from syncguard.simulator import generate
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BASE = os.path.dirname(os.path.abspath(__file__))
-JOB_PATH = os.environ.get("SYNCGUARD_JOB", os.path.join(ROOT, "jobs", "outpatient_diag_pg.yaml"))
+def job_path() -> str:
+    """作业配置路径：调用时读取环境变量，测试/运行期改环境能立即生效。"""
+    return os.environ.get("SYNCGUARD_JOB", os.path.join(ROOT, "jobs", "outpatient_diag_pg.yaml"))
 
-app = FastAPI(title="sync-guard", description="医疗数据同步可靠性保障平台", version="0.6.2")
+app = FastAPI(title="sync-guard", description="医疗数据同步可靠性保障平台", version="0.6.3")
 app.mount("/static", StaticFiles(directory=os.path.join(BASE, "static")), name="static")
 templates = Jinja2Templates(directory=os.path.join(BASE, "templates"))
 
@@ -66,8 +68,15 @@ templates.env.filters["dt"] = _fmt
 
 # ---------- 工具 ----------
 def cfg():
-    return load_job(JOB_PATH)
+    return load_job(job_path())
 
+
+def _count_or_none(db, table: str):
+    """表还不存在时返回 None（新装/空库），而不是抛异常把首页打成 500。"""
+    try:
+        return db.scalar(f"SELECT COUNT(*) FROM {table}") or 0
+    except Exception:
+        return None
 
 def open_dbs(c=None):
     c = c or cfg()
@@ -122,8 +131,11 @@ def index(request: Request):
     try:
         c, src, tgt = open_dbs()
         control.ensure_control(tgt)
-        src_rows = src.scalar(f"SELECT COUNT(*) FROM {c.source_table}") or 0
-        tgt_rows = tgt.scalar(f"SELECT COUNT(*) FROM {c.target_table}") or 0
+        src_rows = _count_or_none(src, c.source_table)
+        tgt_rows = _count_or_none(tgt, c.target_table)
+        ready = src_rows is not None and tgt_rows is not None
+        src_rows = src_rows or 0
+        tgt_rows = tgt_rows or 0
         batches = tgt.rows("SELECT * FROM ctl_batch ORDER BY started_at DESC LIMIT 20")
         for b in batches:
             sm = control.shard_summary(tgt, b["batch_id"])
@@ -140,7 +152,7 @@ def index(request: Request):
             if recon_rows:
                 passed = all(r["status"] != "FAIL" for r in recon_rows)
         return page(request, "index.html", src_rows=src_rows, tgt_rows=tgt_rows,
-                    batches=batches, latest=latest, passed=passed,
+                    batches=batches, latest=latest, passed=passed, ready=ready,
                     src_table=c.source_table, tgt_table=c.target_table, job=c.name)
     except Exception as e:
         return page(request, "error.html", status_code=500, title="无法连接数据库",
