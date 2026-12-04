@@ -6,7 +6,25 @@
     <title>sync-guard</title>
   </head>
   <body>
-    <div id="app"></div>
+    <div id="app">
+      <div style="padding:40px;font-family:system-ui;color:#666">正在加载…</div>
+    </div>
+    <script>
+      // 白屏兜底：任何启动错误都直接显示在页面上，便于定位
+      function showFatal(msg) {
+        var el = document.getElementById('app')
+        if (!el || el.dataset.mounted === '1') return
+        el.innerHTML = '<pre style="padding:24px;color:#b3261e;font-family:Consolas,monospace;white-space:pre-wrap">' +
+          '前端启动失败：\n' + String(msg) +
+          '\n\n按 F12 打开控制台可以看到完整堆栈。</pre>'
+      }
+      window.addEventListener('error', function (e) {
+        showFatal((e.message || 'script error') + '\n' + (e.filename || '') + ':' + (e.lineno || ''))
+      })
+      window.addEventListener('unhandledrejection', function (e) {
+        showFatal((e.reason && (e.reason.stack || e.reason.message)) || e.reason)
+      })
+    </script>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

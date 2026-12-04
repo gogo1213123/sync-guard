@@ -16,3 +16,4 @@ app.use(router)
 app.use(ElementPlus, { locale: zhCn })
 for (const [k, v] of Object.entries(Icons)) app.component(k, v as any)
 app.mount('#app')
+document.getElementById('app')!.dataset.mounted = '1'

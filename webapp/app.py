@@ -46,6 +46,11 @@ app.mount("/app/assets", StaticFiles(directory=os.path.join(SPA_DIR, "assets")),
 
 
 @app.get("/app", include_in_schema=False)
+def spa_root():
+    """没有结尾斜杠时重定向：Vue Router 的 base 是 /app/，少了斜杠会白屏。"""
+    return RedirectResponse("/app/", status_code=307)
+
+
 @app.get("/app/{path:path}", include_in_schema=False)
 def spa(path: str = ""):
     """SPA 路由回退：所有 /app/* 都交给前端路由处理。"""
