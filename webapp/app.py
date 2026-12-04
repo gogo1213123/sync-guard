@@ -29,7 +29,7 @@ for _ext, _mime in {
     mimetypes.add_type(_mime, _ext)
 
 from fastapi import FastAPI, Form, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
@@ -62,6 +62,11 @@ app.include_router(api_v1_router)
 app.mount("/app/assets", StaticFiles(directory=os.path.join(SPA_DIR, "assets")), name="spa-assets")
 
 
+@app.get("/favicon.ico", include_in_schema=False)
+def favicon():
+    return Response(status_code=204)
+
+
 @app.get("/app", include_in_schema=False)
 def spa_root():
     """没有结尾斜杠时重定向：Vue Router 的 base 是 /app/，少了斜杠会白屏。"""
@@ -77,11 +82,12 @@ def spa(path: str = ""):
             "<p>运行 <code>scripts/build_web.ps1</code>（或 webapp/frontend 下 npm ci &amp;&amp; npm run build）</p>"
             "<p>旧版界面仍可用：<a href='/'>返回</a></p>",
             status_code=503)
-    return FileResponse(SPA_INDEX)
+    # index.html 不缓存：避免浏览器拿着旧 HTML 去请求旧资源
+    return FileResponse(SPA_INDEX, headers={"Cache-Control": "no-store"})
 
 # ---------------- 登录守卫（v0.6.0） ----------------
-PUBLIC_PATHS = ("/login", "/healthz", "/api/v1/auth/login")
-PUBLIC_PREFIXES = ("/static", "/app")
+PUBLIC_PATHS = ("/login", "/healthz", "/api/v1/auth/login", "/favicon.ico")
+PUBLIC_PREFIXES = ("/static", "/app", "/.well-known")
 
 
 @app.middleware("http")
