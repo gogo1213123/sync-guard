@@ -60,7 +60,20 @@ SPA_INDEX = os.path.join(SPA_DIR, "index.html")
 os.makedirs(os.path.join(SPA_DIR, "assets"), exist_ok=True)   # 未构建时也能启动
 
 app.include_router(api_v1_router)
-app.mount("/app/assets", StaticFiles(directory=os.path.join(SPA_DIR, "assets")), name="spa-assets")
+class NoCacheStaticFiles(StaticFiles):
+    """前端资源一律不缓存。
+
+    本机开发工具没必要做长缓存；而一旦浏览器缓存了错误的响应（例如 .js 被当成
+    text/plain 时），后续即使服务端修好，也只会拿到 304 继续用坏副本。
+    """
+
+    async def get_response(self, path, scope):
+        resp = await super().get_response(path, scope)
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+
+app.mount("/app/assets", NoCacheStaticFiles(directory=os.path.join(SPA_DIR, "assets")), name="spa-assets")
 
 
 @app.get("/favicon.ico", include_in_schema=False)
