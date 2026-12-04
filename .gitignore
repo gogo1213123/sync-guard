@@ -21,3 +21,7 @@ local_env.ps1
 .idea/*
 !.idea/runConfigurations/
 .idea/.idea/
+
+# 前端依赖（构建产物 webapp/static/app 是入库的）
+webapp/frontend/node_modules/
+webapp/frontend/.vite/
