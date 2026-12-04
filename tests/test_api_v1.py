@@ -144,3 +144,16 @@ def test_unknown_job_404(client):
 def test_spa_route(client):
     r = client.get("/app/connections")
     assert r.status_code in (200, 503)      # 未构建时给 503 提示页
+
+def test_spa_asset_mime(client):
+    """Windows 注册表把 .js 登记成 text/plain 时，静态资源会以错误 MIME 返回，浏览器拒绝执行。"""
+    import re
+    page = client.get("/app/")
+    if page.status_code != 200:
+        pytest.skip("前端未构建")
+    m = re.search(r'src="(/app/assets/[^"]+\.js)"', page.text)
+    if not m:
+        pytest.skip("index.html 里找不到 js 资源")
+    r = client.get(m.group(1))
+    assert r.status_code == 200
+    assert "javascript" in r.headers.get("content-type", ""), r.headers.get("content-type")

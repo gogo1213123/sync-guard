@@ -11,6 +11,23 @@ from datetime import datetime
 from typing import Any
 from urllib.parse import urlencode
 
+import mimetypes
+
+# Windows 注册表里 .js 常被登记成 text/plain，Python mimetypes 会沿用它，
+# 导致浏览器拒绝执行 <script type="module">（白屏）。这里强制纠正。
+for _ext, _mime in {
+    ".js": "application/javascript",
+    ".mjs": "application/javascript",
+    ".css": "text/css",
+    ".json": "application/json",
+    ".map": "application/json",
+    ".svg": "image/svg+xml",
+    ".woff": "font/woff",
+    ".woff2": "font/woff2",
+    ".wasm": "application/wasm",
+}.items():
+    mimetypes.add_type(_mime, _ext)
+
 from fastapi import FastAPI, Form, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
