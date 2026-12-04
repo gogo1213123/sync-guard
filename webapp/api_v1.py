@@ -1,0 +1,325 @@
+"""v1 JSON API（供 /app 的 Vue 前端调用）。
+
+约定：
+- 鉴权复用 Web 的 session cookie；未登录返回 401，角色不足返回 403。
+- 写操作（POST/DELETE）必须带 X-CSRF-Token，且与 sg_csrf cookie 一致。
+- 错误统一为 {"error": "...", "detail": ...}。
+"""
+from __future__ import annotations
+
+import json
+import os
+
+from fastapi import APIRouter, Request
+from fastapi.responses import JSONResponse
+
+from syncguard import auth
+from syncguard import connstore as cs
+from syncguard import control
+from syncguard import dialect as dg
+from syncguard import engine
+from syncguard import metrics as mx
+from syncguard import preflight as pf
+from syncguard.config import ConfigError, load_job
+from syncguard.db import Db
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+JOBS_DIR = os.path.join(ROOT, "jobs")
+
+router = APIRouter(prefix="/api/v1")
+
+
+# ---------------- 工具 ----------------
+def err(status: int, msg: str, detail=None):
+    return JSONResponse({"error": msg, "detail": detail}, status_code=status)
+
+
+def _job_path() -> str:
+    return os.environ.get("SYNCGUARD_JOB", os.path.join(JOBS_DIR, "outpatient_diag_pg.yaml"))
+
+
+def _session(request: Request):
+    return auth.verify_session(request.cookies.get(auth.COOKIE_NAME))
+
+
+def _need(request: Request, role: str = "viewer"):
+    """返回 (session, None) 或 (None, 错误响应)。"""
+    sess = _session(request)
+    if not sess:
+        return None, err(401, "未登录")
+    if not auth.can(sess["role"], role):
+        return None, err(403, f"需要 {role} 及以上权限，当前是 {sess['role']}")
+    return sess, None
+
+
+def _need_csrf(request: Request):
+    cookie = request.cookies.get("sg_csrf")
+    header = request.headers.get("X-CSRF-Token")
+    if not cookie or not header or cookie != header:
+        return err(403, "CSRF 校验失败（缺少或错误的 X-CSRF-Token）")
+    return None
+
+
+def _job_file(name: str) -> str:
+    """按名称找 jobs/*.yaml；禁止路径穿越。"""
+    if not name or "/" in name or "\\" in name or ".." in name:
+        return ""
+    for fn in os.listdir(JOBS_DIR):
+        if fn.endswith(".yaml") and os.path.splitext(fn)[0] == name:
+            return os.path.join(JOBS_DIR, fn)
+    return ""
+
+
+def _job_summary(path: str) -> dict:
+    with open(path, "r", encoding="utf-8") as f:
+        raw = json.loads(json.dumps(__import__("yaml").safe_load(f) or {}, default=str))
+    is_mapping = "fields" in raw
+    src = raw.get("source") or {}
+    tgt = raw.get("target") or {}
+    return {
+        "id": os.path.splitext(os.path.basename(path))[0],
+        "name": raw.get("name") or os.path.splitext(os.path.basename(path))[0],
+        "description": raw.get("description") or "",
+        "type": "mapping" if is_mapping else "sync",
+        "source_table": src.get("table"),
+        "target_table": tgt.get("table"),
+        "source_ref": src.get("connection") or src.get("dsn"),
+        "target_ref": tgt.get("connection") or tgt.get("dsn"),
+        "write_mode": ((raw.get("write") or {}).get("mode")) if not is_mapping else None,
+        "field_count": len(raw.get("fields") or []) if is_mapping else len(raw.get("columns") or []),
+    }
+
+
+# ---------------- 认证 ----------------
+@router.post("/auth/login")
+async def login(request: Request):
+    body = await request.json()
+    user = auth.verify_login((body.get("username") or "").strip(), body.get("password") or "")
+    if not user:
+        return err(401, "用户名或密码错误")
+    token = auth.sign_session(user["username"], user["role"])
+    out = JSONResponse({"user": user})
+    out.set_cookie(auth.COOKIE_NAME, token, httponly=True, samesite="lax", max_age=8 * 3600, path="/")
+    out.set_cookie("sg_csrf", __import__("secrets").token_urlsafe(24),
+                   httponly=False, samesite="lax", max_age=8 * 3600, path="/")
+    return out
+
+
+@router.post("/auth/logout")
+async def logout(request: Request):
+    bad = _need_csrf(request)
+    if bad:
+        return bad
+    out = JSONResponse({"ok": True})
+    out.delete_cookie(auth.COOKIE_NAME, path="/")
+    out.delete_cookie("sg_csrf", path="/")
+    return out
+
+
+@router.get("/auth/me")
+async def me(request: Request):
+    sess, bad = _need(request)
+    if bad:
+        return bad
+    return {"user": sess}
+
+
+# ---------------- 连接 ----------------
+@router.get("/connections")
+async def list_connections(request: Request):
+    sess, bad = _need(request)
+    if bad:
+        return bad
+    items = []
+    for p in cs.all_profiles():
+        try:
+            dialect = p.dialect.name
+        except Exception:
+            dialect = "unknown"
+        items.append({"name": p.name, "dialect": dialect, "dsn": dg.mask_dsn(p.dsn),
+                      "note": p.note, "store": p.store})
+    raw = os.environ.get("SYNCGUARD_HOME") or r"D:\GitHub\sync-guard-data"
+    return {"items": items, "home": raw}
+
+
+@router.post("/connections")
+async def create_connection(request: Request):
+    sess, bad = _need(request, "admin")
+    if bad:
+        return bad
+    bad = _need_csrf(request)
+    if bad:
+        return bad
+    body = await request.json()
+    try:
+        p = cs.add((body.get("name") or "").strip(), body.get("dsn") or "",
+                   body.get("note") or "", body.get("store") or "local",
+                   bool(body.get("overwrite")))
+    except cs.ConnError as e:
+        return err(409, str(e))
+    except dg.DialectError as e:
+        return err(422, str(e))
+    return JSONResponse({"name": p.name, "dialect": p.dialect.name,
+                         "dsn": dg.mask_dsn(p.dsn), "store": p.store}, status_code=201)
+
+
+@router.delete("/connections/{name}")
+async def delete_connection(request: Request, name: str, store: str | None = None):
+    sess, bad = _need(request, "admin")
+    if bad:
+        return bad
+    bad = _need_csrf(request)
+    if bad:
+        return bad
+    try:
+        p = cs.remove(name, store)
+    except cs.ConnError as e:
+        return err(404, str(e))
+    return {"ok": True, "name": p.name, "store": p.store}
+
+
+@router.post("/connections/{name}/test")
+async def test_connection(request: Request, name: str):
+    sess, bad = _need(request, "operator")
+    if bad:
+        return bad
+    bad = _need_csrf(request)
+    if bad:
+        return bad
+    body = await request.json() if await request.body() else {}
+    try:
+        p = cs.find(name)
+    except cs.ConnError as e:
+        return err(404, str(e))
+
+    dsn = p.dsn
+    pw = (body or {}).get("password")
+    if pw:
+        try:
+            dsn = cs.with_password(dsn, pw)
+        except cs.ConnError as e:
+            return err(422, str(e))
+    try:
+        info = dg.probe(dsn)
+    except Exception as e:
+        return err(502, f"{type(e).__name__}: {e}", {"name": p.name, "dsn": dg.mask_dsn(dsn)})
+    return {"name": p.name, "dsn": dg.mask_dsn(p.dsn), "ok": True,
+            "server_version": info["server_version"], "match": info["match"],
+            "dialect": info["declared"]}
+
+
+# ---------------- 作业 ----------------
+@router.get("/jobs")
+async def list_jobs(request: Request):
+    sess, bad = _need(request)
+    if bad:
+        return bad
+    items = []
+    for fn in sorted(os.listdir(JOBS_DIR)):
+        if not fn.endswith(".yaml"):
+            continue
+        path = os.path.join(JOBS_DIR, fn)
+        try:
+            items.append(_job_summary(path))
+        except Exception as e:
+            items.append({"id": os.path.splitext(fn)[0], "name": fn, "type": "broken",
+                          "error": f"{type(e).__name__}: {e}"})
+    return {"items": items}
+
+
+@router.post("/jobs/{name}/preflight")
+async def job_preflight(request: Request, name: str):
+    sess, bad = _need(request, "operator")
+    if bad:
+        return bad
+    bad = _need_csrf(request)
+    if bad:
+        return bad
+    path = _job_file(name)
+    if not path:
+        return err(404, f"找不到作业：{name}")
+    try:
+        cfg = load_job(path)
+        checks = pf.preflight(cfg)
+    except ConfigError as e:
+        return err(422, str(e))
+    except Exception as e:
+        return err(502, f"{type(e).__name__}: {e}")
+    fails = [c for c in checks if c["level"] == "FAIL"]
+    return {"job": name, "checks": checks, "passed": not fails}
+
+
+@router.post("/jobs/{name}/run")
+async def job_run(request: Request, name: str):
+    sess, bad = _need(request, "operator")
+    if bad:
+        return bad
+    bad = _need_csrf(request)
+    if bad:
+        return bad
+    path = _job_file(name)
+    if not path:
+        return err(404, f"找不到作业：{name}")
+    with open(path, "r", encoding="utf-8") as f:
+        raw = __import__("yaml").safe_load(f) or {}
+    if "fields" in raw:
+        return err(422, "这是映射规格，请用 map 命令执行（映射页在 v0.8 提供）")
+    try:
+        cfg = load_job(path)
+        stats = engine.run(cfg, log=lambda *a, **k: None)
+    except engine.EmptySource as e:
+        return err(409, f"源端为空，已熔断：{e}")
+    except Exception as e:
+        return err(502, f"{type(e).__name__}: {e}")
+    return {"job": name, "stats": stats, "operator": sess["username"]}
+
+
+# ---------------- 运行记录 ----------------
+@router.get("/runs")
+async def list_runs(request: Request, limit: int = 20):
+    sess, bad = _need(request)
+    if bad:
+        return bad
+    try:
+        c = load_job(_job_path())
+        tgt = Db(c.target_dsn)
+        control.ensure_control(tgt)
+        rows = tgt.rows("SELECT * FROM ctl_batch ORDER BY started_at DESC LIMIT ?", (int(limit),))
+        items = []
+        for b in rows:
+            m = mx.batch_metrics(tgt, b["batch_id"])
+            items.append({
+                "batch_id": b["batch_id"], "job": b["job"], "status": b["status"],
+                "started_at": str(b["started_at"]), "finished_at": str(b["finished_at"] or ""),
+                "rows_written": m.get("rows_written", 0),
+                "wall_seconds": m.get("wall_seconds"),
+                "rows_per_sec": m.get("rows_per_sec"),
+                "shards_committed": m.get("shards_committed", 0),
+                "shards": m.get("shards", 0),
+            })
+        return {"items": items}
+    except Exception as e:
+        return {"items": [], "warning": f"{type(e).__name__}: {e}"}
+
+
+@router.get("/runs/{batch_id}")
+async def run_detail(request: Request, batch_id: str):
+    sess, bad = _need(request)
+    if bad:
+        return bad
+    try:
+        c = load_job(_job_path())
+        tgt = Db(c.target_dsn)
+        b = control.get_batch(tgt, batch_id)
+        if not b:
+            return err(404, f"批次不存在：{batch_id}")
+        shards = control.list_shards(tgt, batch_id)
+        recon = tgt.rows("SELECT * FROM ctl_recon WHERE batch_id=? ORDER BY layer", (batch_id,))
+        return {
+            "batch": {k: str(v) if v is not None else None for k, v in dict(b).items()},
+            "shards": [{k: str(v) if v is not None else None for k, v in s.items()} for s in shards],
+            "recon": [{"layer": r["layer"], "status": r["status"], "detail": r["detail"]} for r in recon],
+            "metrics": mx.batch_metrics(tgt, batch_id),
+        }
+    except Exception as e:
+        return err(502, f"{type(e).__name__}: {e}")

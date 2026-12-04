@@ -12,7 +12,7 @@ from typing import Any
 from urllib.parse import urlencode
 
 from fastapi import FastAPI, Form, Request
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
@@ -24,6 +24,7 @@ from syncguard.config import load_job
 from syncguard.db import Db
 from syncguard.extract import plan_shards
 from syncguard.simulator import generate
+from webapp.api_v1 import router as api_v1_router
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -35,9 +36,30 @@ app = FastAPI(title="sync-guard", description="医疗数据同步可靠性保障
 app.mount("/static", StaticFiles(directory=os.path.join(BASE, "static")), name="static")
 templates = Jinja2Templates(directory=os.path.join(BASE, "templates"))
 
+# ---------------- SPA（Vue，构建产物） ----------------
+SPA_DIR = os.path.join(BASE, "static", "app")
+SPA_INDEX = os.path.join(SPA_DIR, "index.html")
+os.makedirs(os.path.join(SPA_DIR, "assets"), exist_ok=True)   # 未构建时也能启动
+
+app.include_router(api_v1_router)
+app.mount("/app/assets", StaticFiles(directory=os.path.join(SPA_DIR, "assets")), name="spa-assets")
+
+
+@app.get("/app", include_in_schema=False)
+@app.get("/app/{path:path}", include_in_schema=False)
+def spa(path: str = ""):
+    """SPA 路由回退：所有 /app/* 都交给前端路由处理。"""
+    if not os.path.exists(SPA_INDEX):
+        return HTMLResponse(
+            "<h2>前端尚未构建</h2>"
+            "<p>运行 <code>scripts/build_web.ps1</code>（或 webapp/frontend 下 npm ci &amp;&amp; npm run build）</p>"
+            "<p>旧版界面仍可用：<a href='/'>返回</a></p>",
+            status_code=503)
+    return FileResponse(SPA_INDEX)
+
 # ---------------- 登录守卫（v0.6.0） ----------------
-PUBLIC_PATHS = ("/login", "/healthz")
-PUBLIC_PREFIXES = ("/static",)
+PUBLIC_PATHS = ("/login", "/healthz", "/api/v1/auth/login")
+PUBLIC_PREFIXES = ("/static", "/app")
 
 
 @app.middleware("http")

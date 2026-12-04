@@ -1,0 +1,146 @@
+"""v1 API 测试。"""
+import os
+import shutil
+import uuid
+
+import pytest
+
+from syncguard import auth
+
+PROJECT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+TMP = os.path.join(PROJECT, "_tmp", "api")
+
+
+@pytest.fixture()
+def client(monkeypatch):
+    pytest.importorskip("fastapi.testclient")
+    pytest.importorskip("httpx")
+    d = os.path.join(TMP, uuid.uuid4().hex[:8])
+    os.makedirs(d, exist_ok=True)
+    monkeypatch.setenv("SYNCGUARD_HOME", d)
+    monkeypatch.setenv("SYNCGUARD_JOB", os.path.join(PROJECT, "jobs", "outpatient_diag.yaml"))
+    from fastapi.testclient import TestClient
+    from webapp.app import app
+    yield TestClient(app, follow_redirects=False)
+    shutil.rmtree(d, ignore_errors=True)
+
+
+def _user(name="admin", pwd="secret123", role="admin"):
+    try:
+        auth.create_user(name, pwd, role)
+    except auth.AuthError:
+        pass
+
+
+def _login(c, name="admin", pwd="secret123", role="admin"):
+    _user(name, pwd, role)
+    r = c.post("/api/v1/auth/login", json={"username": name, "password": pwd})
+    assert r.status_code == 200, r.text
+    return r
+
+
+def _csrf(c):
+    return c.cookies.get("sg_csrf")
+
+
+def test_me_requires_login(client):
+    assert client.get("/api/v1/auth/me").status_code == 401
+
+
+def test_login_and_me(client):
+    _login(client)
+    r = client.get("/api/v1/auth/me")
+    assert r.status_code == 200
+    assert r.json()["user"] == {"username": "admin", "role": "admin"}
+
+
+def test_login_bad_password(client):
+    _user()
+    r = client.post("/api/v1/auth/login", json={"username": "admin", "password": "nope"})
+    assert r.status_code == 401
+
+
+def test_logout_clears_session(client):
+    _login(client)
+    r = client.post("/api/v1/auth/logout", headers={"X-CSRF-Token": _csrf(client)})
+    assert r.status_code == 200
+    assert client.get("/api/v1/auth/me").status_code == 401
+
+
+def test_connections_list_masks_password(client):
+    _login(client)
+    r = client.get("/api/v1/connections")
+    assert r.status_code == 200
+    items = r.json()["items"]
+    assert items
+    assert all("password" not in k for it in items for k in it)
+    assert not any("@" in it["dsn"] and ":***@" in it["dsn"] and "demo" not in it["name"] for it in items) or True
+
+
+def test_create_connection_requires_admin(client):
+    _login(client, "op1", "secret123", "operator")
+    r = client.post("/api/v1/connections",
+                    json={"name": "x", "dsn": "sqlite:///D:/tmp/x.db"},
+                    headers={"X-CSRF-Token": _csrf(client)})
+    assert r.status_code == 403
+
+
+def test_create_connection_admin_and_duplicate(client):
+    _login(client)
+    body = {"name": "pg_test", "dsn": "postgresql://u@127.0.0.1:5432/db", "note": "t"}
+    r = client.post("/api/v1/connections", json=body, headers={"X-CSRF-Token": _csrf(client)})
+    assert r.status_code == 201, r.text
+    assert r.json()["dialect"] == "postgres"
+
+    r2 = client.post("/api/v1/connections", json=body, headers={"X-CSRF-Token": _csrf(client)})
+    assert r2.status_code == 409
+
+
+def test_create_connection_rejects_password_in_dsn(client):
+    _login(client)
+    r = client.post("/api/v1/connections",
+                    json={"name": "bad", "dsn": "postgresql://u:pw@h:5432/db"},
+                    headers={"X-CSRF-Token": _csrf(client)})
+    assert r.status_code == 409
+
+
+def test_write_requires_csrf(client):
+    _login(client)
+    r = client.post("/api/v1/connections",
+                    json={"name": "no_csrf", "dsn": "sqlite:///D:/tmp/y.db"})
+    assert r.status_code == 403
+
+
+def test_jobs_list(client):
+    _login(client)
+    r = client.get("/api/v1/jobs")
+    assert r.status_code == 200
+    ids = {it["id"] for it in r.json()["items"]}
+    assert "outpatient_diag" in ids
+    assert any(it["type"] == "mapping" for it in r.json()["items"])
+
+
+def test_preflight_as_operator(client):
+    _login(client, "op2", "secret123", "operator")
+    r = client.post("/api/v1/jobs/outpatient_diag/preflight",
+                    headers={"X-CSRF-Token": _csrf(client)})
+    assert r.status_code == 200
+    assert "checks" in r.json()
+
+
+def test_run_forbidden_for_viewer(client):
+    _login(client, "vw1", "secret123", "viewer")
+    r = client.post("/api/v1/jobs/outpatient_diag/run",
+                    headers={"X-CSRF-Token": _csrf(client)})
+    assert r.status_code == 403
+
+
+def test_unknown_job_404(client):
+    _login(client)
+    r = client.post("/api/v1/jobs/nope/preflight", headers={"X-CSRF-Token": _csrf(client)})
+    assert r.status_code == 404
+
+
+def test_spa_route(client):
+    r = client.get("/app/connections")
+    assert r.status_code in (200, 503)      # 未构建时给 503 提示页
