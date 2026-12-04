@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.7.1 — 2026-12-04
+
+连接管理改成 Navicat 式的两步向导。
+
+- 新建连接：先选类型（PostgreSQL / MySQL），再填 连接名称 / 主机 / 端口 / 初始数据库 / 用户名 / 密码 / 备注
+- **未保存也能测试**：`POST /api/v1/connections/probe`，密码只用于本次测试
+- 连接档案改为**结构化字段**（type/host/port/database/username），不再强制手写 DSN；旧 `dsn:` 写法继续兼容
+- 新增 `GET /api/v1/connection-types`（类型、默认端口、能力）
+- "保存密码"复选框按约定**置灰**：本系统不保存密码
+- 连接列表展示类型、主机:端口、库名、用户名
+- 移除 MongoDB 相关代码（本轮只做 PostgreSQL / MySQL）
 ## v0.7.0 — 2026-12-04
 
 新版前端（Vue 3 SPA，挂在 `/app`），旧 Jinja 界面保持不变。

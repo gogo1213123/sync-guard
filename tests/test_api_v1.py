@@ -157,3 +157,51 @@ def test_spa_asset_mime(client):
     r = client.get(m.group(1))
     assert r.status_code == 200
     assert "javascript" in r.headers.get("content-type", ""), r.headers.get("content-type")
+
+def test_connection_types(client):
+    _login(client)
+    r = client.get("/api/v1/connection-types")
+    assert r.status_code == 200
+    types = {it["type"] for it in r.json()["items"]}
+    assert types == {"postgres", "mysql"}
+    assert all(it["default_port"] in (5432, 3306) for it in r.json()["items"])
+
+
+def test_probe_rejects_missing_host(client):
+    _login(client)
+    r = client.post("/api/v1/connections/probe",
+                    json={"type": "postgres", "host": "", "port": 5432},
+                    headers={"X-CSRF-Token": _csrf(client)})
+    assert r.status_code == 422
+
+
+def test_probe_requires_operator(client):
+    _login(client, "vw2", "secret123", "viewer")
+    r = client.post("/api/v1/connections/probe",
+                    json={"type": "postgres", "host": "127.0.0.1", "port": 5432},
+                    headers={"X-CSRF-Token": _csrf(client)})
+    assert r.status_code == 403
+
+
+def test_create_connection_from_fields(client):
+    _login(client)
+    body = {"name": "pg_fields", "type": "postgres", "host": "127.0.0.1",
+            "port": 5432, "database": "demo", "username": "u", "note": "表单建的"}
+    r = client.post("/api/v1/connections", json=body, headers={"X-CSRF-Token": _csrf(client)})
+    assert r.status_code == 201, r.text
+    assert r.json()["dialect"] == "postgres"
+
+    items = client.get("/api/v1/connections").json()["items"]
+    hit = [i for i in items if i["name"] == "pg_fields"][0]
+    assert hit["host"] == "127.0.0.1"
+    assert hit["port"] == 5432
+    assert hit["database"] == "demo"
+    assert hit["username"] == "u"
+
+
+def test_create_connection_from_fields_rejects_unknown_type(client):
+    _login(client)
+    r = client.post("/api/v1/connections",
+                    json={"name": "x", "type": "oracle", "host": "h", "port": 1521},
+                    headers={"X-CSRF-Token": _csrf(client)})
+    assert r.status_code == 409

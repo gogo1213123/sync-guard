@@ -3,24 +3,38 @@
     <div class="page-head">
       <div>
         <h2>连接</h2>
-        <div class="desc">连接档案只存非密码字段；密码在测试时输入，不落盘</div>
+        <div class="desc">连接档案只存非密码字段；密码在测试/执行时输入，不落盘</div>
       </div>
       <div>
         <el-button @click="load" :loading="loading">刷新</el-button>
         <el-tooltip :disabled="auth.isAdmin" content="需要管理员权限">
-          <span><el-button type="primary" :disabled="!auth.isAdmin" @click="openCreate">新增连接</el-button></span>
+          <span><el-button type="primary" :disabled="!auth.isAdmin" @click="openWizard">新建连接</el-button></span>
         </el-tooltip>
       </div>
     </div>
 
     <el-card shadow="never">
-      <el-table v-if="items.length" :data="items" size="small" @sort-change="noop">
-        <el-table-column prop="name" label="名称" min-width="150" sortable />
-        <el-table-column prop="dialect" label="方言" width="110" sortable />
-        <el-table-column prop="dsn" label="DSN" min-width="320"><template #default="{ row }"><span class="mono">{{ row.dsn }}</span></template></el-table-column>
-        <el-table-column prop="store" label="来源" width="90"><template #default="{ row }"><el-tag size="small" :type="row.store === 'repo' ? 'info' : 'warning'">{{ row.store }}</el-tag></template></el-table-column>
-        <el-table-column prop="note" label="备注" min-width="160" />
-        <el-table-column label="操作" width="190" fixed="right">
+      <el-table v-if="items.length" :data="items" size="small">
+        <el-table-column prop="name" label="连接名称" min-width="150" sortable />
+        <el-table-column label="类型" width="130">
+          <template #default="{ row }">
+            <span class="type-chip" :class="row.dialect">
+              <i class="dot" />{{ displayType(row.dialect) }}
+            </span>
+          </template>
+        </el-table-column>
+        <el-table-column label="主机:端口" min-width="170">
+          <template #default="{ row }">
+            <span v-if="row.host" class="mono">{{ row.host }}:{{ row.port }}</span>
+            <span v-else class="mono muted">{{ row.dsn }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column prop="database" label="初始数据库" min-width="130" />
+        <el-table-column prop="username" label="用户名" min-width="110" />
+        <el-table-column prop="store" label="来源" width="90">
+          <template #default="{ row }"><el-tag size="small" :type="row.store === 'repo' ? 'info' : 'warning'">{{ row.store }}</el-tag></template>
+        </el-table-column>
+        <el-table-column label="操作" width="180" fixed="right">
           <template #default="{ row }">
             <el-tooltip :disabled="auth.canOperate" content="只读账号不能测试连接">
               <span><el-button size="small" :disabled="!auth.canOperate" @click="openTest(row)">测试</el-button></span>
@@ -32,11 +46,11 @@
         </el-table-column>
       </el-table>
       <div v-else class="empty-tip">
-        还没有连接档案。管理员可以用「新增连接」添加；命令行：<code>syncguard conn add --name xxx --dsn ...</code>
+        还没有连接档案。点右上角「新建连接」，或命令行：<code>syncguard conn add --name xxx --dsn ...</code>
       </div>
     </el-card>
 
-    <!-- 测试连接 -->
+    <!-- 测试已有连接 -->
     <el-dialog v-model="testVisible" :title="`测试连接：${current?.name || ''}`" width="460px">
       <p class="muted mono">{{ current?.dsn }}</p>
       <el-input v-model="password" type="password" show-password placeholder="密码（可留空，用环境变量/免密）" />
@@ -44,28 +58,67 @@
                 :title="testResult.ok ? `连接成功：${testResult.server_version}` : testResult.error" />
       <template #footer>
         <el-button @click="testVisible = false">关闭</el-button>
-        <el-button type="primary" :loading="testing" @click="doTest">测试</el-button>
+        <el-button type="primary" :loading="testing" @click="doTestExisting">测试</el-button>
       </template>
     </el-dialog>
 
-    <!-- 新增连接 -->
-    <el-dialog v-model="createVisible" title="新增连接" width="520px">
-      <el-form label-width="76px">
-        <el-form-item label="名称"><el-input v-model="form.name" placeholder="例如 pg_local" /></el-form-item>
-        <el-form-item label="DSN"><el-input v-model="form.dsn" placeholder="postgresql://user@host:5432/db（不要带密码）" /></el-form-item>
-        <el-form-item label="备注"><el-input v-model="form.note" /></el-form-item>
-        <el-form-item label="存放">
-          <el-radio-group v-model="form.store">
-            <el-radio value="local">仓库外（真实连接）</el-radio>
-            <el-radio value="repo">仓库内（仅 demo）</el-radio>
-          </el-radio-group>
-        </el-form-item>
-      </el-form>
-      <el-alert type="info" :closable="false" show-icon
-                title="DSN 里带密码会被拒绝；密码在每次测试/执行时输入" />
+    <!-- 新建连接向导 -->
+    <el-dialog v-model="wizardVisible" title="新建连接" width="680px" :close-on-click-modal="false">
+      <el-steps :active="step" simple style="margin-bottom:18px">
+        <el-step title="选择类型" />
+        <el-step title="填写连接信息" />
+      </el-steps>
+
+      <!-- 第 1 步：选类型 -->
+      <div v-if="step === 1" class="type-grid">
+        <div v-for="t in types" :key="t.type" class="type-card" :class="{ active: form.type === t.type }"
+             @click="pickType(t)">
+          <div class="type-logo" :class="t.type">{{ t.type === 'postgres' ? 'PG' : 'MY' }}</div>
+          <div class="type-name">{{ t.display }}</div>
+          <div class="muted small">默认端口 {{ t.default_port }}</div>
+        </div>
+      </div>
+
+      <!-- 第 2 步：连接信息 -->
+      <div v-else>
+        <el-form label-width="96px">
+          <el-form-item label="连接名称" required>
+            <el-input v-model="form.name" placeholder="例如 pg_local" />
+          </el-form-item>
+          <el-form-item label="主机" required>
+            <el-input v-model="form.host" placeholder="127.0.0.1" />
+          </el-form-item>
+          <el-form-item label="端口" required>
+            <el-input-number v-model="form.port" :min="1" :max="65535" controls-position="right" style="width:180px" />
+          </el-form-item>
+          <el-form-item label="初始数据库">
+            <el-input v-model="form.database" placeholder="postgres" />
+          </el-form-item>
+          <el-form-item label="用户名">
+            <el-input v-model="form.username" placeholder="postgres" />
+          </el-form-item>
+          <el-form-item label="密码">
+            <el-input v-model="form.password" type="password" show-password placeholder="仅用于本次测试，不会保存" />
+          </el-form-item>
+          <el-form-item label="保存密码">
+            <el-checkbox v-model="form.savePassword" disabled />
+            <span class="muted small" style="margin-left:8px">本系统不保存密码，每次连接时输入</span>
+          </el-form-item>
+          <el-form-item label="备注">
+            <el-input v-model="form.note" />
+          </el-form-item>
+        </el-form>
+
+        <el-alert v-if="probeResult" :type="probeResult.ok ? 'success' : 'error'" :closable="false" show-icon
+                  :title="probeResult.ok ? `连接成功：${probeResult.server_version}` : probeResult.error" />
+      </div>
+
       <template #footer>
-        <el-button @click="createVisible = false">取消</el-button>
-        <el-button type="primary" :loading="saving" @click="save">保存</el-button>
+        <el-button @click="wizardVisible = false">取消</el-button>
+        <el-button v-if="step === 2" @click="step = 1">上一步</el-button>
+        <el-button v-if="step === 2" :loading="probing" @click="probe">测试连接</el-button>
+        <el-button v-if="step === 1" type="primary" :disabled="!form.type" @click="step = 2">下一步</el-button>
+        <el-button v-else type="primary" :loading="saving" @click="save">保存</el-button>
       </template>
     </el-dialog>
   </div>
@@ -80,23 +133,34 @@ import { useAuth } from '@/stores/auth'
 const auth = useAuth()
 const loading = ref(false)
 const items = ref<any[]>([])
+const types = ref<any[]>([])
+
 const current = ref<any>(null)
 const password = ref('')
 const testing = ref(false)
 const testVisible = ref(false)
 const testResult = ref<any>(null)
 
-const createVisible = ref(false)
+const wizardVisible = ref(false)
+const step = ref(1)
+const probing = ref(false)
 const saving = ref(false)
-const form = reactive({ name: '', dsn: '', note: '', store: 'local' })
+const probeResult = ref<any>(null)
+const form = reactive({
+  name: '', type: '', host: '127.0.0.1', port: 5432,
+  database: '', username: '', password: '', savePassword: false, note: ''
+})
 
-function noop() {}
+function displayType(t: string) {
+  return t === 'postgres' ? 'PostgreSQL' : t === 'mysql' ? 'MySQL' : t
+}
 
 async function load() {
   loading.value = true
   try {
-    const r = await api<any>('/connections')
-    items.value = r.items || []
+    const [c, t] = await Promise.all([api<any>('/connections'), api<any>('/connection-types')])
+    items.value = c.items || []
+    types.value = t.items || []
   } catch (e: any) {
     ElMessage.error(e.message)
   } finally {
@@ -111,7 +175,7 @@ function openTest(row: any) {
   testVisible.value = true
 }
 
-async function doTest() {
+async function doTestExisting() {
   testing.value = true
   testResult.value = null
   try {
@@ -125,17 +189,57 @@ async function doTest() {
   }
 }
 
-function openCreate() {
-  form.name = ''; form.dsn = ''; form.note = ''; form.store = 'local'
-  createVisible.value = true
+function openWizard() {
+  step.value = 1
+  Object.assign(form, {
+    name: '', type: '', host: '127.0.0.1', port: 5432,
+    database: '', username: '', password: '', savePassword: false, note: ''
+  })
+  probeResult.value = null
+  wizardVisible.value = true
+}
+
+function pickType(t: any) {
+  form.type = t.type
+  form.port = t.default_port
+  form.database = t.type === 'postgres' ? 'postgres' : ''
+  form.username = t.type === 'postgres' ? 'postgres' : 'root'
+  probeResult.value = null
+}
+
+async function probe() {
+  probing.value = true
+  probeResult.value = null
+  try {
+    const r = await api<any>('/connections/probe', {
+      method: 'POST',
+      json: {
+        type: form.type, host: form.host, port: form.port,
+        database: form.database, username: form.username,
+        password: form.password || undefined
+      }
+    })
+    probeResult.value = r
+  } catch (e: any) {
+    probeResult.value = { ok: false, error: e.message }
+  } finally {
+    probing.value = false
+  }
 }
 
 async function save() {
+  if (!form.name.trim()) { ElMessage.warning('请填写连接名称'); return }
   saving.value = true
   try {
-    await api('/connections', { method: 'POST', json: { ...form } })
-    ElMessage.success('已保存')
-    createVisible.value = false
+    await api('/connections', {
+      method: 'POST',
+      json: {
+        name: form.name.trim(), type: form.type, host: form.host, port: form.port,
+        database: form.database, username: form.username, note: form.note, store: 'local'
+      }
+    })
+    ElMessage.success('已保存连接')
+    wizardVisible.value = false
     await load()
   } catch (e: any) {
     ElMessage.error(e.message)
@@ -146,7 +250,7 @@ async function save() {
 
 async function remove(row: any) {
   try {
-    await ElMessageBox.confirm(`删除连接 ${row.name}？（不会删除数据库，只删档案）`, '确认', { type: 'warning' })
+    await ElMessageBox.confirm(`删除连接 ${row.name}？（只删档案，不动数据库）`, '确认', { type: 'warning' })
   } catch { return }
   try {
     await api(`/connections/${encodeURIComponent(row.name)}?store=${row.store}`, { method: 'DELETE' })
@@ -159,3 +263,25 @@ async function remove(row: any) {
 
 onMounted(load)
 </script>
+
+<style scoped>
+.type-chip { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; }
+.type-chip .dot { width: 8px; height: 8px; border-radius: 50%; background: #999; }
+.type-chip.postgres .dot { background: #336791; }
+.type-chip.mysql .dot { background: #00758f; }
+.type-grid { display: flex; gap: 16px; padding: 8px 4px 4px; }
+.type-card {
+  flex: 1; border: 1px solid var(--sg-line); border-radius: 10px; padding: 18px;
+  cursor: pointer; text-align: center; transition: .15s;
+}
+.type-card:hover { border-color: var(--sg-primary); }
+.type-card.active { border-color: var(--sg-primary); box-shadow: 0 0 0 2px rgba(47,111,143,.15); }
+.type-logo {
+  width: 46px; height: 46px; border-radius: 12px; margin: 0 auto 10px;
+  color: #fff; font-weight: 700; display: grid; place-items: center; letter-spacing: .5px;
+}
+.type-logo.postgres { background: #336791; }
+.type-logo.mysql { background: #00758f; }
+.type-name { font-weight: 600; margin-bottom: 2px; }
+.small { font-size: 12px; }
+</style>

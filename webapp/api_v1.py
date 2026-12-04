@@ -125,6 +125,53 @@ async def me(request: Request):
 
 
 # ---------------- 连接 ----------------
+CONNECTION_TYPES = [
+    {"type": "postgres", "display": "PostgreSQL", "default_port": 5432,
+     "dsn_hint": "postgresql://user@host:5432/db"},
+    {"type": "mysql", "display": "MySQL", "default_port": 3306,
+     "dsn_hint": "mysql://user@host:3306/db"},
+]
+
+
+@router.get("/connection-types")
+async def connection_types(request: Request):
+    sess, bad = _need(request)
+    if bad:
+        return bad
+    out = []
+    for t in CONNECTION_TYPES:
+        d = dg.BY_NAME[t["type"]]
+        out.append({**t, "capabilities": sorted(d.capabilities)})
+    return {"items": out}
+
+
+@router.post("/connections/probe")
+async def probe_connection(request: Request):
+    """测试"还没保存"的连接参数（Navicat 表单里的"测试连接"）。"""
+    sess, bad = _need(request, "operator")
+    if bad:
+        return bad
+    bad = _need_csrf(request)
+    if bad:
+        return bad
+    body = await request.json()
+    try:
+        dsn = cs.build_dsn((body.get("type") or "").strip(), (body.get("host") or "").strip(),
+                           body.get("port"), (body.get("database") or "").strip(),
+                           (body.get("username") or "").strip())
+        pw = body.get("password")
+        if pw:
+            dsn = cs.with_password(dsn, pw)
+        info = dg.probe(dsn)
+    except cs.ConnError as e:
+        return err(422, str(e))
+    except dg.DialectError as e:
+        return err(422, str(e))
+    except Exception as e:
+        return err(502, f"{type(e).__name__}: {e}")
+    return {"ok": True, "dialect": info["declared"], "server_version": info["server_version"],
+            "match": info["match"], "dsn": dg.mask_dsn(dsn)}
+
 @router.get("/connections")
 async def list_connections(request: Request):
     sess, bad = _need(request)
@@ -137,7 +184,9 @@ async def list_connections(request: Request):
         except Exception:
             dialect = "unknown"
         items.append({"name": p.name, "dialect": dialect, "dsn": dg.mask_dsn(p.dsn),
-                      "note": p.note, "store": p.store})
+                      "note": p.note, "store": p.store,
+                      "type": p.db_type or dialect, "host": p.host, "port": p.port,
+                      "database": p.database, "username": p.username})
     raw = os.environ.get("SYNCGUARD_HOME") or r"D:\GitHub\sync-guard-data"
     return {"items": items, "home": raw}
 
@@ -151,10 +200,19 @@ async def create_connection(request: Request):
     if bad:
         return bad
     body = await request.json()
+    name = (body.get("name") or "").strip()
+    note = body.get("note") or ""
+    store = body.get("store") or "local"
+    overwrite = bool(body.get("overwrite"))
     try:
-        p = cs.add((body.get("name") or "").strip(), body.get("dsn") or "",
-                   body.get("note") or "", body.get("store") or "local",
-                   bool(body.get("overwrite")))
+        if body.get("dsn"):
+            p = cs.add(name, body["dsn"], note, store, overwrite)
+        else:
+            p = cs.add_from_fields(name, (body.get("type") or "").strip(),
+                                   (body.get("host") or "").strip(), body.get("port"),
+                                   (body.get("database") or "").strip(),
+                                   (body.get("username") or "").strip(),
+                                   note, store, overwrite)
     except cs.ConnError as e:
         return err(409, str(e))
     except dg.DialectError as e:

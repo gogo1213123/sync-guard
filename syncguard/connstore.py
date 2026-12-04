@@ -30,16 +30,39 @@ class ConnError(RuntimeError):
     pass
 
 
+DEFAULT_PORTS = {"postgres": 5432, "mysql": 3306}
+
+
 @dataclass
 class Profile:
     name: str
     dsn: str
     note: str = ""
     store: str = "local"
+    db_type: str = ""
+    host: str = ""
+    port: int | None = None
+    database: str = ""
+    username: str = ""
 
     @property
     def dialect(self) -> dg.Dialect:
         return dg.detect(self.dsn)
+
+
+def build_dsn(db_type: str, host: str, port: int | None, database: str, username: str) -> str:
+    """把 Navicat 式的表单字段拼成 DSN（永不含密码）。"""
+    d = dg.BY_NAME.get(db_type)
+    if not d:
+        raise ConnError(f"不支持的连接类型：{db_type}")
+    if not host:
+        raise ConnError("主机不能为空")
+    p = int(port or DEFAULT_PORTS.get(db_type, 0))
+    if not p:
+        raise ConnError(f"{d.display} 需要指定端口")
+    user = quote(username or "", safe="")
+    scheme = "postgresql" if db_type == "postgres" else db_type
+    return f"{scheme}://{user}@{host}:{p}/{(database or '').lstrip('/')}"
 
 
 def home_dir() -> str:
@@ -62,16 +85,32 @@ def _read(path: str) -> list[Profile]:
         raw = yaml.safe_load(f) or {}
     out = []
     for i, it in enumerate(raw.get("connections") or []):
-        if not isinstance(it, dict) or not it.get("name") or not it.get("dsn"):
-            raise ConnError(f"{path} 第 {i + 1} 条连接缺少 name 或 dsn")
-        out.append(Profile(name=it["name"], dsn=it["dsn"], note=it.get("note") or "",
-                           store="repo" if path == REPO_FILE else "local"))
+        if not isinstance(it, dict) or not it.get("name") or not (it.get("dsn") or it.get("type")):
+            raise ConnError(f"{path} 第 {i + 1} 条连接缺少 name，且 dsn 与 type 都没有")
+        store = "repo" if path == REPO_FILE else "local"
+        db_type = (it.get("type") or "").strip()
+        dsn = it.get("dsn") or ""
+        if not dsn and db_type:
+            dsn = build_dsn(db_type, it.get("host") or "", it.get("port"),
+                            it.get("database") or "", it.get("username") or "")
+        out.append(Profile(name=it["name"], dsn=dsn, note=it.get("note") or "",
+                           store=store, db_type=db_type, host=it.get("host") or "",
+                           port=it.get("port"), database=it.get("database") or "",
+                           username=it.get("username") or ""))
     return out
 
 
 def _write(path: str, profiles: list[Profile]) -> None:
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    data = {"connections": [{"name": p.name, "dsn": p.dsn, "note": p.note} for p in profiles]}
+    items = []
+    for p in profiles:
+        if p.db_type:
+            items.append({"name": p.name, "type": p.db_type, "host": p.host,
+                          "port": p.port, "database": p.database,
+                          "username": p.username, "note": p.note})
+        else:
+            items.append({"name": p.name, "dsn": p.dsn, "note": p.note})
+    data = {"connections": items}
     with open(path, "w", encoding="utf-8") as f:
         yaml.safe_dump(data, f, allow_unicode=True, sort_keys=False)
 
@@ -99,6 +138,24 @@ def add(name: str, dsn: str, note: str = "", store: str = "local",
     _write(path, profiles)
     return p
 
+
+def add_from_fields(name: str, db_type: str, host: str, port, database: str,
+                    username: str, note: str = "", store: str = "local",
+                    overwrite: bool = False) -> Profile:
+    dsn = build_dsn(db_type, host, port, database, username)
+    assert_no_password(dsn)
+    path = store_path(store)
+    profiles = _read(path)
+    if any(p.name == name for p in profiles):
+        if not overwrite:
+            raise ConnError(f"连接 {name} 已存在（加 --force 覆盖）")
+        profiles = [p for p in profiles if p.name != name]
+    p = Profile(name=name, dsn=dsn, note=note, store=store, db_type=db_type,
+                host=host, port=int(port or DEFAULT_PORTS.get(db_type, 0)),
+                database=database, username=username)
+    profiles.append(p)
+    _write(path, profiles)
+    return p
 
 def remove(name: str, store: str | None = None) -> Profile:
     stores = [store] if store else ["local", "repo"]
