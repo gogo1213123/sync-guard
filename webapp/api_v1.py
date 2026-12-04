@@ -230,7 +230,15 @@ async def delete_connection(request: Request, name: str, store: str | None = Non
     if bad:
         return bad
     try:
-        p = cs.remove(name, store)
+        p = cs.find(name)
+    except cs.ConnError as e:
+        return err(404, str(e))
+    # 仓库内 demo 档案只读：界面上点一次删除就会把 connections.yaml 清空（v0.7.1 的事故）
+    if p.store == "repo" or store == "repo":
+        return err(403, "仓库内 demo 连接只能在文件里维护，界面不提供删除",
+                   {"name": p.name, "store": "repo"})
+    try:
+        p = cs.remove(name, store or p.store)
     except cs.ConnError as e:
         return err(404, str(e))
     return {"ok": True, "name": p.name, "store": p.store}

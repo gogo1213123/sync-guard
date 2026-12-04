@@ -205,3 +205,29 @@ def test_create_connection_from_fields_rejects_unknown_type(client):
                     json={"name": "x", "type": "oracle", "host": "h", "port": 1521},
                     headers={"X-CSRF-Token": _csrf(client)})
     assert r.status_code == 409
+
+
+def test_delete_repo_connection_forbidden(client):
+    """仓库内 demo 连接不能通过界面删除（v0.7.2 事故回归）。"""
+    _login(client)
+    r = client.delete("/api/v1/connections/demo_sqlite?store=repo",
+                      headers={"X-CSRF-Token": _csrf(client)})
+    assert r.status_code == 403, r.text
+    assert "文件" in r.json()["error"]
+    from syncguard import connstore as cs
+    assert cs.find("demo_sqlite").store == "repo"
+
+
+def test_delete_local_connection_ok(client):
+    """本机档案照旧可删。"""
+    _login(client)
+    r = client.post("/api/v1/connections",
+                    json={"name": "tmp_local", "dsn": "sqlite:///D:/tmp/tmp_local.db"},
+                    headers={"X-CSRF-Token": _csrf(client)})
+    assert r.status_code == 201, r.text
+    r2 = client.delete("/api/v1/connections/tmp_local",
+                       headers={"X-CSRF-Token": _csrf(client)})
+    assert r2.status_code == 200, r2.text
+    from syncguard import connstore as cs
+    with pytest.raises(cs.ConnError):
+        cs.find("tmp_local")

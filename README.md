@@ -286,6 +286,10 @@ python -m syncguard map --job jobs/map_outpatient_diag.yaml --do sync --reset
 | 仓库内 `connections.yaml` | 只放 demo（`demo_sqlite` / `demo_pg_src` / `demo_pg_dst`） | 是 |
 | 仓库外 `SYNCGUARD_HOME`（默认 `D:\GitHub\sync-guard-data`） | 真实连接 | 否 |
 
+仓库内档案是**只读**的：`conn rm` 和 Web 界面都不会删它（会直接报错），
+因为它是跟着仓库走的 demo 数据。要改 demo 就直接编辑 `connections.yaml`，
+或用 `conn add --store repo --force` 覆盖同名项。
+
 ```powershell
 python -m syncguard conn list
 python -m syncguard conn add --name mysql_local --dsn "mysql://root@127.0.0.1:3306/mysql"

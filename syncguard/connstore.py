@@ -25,6 +25,13 @@ from syncguard import dialect as dg
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REPO_FILE = os.path.join(REPO_ROOT, "connections.yaml")
 
+# 仓库内档案的固定注释头：即使被程序重写也保留（v0.7.1 删一次连接把头也删了）。
+REPO_HEADER = (
+    "# 仓库内的连接档案：只放 demo，可以公开。\n"
+    "# 真实连接请用 `syncguard conn add --store local`，落在仓库外（SYNCGUARD_HOME）。\n"
+    "# 这里永远不写密码：连接时当场输入。\n"
+)
+
 
 class ConnError(RuntimeError):
     pass
@@ -111,8 +118,11 @@ def _write(path: str, profiles: list[Profile]) -> None:
         else:
             items.append({"name": p.name, "dsn": p.dsn, "note": p.note})
     data = {"connections": items}
+    body = yaml.safe_dump(data, allow_unicode=True, sort_keys=False)
     with open(path, "w", encoding="utf-8") as f:
-        yaml.safe_dump(data, f, allow_unicode=True, sort_keys=False)
+        if path == REPO_FILE:
+            f.write(REPO_HEADER)
+        f.write(body)
 
 
 def assert_no_password(dsn: str) -> None:
@@ -158,12 +168,17 @@ def add_from_fields(name: str, db_type: str, host: str, port, database: str,
     return p
 
 def remove(name: str, store: str | None = None) -> Profile:
+    """删除连接档案。仓库内（repo）档案只读，只能手工编辑 connections.yaml。"""
     stores = [store] if store else ["local", "repo"]
     for s in stores:
         path = store_path(s)
         profiles = _read(path)
         hit = [p for p in profiles if p.name == name]
         if hit:
+            if s == "repo" or hit[0].store == "repo":
+                raise ConnError(
+                    f"连接 {name} 在仓库内档案（store=repo），只读；"
+                    "要删请手工编辑 connections.yaml")
             _write(path, [p for p in profiles if p.name != name])
             return hit[0]
     raise ConnError(f"找不到连接：{name}")

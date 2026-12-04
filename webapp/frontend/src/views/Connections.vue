@@ -32,15 +32,16 @@
         <el-table-column prop="database" label="初始数据库" min-width="130" />
         <el-table-column prop="username" label="用户名" min-width="110" />
         <el-table-column prop="store" label="来源" width="90">
-          <template #default="{ row }"><el-tag size="small" :type="row.store === 'repo' ? 'info' : 'warning'">{{ row.store }}</el-tag></template>
+          <template #default="{ row }"><el-tag size="small" :type="row.store === 'repo' ? 'info' : 'warning'">{{ row.store === 'repo' ? '仓库内' : '本机' }}</el-tag></template>
         </el-table-column>
         <el-table-column label="操作" width="180" fixed="right">
           <template #default="{ row }">
             <el-tooltip :disabled="auth.canOperate" content="只读账号不能测试连接">
               <span><el-button size="small" :disabled="!auth.canOperate" @click="openTest(row)">测试</el-button></span>
             </el-tooltip>
-            <el-tooltip :disabled="auth.isAdmin" content="需要管理员权限">
-              <span><el-button size="small" type="danger" plain :disabled="!auth.isAdmin" @click="remove(row)">删除</el-button></span>
+            <el-tooltip :disabled="auth.isAdmin && row.store !== 'repo'"
+                        :content="row.store === 'repo' ? '仓库内 demo 档案只读，要删请编辑 connections.yaml' : '需要管理员权限'">
+              <span><el-button size="small" type="danger" plain :disabled="!auth.isAdmin || row.store === 'repo'" @click="remove(row)">删除</el-button></span>
             </el-tooltip>
           </template>
         </el-table-column>
@@ -249,6 +250,8 @@ async function save() {
 }
 
 async function remove(row: any) {
+  // 仓库内 demo 档案只读：真删了会把仓库里的 connections.yaml 清空
+  if (row.store === 'repo') return
   try {
     await ElMessageBox.confirm(`删除连接 ${row.name}？（只删档案，不动数据库）`, '确认', { type: 'warning' })
   } catch { return }

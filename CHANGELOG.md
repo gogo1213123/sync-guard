@@ -1,5 +1,19 @@
 # Changelog
 
+## v0.7.2 — 2026-12-04
+
+修复：仓库内的 demo 连接被 Web 界面删光。
+
+- **事故原因**：连接页的删除按钮对 `store=repo` 的档案没有任何保护，
+  `DELETE /api/v1/connections/{name}?store=repo` 直接重写仓库内 `connections.yaml`，
+  3 条 demo 和文件注释头一起被清空，连带 `test_local_overrides_repo`
+  与 `test_connections_list_masks_password` 变红
+- **现在仓库内档案只读**：`connstore.remove()` 遇到 `store=repo` 抛错且不写文件；
+  API 返回 403「仓库内 demo 连接只能在文件里维护，界面不提供删除」
+- 连接页「来源」列显示中文（仓库内 / 本机），仓库内档案的删除按钮置灰并提示原因
+- 程序重写仓库内档案时保留文件开头的注释头，不再丢失说明
+- 增删 demo 连接：直接编辑 `connections.yaml`，或
+  `python -m syncguard conn add --store repo ...`
 ## v0.7.1 — 2026-12-04
 
 连接管理改成 Navicat 式的两步向导。

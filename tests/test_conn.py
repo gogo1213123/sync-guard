@@ -92,3 +92,41 @@ def test_cli_conn_add_rejects_password(store_home, capsys):
     rc = cli.main(["conn", "add", "--name", "bad", "--dsn", "mysql://root:pw@h:3306/db"])
     assert rc == 3
     assert "密码" in capsys.readouterr().out
+
+
+def _fake_repo(monkeypatch):
+    """把 REPO_FILE 指到临时目录，测试时不动真正的仓库文件。"""
+    from syncguard import connstore as mod
+    d = os.path.join(TMP, uuid.uuid4().hex[:8])
+    os.makedirs(d, exist_ok=True)
+    path = os.path.join(d, "connections.yaml")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(mod.REPO_HEADER + "connections:\n  - name: demo_x\n    dsn: sqlite:///x.db\n")
+    monkeypatch.setattr(mod, "REPO_FILE", path)
+    return path, d
+
+
+def test_remove_repo_profile_refused(store_home, monkeypatch):
+    """仓库内 demo 档案只读：conn rm 不能删它（v0.7.2 事故回归）。"""
+    path, d = _fake_repo(monkeypatch)
+    try:
+        before = open(path, encoding="utf-8").read()
+        with pytest.raises(cs.ConnError) as e:
+            cs.remove("demo_x")
+        assert "只读" in str(e.value)
+        assert open(path, encoding="utf-8").read() == before
+        assert cs.find("demo_x").store == "repo"
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_repo_write_keeps_header(store_home, monkeypatch):
+    """往仓库内新增 demo 时，文件开头的注释头要保留。"""
+    path, d = _fake_repo(monkeypatch)
+    try:
+        cs.add("demo_y", "sqlite:///y.db", store="repo")
+        text = open(path, encoding="utf-8").read()
+        assert text.startswith(cs.REPO_HEADER)
+        assert "demo_x" in text and "demo_y" in text
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
