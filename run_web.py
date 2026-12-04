@@ -36,6 +36,11 @@ if __name__ == "__main__":
         print("请登录后立刻改掉：python -m syncguard user passwd --name admin")
         print("=" * 60)
 
+    spa_index = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                             "webapp", "static", "app", "index.html")
+    if not os.path.exists(spa_index):
+        print("[提示] 前端尚未构建：新版界面 /app 会显示提示页。运行 scripts\build_web.ps1")
+
     print(f"监听 {host}:{port}；本机访问 http://127.0.0.1:{port}")
     if host == "0.0.0.0":
         print(f"局域网访问 http://{_lan_ip()}:{port}（需要放行防火墙）")

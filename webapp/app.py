@@ -32,7 +32,7 @@ def job_path() -> str:
     """作业配置路径：调用时读取环境变量，测试/运行期改环境能立即生效。"""
     return os.environ.get("SYNCGUARD_JOB", os.path.join(ROOT, "jobs", "outpatient_diag_pg.yaml"))
 
-app = FastAPI(title="sync-guard", description="医疗数据同步可靠性保障平台", version="0.6.4")
+app = FastAPI(title="sync-guard", description="医疗数据同步可靠性保障平台", version="0.7.0")
 app.mount("/static", StaticFiles(directory=os.path.join(BASE, "static")), name="static")
 templates = Jinja2Templates(directory=os.path.join(BASE, "templates"))
 
