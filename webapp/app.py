@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import os
+import re
 from datetime import datetime
 from typing import Any
 from urllib.parse import urlencode
@@ -82,8 +83,13 @@ def spa(path: str = ""):
             "<p>运行 <code>scripts/build_web.ps1</code>（或 webapp/frontend 下 npm ci &amp;&amp; npm run build）</p>"
             "<p>旧版界面仍可用：<a href='/'>返回</a></p>",
             status_code=503)
-    # index.html 不缓存：避免浏览器拿着旧 HTML 去请求旧资源
-    return FileResponse(SPA_INDEX, headers={"Cache-Control": "no-store"})
+    # index.html 不缓存，并给资源 URL 加版本号：
+    # 1) 保证 HTML 不会是旧的；2) 版本变了资源 URL 就变，能绕过坏缓存（如 MIME 修复前的副本）
+    with open(SPA_INDEX, "r", encoding="utf-8") as f:
+        html = f.read()
+    ver = __import__("syncguard").__version__
+    html = re.sub(r'(/app/assets/[^"\')\s]+)', lambda m: f"{m.group(1)}?v={ver}", html)
+    return HTMLResponse(html, headers={"Cache-Control": "no-store"})
 
 # ---------------- 登录守卫（v0.6.0） ----------------
 PUBLIC_PATHS = ("/login", "/healthz", "/api/v1/auth/login", "/favicon.ico")
