@@ -86,15 +86,26 @@ def client(home):
     return tcm.TestClient(app, follow_redirects=False)
 
 
-def test_guard_redirects_to_login(client):
+def test_root_goes_to_spa(client):
     r = client.get("/")
-    assert r.status_code == 303
-    assert r.headers["location"].startswith("/login")
+    assert r.status_code == 307 and r.headers["location"] == "/app/"
+
+
+def test_app_without_slash_redirects(client):
+    r = client.get("/app")
+    assert r.status_code == 307 and r.headers["location"] == "/app/"
 
 
 def test_api_returns_401_without_session(client):
-    r = client.get("/api/batches")
+    r = client.get("/api/v1/runs")
     assert r.status_code == 401
+    assert r.json()["login"] == "/app/login"
+
+
+def test_protected_page_redirects_to_spa_login(client):
+    r = client.get("/no-such-page")
+    assert r.status_code == 303
+    assert r.headers["location"].startswith("/app/login")
 
 
 def test_healthz_is_public(client):
@@ -102,39 +113,10 @@ def test_healthz_is_public(client):
     assert r.status_code == 200 and r.json()["ok"] is True
 
 
-def test_login_flow_and_logout(client):
-    auth.create_user("carol", "secret123", "operator")
-    bad = client.post("/login", data={"username": "carol", "password": "wrong", "next": "/"})
-    assert bad.status_code == 401
-
-    ok = client.post("/login", data={"username": "carol", "password": "secret123", "next": "/"})
-    assert ok.status_code == 303
-    assert auth.COOKIE_NAME in ok.cookies
-
-    page = client.get("/")
-    assert page.status_code == 200
-    assert "carol" in page.text
-
-    out = client.post("/logout")
-    assert out.status_code == 303
-    assert client.get("/").status_code == 303
-
-
-def test_viewer_cannot_post_action(client):
-    auth.create_user("dave", "secret123", "viewer")
-    client.post("/login", data={"username": "dave", "password": "secret123", "next": "/"})
-    r = client.post("/action/gen", data={"rows": 10, "seed": 1, "dirty": 0})
-    assert r.status_code == 303
-    assert "ok=0" in r.headers["location"]      # 被拒后回到首页并带错误提示
-
-def test_dashboard_renders_on_empty_db(client, make_job, monkeypatch):
-    """全新环境（表还没建）登录后首页必须能打开，并给出初始化引导。"""
-    auth.create_user("erin", "secret123", "operator")
-    client.post("/login", data={"username": "erin", "password": "secret123", "next": "/"})
-
-    empty_job = make_job("empty_db", rows=10)      # SQLite 文件尚未创建
-    monkeypatch.setenv("SYNCGUARD_JOB", empty_job.path)
-
-    r = client.get("/")
-    assert r.status_code == 200, r.text[:500]
-    assert "还没有初始化" in r.text
+def test_legacy_pages_removed(client):
+    """旧 Jinja 页面已删除：登录后访问也必须是 404，不能悄悄回落到 200。"""
+    auth.create_user("frank", "secret123", "operator")
+    r = client.post("/api/v1/auth/login", json={"username": "frank", "password": "secret123"})
+    assert r.status_code == 200
+    for path in ("/standards", "/quality", "/catalog", "/catalog/public/t", "/batch/x"):
+        assert client.get(path).status_code == 404, path

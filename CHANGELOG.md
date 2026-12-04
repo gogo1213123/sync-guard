@@ -1,5 +1,27 @@
 # Changelog
 
+## v0.7.3 — 2026-12-04
+
+采集目录 DOCX 直接建仓：字段、主键、注释不再手工誊抄。
+
+- 新增 `syncguard/spec.py`：`parse_docx()` 自动识别两种版式（核心数据集 / 全民健康目录），
+  输出 `Dataset` / `Field` 结构；`render_ddl()` 生成 PG / MySQL / SQLite 的 `CREATE TABLE` 与注释；
+  `lineages()` 按实体域串出逐跳追踪骨架。只依赖标准库（`zipfile` + `ElementTree`），不引 python-docx
+- 新增 `tools/gen_warehouse.py`：`--docx / --dialect / --schema / --out / --lineage-out / --dry-run`
+- 实测口径：核心数据集 V1.3 → 20 张表 / 579 列 / 20 个主键；全民健康目录 → 15 张表 / 736 字段
+- 真库验证：PG 18 整段 DDL 执行通过（含 579 条列注释），SQLite 20/20 建表成功；
+  MySQL 版仅按语法生成，方言层未接、未在实例上跑过
+- 修掉三个解析缺陷：标题误取「建议提供模块…」导致 15 张表并成 10 张、`N3..5,2` 被算成 `numeric(35,2)`、
+  `COMMENT ON COLUMN` 大写列名漏引号（真库报「字段不存在」），三者均加了回归用例
+- 用例 105 → 117（新增 `tests/test_spec.py` 12 个）
+- **删除旧 Jinja 界面**：同步看板 / 批次详情 / 数仓目录 / 数据标准 / 数据质量 五个页面、
+  9 个模板、`static/style.css`、8 个 `/action/*` 表单接口、3 个旧 `/api/*` 接口一并移除；
+  能力仍在 `syncguard` 包与命令行（`std` / `quality`），SPA 侧改为「建设中」占位
+- 根路径 `/` 直接 307 跳到 `/app/`；未登录访问受保护路径时跳到 `/app/login` 而不是旧登录页
+- `app.py` 从 490 行降到约 130 行，版本号改为读 `syncguard.__version__`（不再手写）
+- 生成的是 **ODS 毛坯**：NOT NULL 占 85%、无技术列、无二级索引，见 README「已知边界」
+- **产物不入库**：目录原文与生成的 DDL / `lineages.yaml` 放仓库外 `SYNCGUARD_HOME`
+
 ## v0.7.2 — 2026-12-04
 
 修复：仓库内的 demo 连接被 Web 界面删光。

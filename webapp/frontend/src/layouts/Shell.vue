@@ -11,9 +11,9 @@
         <el-menu-item index="/jobs">作业</el-menu-item>
         <el-menu-item index="/__runs" disabled>运行记录（建设中）</el-menu-item>
         <el-menu-item index="/__mapping" disabled>映射（建设中）</el-menu-item>
-        <el-menu-item index="/__legacy_std">数据标准（旧版）</el-menu-item>
-        <el-menu-item index="/__legacy_quality">数据质量（旧版）</el-menu-item>
-        <el-menu-item index="/__legacy_catalog">数仓目录（旧版）</el-menu-item>
+        <el-menu-item index="/__std" disabled>数据标准（建设中）</el-menu-item>
+        <el-menu-item index="/__quality" disabled>数据质量（建设中）</el-menu-item>
+        <el-menu-item index="/__catalog" disabled>数仓目录（建设中）</el-menu-item>
       </el-menu>
     </el-aside>
 
@@ -65,10 +65,7 @@ async function onCommand(cmd: string) {
 }
 
 function onSelect(index: string) {
-  if (index.startsWith('/__legacy_std')) window.location.href = '/standards'
-  else if (index.startsWith('/__legacy_quality')) window.location.href = '/quality'
-  else if (index.startsWith('/__legacy_catalog')) window.location.href = '/catalog'
-  else if (index.startsWith('/__')) ElMessage.info('该页面还在迁移中，请先用命令行')
+  if (index.startsWith('/__')) ElMessage.info('该页面还在迁移中，请先用命令行')
   else router.push(index)
 }
 </script>

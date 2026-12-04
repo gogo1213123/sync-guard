@@ -19,7 +19,7 @@ git clone https://github.com/gogo1213123/sync-guard.git
 cd sync-guard
 pip install -r requirements.txt
 
-python -m pytest                                          # 68 个用例；未配 PG 时 8 个自动跳过
+python -m pytest                                          # 117 个用例；未配 PG 时 9 个自动跳过
 python -m syncguard demo --job jobs/outpatient_diag.yaml --rows 5000
 ```
 
@@ -40,6 +40,10 @@ python -m syncguard demo --job jobs/outpatient_diag.yaml --rows 5000
 | v0.3.1 | 连接档案 | `conn add/list/test/rm`，密码永不落盘 |
 | v0.4.0 | 作业引用连接 | `source/target` 可用 `connection:` 代替 `dsn:` |
 | v0.5.0 | 字段映射 | 直取 / 常量 / 类型转换 / 码值映射 / 拼接，PG→PG 跑通 |
+| v0.6.0 | 登录与账号 | viewer / operator / admin 三角色，首启随机初始密码 |
+| v0.7.0 | 新版前端 | Vue 3 SPA 挂在 `/app`，`/api/v1/*` + CSRF |
+| v0.7.2 | 连接只读修复 | 仓库内 demo 档案禁止界面删除（事故回归） |
+| v0.7.3 | 采集目录建仓 | DOCX → spec → 建表 DDL + 溯源链路骨架 |
 
 ---
 
@@ -87,18 +91,21 @@ python -m syncguard demo --job jobs/outpatient_diag.yaml --rows 20000
 python run_web.py        # 或 PyCharm 运行配置「⑨ 启动可视化」
 ```
 
-浏览器打开 <http://127.0.0.1:5000>；接口文档（FastAPI 自动生成）在 <http://127.0.0.1:5000/docs>。
+打开 <http://127.0.0.1:5000> 会跳到新版界面 `/app/`；接口文档（FastAPI 自动生成）在
+<http://127.0.0.1:5000/docs>。
 
-![看板](docs/screenshots/dashboard.png)
+**v0.7.3 起只有一套界面**：旧 Jinja 页面（同步看板 / 批次详情 / 数仓目录 / 数据标准 / 数据质量）
+连同 `/action/*` 表单接口一起删除。这些能力仍在包里和命令行，界面入口在侧边栏以「建设中」占位：
 
-![批次详情](docs/screenshots/batch.png)
+| 旧页面 | 现在的入口 |
+|---|---|
+| 同步看板 / 批次详情 | `python -m syncguard status --job jobs/outpatient_diag.yaml` |
+| 数据标准 | `python -m syncguard std --job ... --do all` |
+| 数据质量 | `python -m syncguard quality --job ...` |
+| 数仓目录 | 暂无命令行，`syncguard/catalog.py` 的函数可直接调用 |
 
-![数据标准](docs/screenshots/standards.png)
-
-看板上的六个按钮——生成数据、执行同步、四层对账、注入崩溃、恢复未完成批次、清空数据——
-调用的都是 `syncguard` 包里同一套函数，界面本身不含业务逻辑。
-「注入崩溃」走的是进程内异常（`fault=crash`），不会杀掉 Web 服务；
-命令行里的 `--fault hard-exit` 才是真的 `os._exit`。
+演示动作同理走命令行（`gen` / `run` / `run --fault crash` / `reconcile` / `rollback`），
+界面本身不含业务逻辑。
 ### 表与字段注释
 
 源端 1 张 + 目标端 12 张，共 13 张表、116 个字段全部带中文注释，Navicat 设计表视图直接可见：
@@ -134,7 +141,7 @@ python main.py std --job jobs/outpatient_diag_pg.yaml --do all
 - `--do seed` 写入码表（幂等，重复执行不产生重复行）
 - `--do view` 建/刷新标准化视图 `v_dwd_visit_diag_std`（码值 → 标准名称 + 命中标记）
 - `--do check` 码表校验：PASS / WARN / FAIL 三档
-- 看板页面：<http://127.0.0.1:5000/standards>
+- 界面入口：侧边栏「数据标准（建设中）」；当前用上面的命令行
 
 **一个刻意的设计**：演示数据默认注入 1% 非国标码值（`--dirty 0.01`），
 所以典型结果是 **四层对账全 PASS，同时码表校验 FAIL 2 项**——同步没错，是上游数据脏。
@@ -194,7 +201,7 @@ L4 刻意**不信任** `_row_hash` 列本身：它用业务列重算，再顺带
 
 ---
 
-## v0.2 新增的四个能力
+## 回滚、并发与质量
 
 | 能力 | 怎么用 | 解决什么 |
 |---|---|---|
@@ -203,12 +210,9 @@ L4 刻意**不信任** `_row_hash` 列本身：它用业务列重算，再顺带
 | 配置化质量规则 | `python -m syncguard quality --job ...` | 非空率 / 值域 / 范围 / 唯一，和码表校验互补 |
 | 批次指标 | `python -m syncguard status --job ...` | 墙钟、吞吐、最慢分片，排障不用猜 |
 
-对账实现也换了：v0.1 两侧各建一个 `Counter`（O(n) 内存），v0.2 改成两侧按主键排序后**流式归并**，
-内存只与"单个主键下的重复行数"有关；PG 侧走服务端游标（named cursor）。5 万行实测对账 4 秒级。
-
 ---
 
-## 新版界面（v0.7.0，`/app`）
+## 新版界面（`/app`）
 
 Vue 3 + Element Plus 的单页应用，旧界面保留在 `/`。
 
@@ -226,7 +230,15 @@ python run_web.py            # http://127.0.0.1:5000/app
 | 总览 | `/app/` | 连接数/作业数/最近批次 + 空状态引导 |
 | 连接 | `/app/connections` | 测试连接（密码只进内存）、admin 可增删 |
 | 作业 | `/app/jobs` | 预检 / 运行，viewer 按钮禁用 |
-| 旧页面 | 侧边栏"旧版"入口 | 标准 / 质量 / 目录 |
+| 数据标准 / 质量 / 目录 | 侧边栏（建设中，禁用） | 暂只提供命令行 |
+
+![总览](docs/screenshots/overview.png)
+
+![连接](docs/screenshots/connections.png)
+
+![作业](docs/screenshots/jobs.png)
+
+![登录](docs/screenshots/login.png)
 
 前端源码在 `webapp/frontend/`，构建产物在 `webapp/static/app/`（**已入库**）。
 改完前端必须重新构建并一起提交，CI 会校验产物是否为最新。
@@ -274,6 +286,33 @@ python -m syncguard map --job jobs/map_outpatient_diag.yaml --do sync --reset
 支持的 5 种转换：**直取 / 常量 / 类型转换 / 码值映射（查 `std_code_item`）/ 拼接**。
 码值未命中会置 NULL 并计数——所以典型结果是 **四层对账 PASS、码值未命中若干行**：
 同步是对的，数据本身不合规，这两件事必须分开看。
+
+---
+
+## 采集目录建仓（v0.7.3）
+
+把省级采集目录 DOCX 直接转成可执行的建表语句和溯源链路骨架，省掉 579 个字段的手工誊抄。
+
+```powershell
+# 只看解析结果
+python tools/gen_warehouse.py --docx "D:\docs\核心数据集.docx" --dry-run
+
+# 生成 PG 建表语句 + 链路骨架（产物写仓库外，不进 Public 仓库）
+python tools/gen_warehouse.py --docx "D:\docs\核心数据集.docx" ^
+    --dialect pg --schema ods ^
+    --out  %SYNCGUARD_HOME%\warehouse_pg.sql ^
+    --lineage-out %SYNCGUARD_HOME%\lineages.yaml
+```
+
+- **支持两种版式**，自动识别：核心数据集（`序号|数据项名称|数据项代码|…|主键`）与全民健康目录（`字段名|数据项|类型|宽度|要求|…`）
+- **输出**：`CREATE TABLE`（含复合主键与注释）、`lineages.yaml`（按实体域串联的逐跳追踪骨架）
+- **实测口径**：核心数据集 V1.3 → 20 张表 / 579 字段；全民目录 → 15 张表 / 736 字段
+- **已验证**：PG 18 上整段执行成功（20 表 / 579 列 / 20 主键，注释齐全）；SQLite 20/20 建表成功
+- **未验证**：MySQL 版只是按语法生成，方言层未接，未在实例上跑过
+- **依赖**：只需标准库（`zipfile` + `ElementTree`），不引入 python-docx
+
+> 生成的是 **ODS 毛坯**：文档的必填约束原样落地（496/579 列 NOT NULL），
+> 直接灌脏数据会大面积失败；DWD/保留层结构需另行设计。见「已知边界」。
 
 ---
 
@@ -348,6 +387,10 @@ target:
 | 映射只验证 PG→PG | 方言层尚未接 MySQL，先验证"规格 + 校验 + 执行"这条链路 | v0.6 接 MySQL 后再做异构映射 |
 | 映射不做自动推断 | 误映射的代价高于人工确认 | 后续做"候选建议 + 人工确认"，不直接执行 |
 | 映射只有 5 种转换 | 刻意不执行任意 SQL 表达式，避免注入与不可控行为 | 更复杂转换按白名单逐步加 |
+| 生成的 DDL 只有 ODS 层 | 采集目录只描述采集结构，DWD/保留层不在文档里 | DWD 单独设计，不复用生成器 |
+| 生成表 NOT NULL 占 85% | 文档把「必填」当硬约束；ODS 直灌脏数据会大面积入库失败 | 加 `--relax` 后置校验 |
+| 生成表无技术列、无二级索引 | 文档不描述 `_batch_id` / `_loaded_at`，也不描述查询模式 | 加 `--tech-cols` / `--indexes` |
+| MySQL DDL 未在实例上验证 | 方言层尚未接 MySQL，只做了语法生成 | 接入 MySQL 后统一回归 |
 
 **v0.2 修掉的三条**：UPSERT 改写批次归属（→ 前镜像 + 回滚还原）、只支持单进程（→ `run --workers N`）、
 PG 对账把整表读进内存（→ 服务端游标 + 按主键归并）。
@@ -359,6 +402,7 @@ PG 对账把整表读进内存（→ 服务端游标 + 按主键归并）。
 - 不含任何公司源码、表名、字段名、连接串、账号
 - 不含任何真实患者或业务数据；模拟数据由 `syncguard/simulator.py` 生成
 - 只借用"问题定义"，不借用实现
+- 采集目录建仓的**代码**在仓库里；目录原文与派生出的字段清单、`lineages.yaml` 一律放仓库外
 - 本目录可独立对外演示
 
 ---
@@ -369,7 +413,7 @@ PG 对账把整表读进内存（→ 服务端游标 + 按主键归并）。
 ./  （仓库根目录）
 ├─ main.py               命令行入口（PyCharm / 命令行都从它开始）
 ├─ run_web.py            看板启动入口
-├─ webapp/               可视化看板（FastAPI + Jinja2）
+├─ webapp/               Web 入口（FastAPI）+ SPA 构建产物（static/app）
 ├─ syncguard/            核心代码
 │  ├─ db.py              连接与事务（SQLite / PostgreSQL）
 │  ├─ schema.py          源/目标/控制面建表语句
@@ -385,14 +429,16 @@ PG 对账把整表读进内存（→ 服务端游标 + 按主键归并）。
 │  ├─ dialect.py         SQL 方言判定与能力声明（SQLite / PostgreSQL / MySQL）
 │  ├─ mapping.py         字段映射 + 码值映射（规格校验 / DDL / 转换）
 │  ├─ catalog.py         数仓目录：元数据扫描 / 快照 / 结构漂移
+│  ├─ spec.py            采集目录 DOCX -> 字段/主键 -> 建表 DDL + 链路骨架
 │  ├─ simulator.py       模拟数据
 │  └─ cli.py             命令行
 ├─ jobs/
 │  ├─ outpatient_diag.yaml       SQLite 版作业配置
 │  └─ outpatient_diag_pg.yaml    PostgreSQL 版作业配置
 ├─ tools/
-│  └─ import_standard.py 标准码值导入器（CSV/XLSX → std_code_item，支持 dry-run）
-├─ tests/                35 个 SQLite 测试 + 5 个 PG 测试（未配环境变量时自动跳过）
+│  ├─ import_standard.py 标准码值导入器（CSV/XLSX → std_code_item，支持 dry-run）
+│  └─ gen_warehouse.py   采集目录建仓器（DOCX → DDL / lineages.yaml）
+├─ tests/                117 个测试（未配 PG 环境变量时 9 个自动跳过）
 ├─ experiments/          对照实验矩阵（SQLite / PG 两套结果）
 ├─ local_env.ps1         PG 环境变量（gitignored）
 ├─ docs/design.md        设计说明与面试讲解
