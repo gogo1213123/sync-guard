@@ -18,6 +18,7 @@ from syncguard import connstore as cs
 from syncguard import control
 from syncguard import dialect as dg
 from syncguard import engine
+from syncguard import indicator as ind
 from syncguard import metrics as mx
 from syncguard import preflight as pf
 from syncguard import query as qy
@@ -76,13 +77,14 @@ def _job_summary(path: str) -> dict:
     with open(path, "r", encoding="utf-8") as f:
         raw = json.loads(json.dumps(__import__("yaml").safe_load(f) or {}, default=str))
     is_mapping = "fields" in raw
+    kind = str(raw.get("kind") or "")
     src = raw.get("source") or {}
     tgt = raw.get("target") or {}
     return {
         "id": os.path.splitext(os.path.basename(path))[0],
         "name": raw.get("name") or os.path.splitext(os.path.basename(path))[0],
         "description": raw.get("description") or "",
-        "type": "mapping" if is_mapping else "sync",
+        "type": "indicator" if kind == "indicator" else ("mapping" if is_mapping else "sync"),
         "source_table": src.get("table"),
         "target_table": tgt.get("table"),
         "source_ref": src.get("connection") or src.get("dsn"),
@@ -396,6 +398,9 @@ async def job_preflight(request: Request, name: str):
     path = _job_file(name)
     if not path:
         return err(404, f"找不到作业：{name}")
+    with open(path, "r", encoding="utf-8") as f:
+        if (__import__("yaml").safe_load(f) or {}).get("kind") == "indicator":
+            return err(422, "这是指标作业，请到「指标开发」页操作")
     try:
         cfg = load_job(path)
         checks = pf.preflight(cfg)
@@ -420,6 +425,8 @@ async def job_run(request: Request, name: str):
         return err(404, f"找不到作业：{name}")
     with open(path, "r", encoding="utf-8") as f:
         raw = __import__("yaml").safe_load(f) or {}
+    if raw.get("kind") == "indicator":
+        return err(422, "这是指标作业，请到「指标开发」页操作")
     if "fields" in raw:
         return err(422, "这是映射规格，请用 map 命令执行（映射页在 v0.8 提供）")
     try:
@@ -527,3 +534,108 @@ async def run_reconcile(request: Request, batch_id: str, job: str | None = None)
         return err(502, f"{type(e).__name__}: {e}")
     return {"batch_id": batch_id, "passed": res["passed"],
             "layers": [{"layer": l["layer"], "status": l["status"]} for l in res.get("layers", [])]}
+
+# ---------------- 指标开发 ----------------
+def _indicator_job(name: str | None):
+    """按作业名找指标作业；不传就取 jobs/ 下第一个 kind: indicator 的配置。"""
+    if name:
+        path = _job_file(name)
+        if not path:
+            return None, err(404, f"找不到作业：{name}")
+    else:
+        path = ""
+        for fn in sorted(os.listdir(JOBS_DIR)):
+            if not fn.endswith(".yaml"):
+                continue
+            p = os.path.join(JOBS_DIR, fn)
+            try:
+                with open(p, "r", encoding="utf-8") as f:
+                    raw = __import__("yaml").safe_load(f) or {}
+            except Exception:
+                continue
+            if raw.get("kind") == "indicator":
+                path = p
+                break
+        if not path:
+            return None, err(404, "没有指标作业（jobs/*.yaml 里 kind: indicator）")
+    try:
+        return ind.load_indicator_job(path), None
+    except ind.IndicatorError as e:
+        return None, err(422, str(e))
+
+
+@router.get("/indicators")
+async def list_indicators(request: Request, job: str | None = None):
+    sess, bad = _need(request)
+    if bad:
+        return bad
+    j, bad = _indicator_job(job)
+    if bad:
+        return bad
+    try:
+        return ind.list_modules(j)
+    except ind.IndicatorError as e:
+        return err(422, str(e))
+    except Exception as e:
+        return err(502, f"{type(e).__name__}: {e}")
+
+
+@router.get("/indicators/{form}")
+async def indicator_detail(request: Request, form: str, job: str | None = None):
+    sess, bad = _need(request)
+    if bad:
+        return bad
+    j, bad = _indicator_job(job)
+    if bad:
+        return bad
+    try:
+        return ind.module_detail(j, form)
+    except ind.IndicatorError as e:
+        return err(404, str(e))
+    except Exception as e:
+        return err(502, f"{type(e).__name__}: {e}")
+
+
+def _indicator_op(job_name, form, fn):
+    j, bad = _indicator_job(job_name)
+    if bad:
+        return bad
+    try:
+        return fn(j, form)
+    except ind.IndicatorError as e:
+        return err(404 if "没有表单" in str(e) else 422, str(e))
+    except Exception as e:
+        return err(502, f"{type(e).__name__}: {e}")
+
+
+@router.post("/indicators/{form}/scaffold")
+async def indicator_scaffold(request: Request, form: str, job: str | None = None):
+    sess, bad = _need(request, "operator")
+    if bad:
+        return bad
+    bad = _need_csrf(request)
+    if bad:
+        return bad
+    return _indicator_op(job, form, ind.do_scaffold)
+
+
+@router.post("/indicators/{form}/load")
+async def indicator_load(request: Request, form: str, job: str | None = None):
+    sess, bad = _need(request, "operator")
+    if bad:
+        return bad
+    bad = _need_csrf(request)
+    if bad:
+        return bad
+    return _indicator_op(job, form, ind.do_load)
+
+
+@router.post("/indicators/{form}/verify")
+async def indicator_verify(request: Request, form: str, job: str | None = None):
+    sess, bad = _need(request, "operator")
+    if bad:
+        return bad
+    bad = _need_csrf(request)
+    if bad:
+        return bad
+    return _indicator_op(job, form, ind.do_verify)

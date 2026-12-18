@@ -1,5 +1,23 @@
 # Changelog
 
+## v0.8.0 — 2026-12-18
+
+指标开发（规则表驱动的指标交付）：规则表 xlsx → 模块 → 三件套 → 装载 → 校验 → 看板。
+
+- 新增 `syncguard/indicator.py`：`parse_rules()` 用标准库读 xlsx（zipfile + ElementTree，不引 openpyxl）；
+  列约定：表单 / 目标表 / 字段编码 / 字段名称 / 字段类型 / 匹配字段 / 匹配值 / 取值列 / 是否开发 / 备注；
+  每个字段带 Excel 行号可追溯，`是否开发=否` 只登记不纳入提取
+- `scaffold` 生成三件套：`探查_<表单>取数源.sql` / `提取_<表单>.sql` / `方案_<表单>.md`（落在 `runs/indicators/` 下，不入库）
+- `load` 把「匹配值 → 列」透视装载进 `crf_<表单>`；`verify` 逐字段非空率 + 主键重复 + 源目标行数对账
+- 状态机 `todo → scaffolded → loaded → verified | failed`，落新表 `ctl_indicator`
+- 新增演示数据：`jobs/indicator_demo.yaml`、`rules/demo_gcp_rules.xlsx`（自造规则，与真实病种无关）、
+  `tools/make_demo_rules.py`（标准库生成 xlsx）、`simulator.generate_lab_report()`
+- 新增 CLI：`python -m syncguard indicator --job ... --do scan|scaffold|load|verify|status [--form 血常规]`；
+  `gen` / `init` 也能识别 `kind: indicator` 的作业
+- 新增接口：`GET /api/v1/indicators`、`GET /api/v1/indicators/{form}`、
+  `POST /api/v1/indicators/{form}/scaffold|load|verify`（operator+）
+- 新增页面 `/app/indicators`（侧边栏「指标开发」）：模块状态表 + 详情抽屉（规则字段 / 校验结果 / 三件套路径）
+- 用例 139 → 146（test_indicator 5 个 + API 2 个）
 ## v0.7.8 — 2026-12-18
 
 运行记录页：把「作业 → 运行 → 看结果」这条链路补上。

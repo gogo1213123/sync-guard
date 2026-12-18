@@ -11,6 +11,7 @@
         <el-menu-item index="/jobs">作业</el-menu-item>
         <el-menu-item index="/query">数据查询</el-menu-item>
         <el-menu-item index="/runs">运行记录</el-menu-item>
+        <el-menu-item index="/indicators">指标开发</el-menu-item>
         <el-menu-item index="/__mapping" disabled>映射（建设中）</el-menu-item>
         <el-menu-item index="/__std" disabled>数据标准（建设中）</el-menu-item>
         <el-menu-item index="/__quality" disabled>数据质量（建设中）</el-menu-item>

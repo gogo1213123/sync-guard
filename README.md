@@ -19,7 +19,7 @@ git clone https://github.com/gogo1213123/sync-guard.git
 cd sync-guard
 pip install -r requirements.txt
 
-python -m pytest                                          # 137 个用例；未配 PG 时 10 个自动跳过
+python -m pytest                                          # 146 个用例；未配 PG 时 10 个自动跳过
 python -m syncguard demo --job jobs/outpatient_diag.yaml --rows 5000
 ```
 
@@ -45,6 +45,8 @@ python -m syncguard demo --job jobs/outpatient_diag.yaml --rows 5000
 | v0.7.2 | 连接只读修复 | 仓库内 demo 档案禁止界面删除（事故回归） |
 | v0.7.3 | 采集目录建仓 | DOCX → spec → 建表 DDL + 溯源链路骨架 |
 | v0.7.4 | 可视化查询 | 选连接 / 表 / 字段直接看数，只读、元数据白名单、LIMIT 夹紧 |
+| v0.7.8 | 运行记录 | 批次列表 + 详情（指标 / 分片 / 四层对账）+ 立即对账 |
+| v0.8.0 | 指标开发 | 规则表 xlsx → 模块 → 三件套 → 装载 → 校验 + 看板 |
 
 ---
 
@@ -232,6 +234,7 @@ python run_web.py            # http://127.0.0.1:5000/app
 | 连接 | `/app/connections` | 测试连接（密码只进内存）、admin 可增删 |
 | 作业 | `/app/jobs` | 预检 / 运行，viewer 按钮禁用 |
 | 运行记录 | `/app/runs` | 批次列表 + 详情（指标 / 分片 / 四层对账 / 立即对账） |
+| 指标开发 | `/app/indicators` | 规则表 → 三件套 → 装载 → 校验，看模块状态 |
 | 数据查询 | `/app/query` | 登录连接后选表 + 字段，只读取数（最多 1000 行） |
 | 数据标准 / 质量 / 目录 | 侧边栏（建设中，禁用） | 暂只提供命令行 |
 
@@ -257,6 +260,35 @@ python run_web.py            # http://127.0.0.1:5000/app
   SQLite 用 `mode=ro` 打开，PostgreSQL 用只读会话 + `statement_timeout=15s`
 - 密码仍不落盘：页面输入后只随请求进内存拼进 DSN；SQLite 不需要密码
 - 支持 PostgreSQL / MySQL / SQLite（驱动分别是 `psycopg2` / `pymysql` / 内置 `sqlite3`）
+
+---
+
+## 指标开发（v0.8.0）
+
+把专病指标开发的流程搬进平台：**规则表 xlsx → 模块 → 三件套 → 装载 → 校验 → 看板**。
+规则表是演示用的自造表（`rules/demo_gcp_rules.xlsx`），与任何真实病种无关。
+
+```powershell
+# 1. 生成模拟检验报告（源表 src_lab_report）
+python -m syncguard gen --job jobs/indicator_demo.yaml --rows 2000
+
+# 2. 读规则表 → 模块清单（落 ctl_indicator）
+python -m syncguard indicator --job jobs/indicator_demo.yaml --do scan
+
+# 3. 生成三件套（探查 / 提取 / 方案）
+python -m syncguard indicator --job jobs/indicator_demo.yaml --do scaffold --form 血常规
+
+# 4. 装载到 crf_<表单>；5. 校验（非空率 / 主键重复 / 行数对账）
+python -m syncguard indicator --job jobs/indicator_demo.yaml --do load --form 血常规
+python -m syncguard indicator --job jobs/indicator_demo.yaml --do verify --form 血常规
+python -m syncguard indicator --job jobs/indicator_demo.yaml --do status
+```
+
+- 规则表列（演示契约）：`表单 | 目标表 | 字段编码 | 字段名称 | 字段类型 | 匹配字段 | 匹配值 | 取值列 | 是否开发 | 备注`
+  —— 每个字段带 Excel 行号，可追溯；`是否开发=否` 的字段只登记、不纳入提取
+- 只支持「匹配字段 = 某值 → 取某列」的**透视**模式（不做任意 SQL 表达式）
+- 状态机：`todo → scaffolded → loaded → verified | failed`（落 `ctl_indicator`）；界面在 `/app/indicators`
+- 三件套产物在 `runs/indicators/<病种>/<表单>/`（不入库）
 
 ---
 
@@ -445,15 +477,20 @@ PG 对账把整表读进内存（→ 服务端游标 + 按主键归并）。
 │  ├─ mapping.py         字段映射 + 码值映射（规格校验 / DDL / 转换）
 │  ├─ catalog.py         数仓目录：元数据扫描 / 快照 / 结构漂移
 │  ├─ spec.py            采集目录 DOCX -> 字段/主键 -> 建表 DDL + 链路骨架
+│  ├─ indicator.py       指标开发：规则表 xlsx -> 模块 -> 三件套 -> 装载 -> 校验
 │  ├─ simulator.py       模拟数据
 │  └─ cli.py             命令行
 ├─ jobs/
 │  ├─ outpatient_diag.yaml       SQLite 版作业配置
-│  └─ outpatient_diag_pg.yaml    PostgreSQL 版作业配置
+│  ├─ outpatient_diag_pg.yaml    PostgreSQL 版作业配置
+│  └─ indicator_demo.yaml        指标开发演示作业（kind: indicator）
+├─ rules/
+│  └─ demo_gcp_rules.xlsx        自造演示规则表（演示病种：血常规 / 血糖）
 ├─ tools/
 │  ├─ import_standard.py 标准码值导入器（CSV/XLSX → std_code_item，支持 dry-run）
-│  └─ gen_warehouse.py   采集目录建仓器（DOCX → DDL / lineages.yaml）
-├─ tests/                137 个测试（未配 PG 环境变量时 10 个自动跳过）
+│  ├─ gen_warehouse.py   采集目录建仓器（DOCX → DDL / lineages.yaml）
+│  └─ make_demo_rules.py 生成演示规则表（标准库 xlsx 写入）
+├─ tests/                146 个测试（未配 PG 环境变量时 10 个自动跳过）
 ├─ experiments/          对照实验矩阵（SQLite / PG 两套结果）
 ├─ local_env.ps1         PG 环境变量（gitignored）
 ├─ docs/design.md        设计说明与面试讲解

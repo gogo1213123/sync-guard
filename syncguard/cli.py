@@ -7,6 +7,8 @@ import os
 import subprocess
 import sys
 
+import yaml
+
 from syncguard import control, engine
 from syncguard import preflight as pf
 from syncguard import auth
@@ -29,7 +31,23 @@ def _checks(checks: list[dict]) -> list[str]:
     return [f"  [{c['level']:<4}] {c['code']:<7} {c['message']}" for c in checks]
 
 
+def _job_kind(path):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return (yaml.safe_load(f) or {}).get("kind") or "sync"
+    except Exception:
+        return "sync"
+
+
 def cmd_init(a):
+    if _job_kind(a.job) == "indicator":
+        from syncguard import indicator as ind
+        job = ind.load_indicator_job(a.job)
+        tgt = Db(job.target_dsn)
+        control.ensure_control(tgt)
+        tgt.close()
+        print(f"已初始化指标作业控制面（ctl_indicator）：{job.target_dsn}")
+        return 0
     cfg = load_job(a.job)
     engine.init_all(cfg, force=a.force)
     print(f"已初始化：")
@@ -39,6 +57,20 @@ def cmd_init(a):
 
 
 def cmd_gen(a):
+    if _job_kind(a.job) == "indicator":
+        from syncguard import indicator as ind
+        from syncguard.simulator import generate_lab_report
+        job = ind.load_indicator_job(a.job)
+        src = Db(job.source_dsn)
+        if not a.append:
+            try:
+                src.execute(f"DELETE FROM {job.source_table}")
+            except Exception:
+                pass
+        n = generate_lab_report(src, job.source_table, a.rows, a.seed)
+        src.close()
+        print(f"已生成 {n} 行检验报告模拟数据 -> {job.source_table}")
+        return 0
     cfg = load_job(a.job)
     src = Db(cfg.source_dsn)
     if not a.append:
@@ -317,6 +349,47 @@ def cmd_map(a):
     print(f"未知 --do：{a.do}")
     return 2
 
+def cmd_indicator(a):
+    from syncguard import indicator as ind
+    job = ind.load_indicator_job(a.job)
+    if a.do == "status":
+        res = ind.list_modules(job)
+        print(f"指标作业 {job.name} · 规则表 {os.path.basename(job.rules_file)}「{job.rules_sheet}」")
+        print(f"{'表单':<10}{'状态':<12}{'字段':>4}{'装载行数':>10}  目标表")
+        for it in res["items"]:
+            rows = "-" if it["loaded_rows"] is None else str(it["loaded_rows"])
+            print(f"{it['form']:<10}{it['status']:<12}{it['enabled_count']:>4}{rows:>10}  {it['target_table']}")
+        return 0
+
+    if a.do == "scan":
+        res = ind.do_scan(job)
+        print(f"已扫描规则表「{job.rules_sheet}」：{len(res['items'])} 个表单")
+        for it in res["items"]:
+            print(f"  {it['form']}  字段 {it['field_count']}（启用 {it['enabled_count']}，跳过 {it['skipped_count']}）  {it['status']}")
+        return 0
+
+    forms = ([a.form] if a.form
+             else [m.form for m in ind.parse_rules(job.rules_file, job.rules_sheet).modules])
+    rc = 0
+    for form in forms:
+        if a.do == "scaffold":
+            r = ind.do_scaffold(job, form)
+            print(f"[scaffold] {form} -> {r['artifacts']['dir']}")
+            for k in ("probe", "extract", "plan"):
+                print(f"    {r['artifacts'][k]}")
+        elif a.do == "load":
+            r = ind.do_load(job, form)
+            print(f"[load] {form} -> {r['target_table']}：{r['rows']} 行")
+        elif a.do == "verify":
+            r = ind.do_verify(job, form)
+            print(f"[verify] {form} -> {r['status']}（{r['rows']} 行）")
+            for c in r["checks"]:
+                print(f"    [{c['status']:<4}] {c['check']:<30} {c['detail']}")
+            if not r["passed"]:
+                rc = 1
+    return rc
+
+
 def cmd_dialect(a):
     if a.list or not a.dsn:
         print(f"支持的 SQL 方言（{len(dg.ALL)} 种）：")
@@ -545,6 +618,12 @@ def build_parser():
     sp.add_argument("--apply", action="store_true", help="ddl 时真正执行建表")
     sp.add_argument("--reset", action="store_true", help="sync 前先删掉目标表重建")
     sp.set_defaults(func=cmd_map)
+
+    sp = sub.add_parser("indicator", help="指标开发（规则表 → 模块 → 三件套 → 装载 → 校验）")
+    common(sp)
+    sp.add_argument("--do", choices=["scan", "scaffold", "load", "verify", "status"], default="status")
+    sp.add_argument("--form", help="只处理某个表单；缺省=全部")
+    sp.set_defaults(func=cmd_indicator)
 
     sp = sub.add_parser("dialect", help="SQL 方言判定与连通性探测")
     sp.add_argument("--dsn", help="要探测的连接串；不传则只列出支持的方言")

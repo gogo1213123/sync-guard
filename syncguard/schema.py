@@ -117,6 +117,18 @@ CONTROL_DDL = [
         captured_at TIMESTAMPTZ NOT NULL,
         PRIMARY KEY (batch_id, shard_no, table_name, key_json)
     )""",
+    """CREATE TABLE IF NOT EXISTS ctl_indicator (
+        job          TEXT NOT NULL,
+        form         TEXT NOT NULL,
+        disease      TEXT NOT NULL,
+        target_table TEXT NOT NULL,
+        field_count  INTEGER NOT NULL DEFAULT 0,
+        status       TEXT NOT NULL,
+        loaded_rows  INTEGER,
+        detail       TEXT,
+        updated_at   TIMESTAMPTZ NOT NULL,
+        PRIMARY KEY (job, form)
+    )""",
 ]
 # =====================================================================
 # 表与字段注释（PostgreSQL 原生 COMMENT ON）

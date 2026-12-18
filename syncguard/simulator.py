@@ -134,3 +134,38 @@ def inject_rows(src: Db, table: str, n: int, seed: int = 777) -> int:
         ))
     src.bulk_write(f"INSERT INTO {table} ({COLS})", "", len(BUSINESS_COLUMNS), payload)
     return len(payload)
+
+
+
+LAB_ITEMS = ["血红蛋白测定", "白细胞计数", "血小板计数", "空腹血糖"]
+LAB_DIRTY_ITEM = "血常规备注"      # 规则表里标注「是否开发=否」的项目，用来验证过滤
+
+
+def generate_lab_report(src: Db, table: str, rows: int = 2000, seed: int = 42) -> int:
+    """生成检验报告模拟数据（每行 = 一份报告里的一个项目）。
+
+    列：empi / item_name / result_num / result_text / report_time
+    一个 (empi, report_time) = 一份报告，含 1~3 个项目；约 5% 取值列为空。
+    """
+    src.execute(
+        f"CREATE TABLE IF NOT EXISTS {table} ("
+        "empi TEXT, item_name TEXT, result_num REAL, result_text TEXT, report_time TEXT)")
+    rnd = random.Random(seed)
+    base = _dt.datetime(2026, 1, 1)
+    payload = []
+    with src.transaction():
+        for i in range(1, rows + 1):
+            empi = f"P{rnd.randrange(1, max(2, rows // 6) + 1):06d}"
+            ts = (base + _dt.timedelta(minutes=i * 3)).strftime("%Y-%m-%d %H:%M:%S")
+            for item in rnd.sample(LAB_ITEMS, k=rnd.randint(1, 3)):
+                num = round(rnd.uniform(1, 200), 2)
+                payload.append((empi, item,
+                                None if rnd.random() < 0.05 else num,
+                                str(num), ts))
+            if rnd.random() < 0.05:
+                payload.append((empi, LAB_DIRTY_ITEM, None, "复检", ts))
+        if payload:
+            src.bulk_write(
+                f"INSERT INTO {table} (empi, item_name, result_num, result_text, report_time)",
+                "", 5, payload)
+    return len(payload)

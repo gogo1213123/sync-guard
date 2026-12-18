@@ -14,6 +14,7 @@ export const router = createRouter({
         { path: 'connections', name: 'connections', component: () => import('@/views/Connections.vue') },
         { path: 'jobs', name: 'jobs', component: () => import('@/views/Jobs.vue') },
         { path: 'runs', name: 'runs', component: () => import('@/views/Runs.vue') },
+        { path: 'indicators', name: 'indicators', component: () => import('@/views/Indicators.vue') },
         { path: 'query', name: 'query', component: () => import('@/views/Query.vue') }
       ]
     },

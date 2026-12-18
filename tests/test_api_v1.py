@@ -404,3 +404,69 @@ def test_runs_reconcile_endpoint(client, make_job, monkeypatch):
 
     r = client.get(f"/api/v1/runs/{bid}?job=rec_api")
     assert len(r.json()["recon"]) == 4
+
+def _make_indicator_job():
+    """临时指标作业：临时 sqlite + 仓库里的演示规则表。"""
+    import yaml
+    d = os.path.join(TMP, uuid.uuid4().hex[:8])
+    jobs_dir = os.path.join(d, "jobs")
+    os.makedirs(jobs_dir, exist_ok=True)
+    cfg = {
+        "name": "ind_api",
+        "kind": "indicator",
+        "source": {"dsn": f"sqlite:///{d}/src.db", "table": "src_lab_report",
+                   "entity_column": "empi", "time_column": "report_time"},
+        "target": {"dsn": f"sqlite:///{d}/tgt.db"},
+        "rules": {"file": os.path.join(PROJECT, "rules", "demo_gcp_rules.xlsx"),
+                  "sheet": "演示病种"},
+        "key": ["vid", "jcsj"],
+        "run_dir": os.path.join(d, "runs"),
+    }
+    with open(os.path.join(jobs_dir, "ind_api.yaml"), "w", encoding="utf-8") as f:
+        yaml.safe_dump(cfg, f, allow_unicode=True, sort_keys=False)
+    from syncguard.db import Db
+    from syncguard.simulator import generate_lab_report
+    src = Db(f"sqlite:///{d}/src.db")
+    generate_lab_report(src, "src_lab_report", 80, seed=3)
+    src.close()
+    return "ind_api", jobs_dir
+
+
+def test_indicators_api_flow(client, monkeypatch):
+    from webapp import api_v1
+    _login(client, "op_ind", "secret123", "operator")
+    name, jobs_dir = _make_indicator_job()
+    monkeypatch.setattr(api_v1, "JOBS_DIR", jobs_dir)
+    h = {"X-CSRF-Token": _csrf(client)}
+
+    r = client.get(f"/api/v1/indicators?job={name}")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert [i["form"] for i in body["items"]] == ["血常规", "血糖"]
+    assert body["items"][0]["status"] == "todo"
+
+    r = client.post(f"/api/v1/indicators/%E8%A1%80%E5%B8%B8%E8%A7%84/scaffold?job={name}", headers=h)
+    assert r.status_code == 200, r.text
+
+    r = client.post(f"/api/v1/indicators/%E8%A1%80%E5%B8%B8%E8%A7%84/load?job={name}", headers=h)
+    assert r.status_code == 200 and r.json()["rows"] > 0
+
+    r = client.post(f"/api/v1/indicators/%E8%A1%80%E5%B8%B8%E8%A7%84/verify?job={name}", headers=h)
+    assert r.status_code == 200 and r.json()["passed"] is True
+
+    r = client.get(f"/api/v1/indicators/%E8%A1%80%E5%B8%B8%E8%A7%84?job={name}")
+    d = r.json()
+    assert d["status"] == "verified"
+    assert len(d["fields"]) == 4
+    assert any(c["check"].startswith("非空率") for c in d["checks"])
+
+
+def test_indicators_requires_operator_for_writes(client, monkeypatch):
+    from webapp import api_v1
+    name, jobs_dir = _make_indicator_job()
+    monkeypatch.setattr(api_v1, "JOBS_DIR", jobs_dir)
+    _login(client, "v_ind", "secret123", "viewer")
+    h = {"X-CSRF-Token": _csrf(client)}
+    r = client.post(f"/api/v1/indicators/%E8%A1%80%E5%B8%B8%E8%A7%84/load?job={name}", headers=h)
+    assert r.status_code == 403
+    assert client.get(f"/api/v1/indicators?job={name}").status_code == 200

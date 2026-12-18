@@ -86,6 +86,8 @@ def test_all_shipped_jobs_still_load(clean_home):
             raw = yaml.safe_load(f) or {}
         if "fields" in raw:              # 映射规格不是 job 配置
             continue
+        if raw.get("kind") == "indicator":   # 指标作业不是同步 job 配置
+            continue
         load_job(os.path.join(d, fn))
         checked += 1
     assert checked >= 3
