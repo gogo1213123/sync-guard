@@ -179,23 +179,71 @@ def _resolve_table(kind: str, conn, ref: str) -> dict:
     return hit[0]
 
 
-def _select(kind: str, conn, t: dict, fields: list[str], limit: int):
+OPS = ("=", "!=", ">", ">=", "<", "<=", "contains", "is_null", "not_null")
+_NO_VALUE_OPS = ("is_null", "not_null")
+
+
+def _escape_like(v: str) -> str:
+    """LIKE 转义：用 '!' 当转义符，避免反斜杠在三种方言里写法不一。"""
+    return v.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+
+
+def _build_where(kind: str, columns: list[str], filters: Sequence[dict] | None):
+    """[{field, op, value}] → (where 子句列表, 参数列表)。字段白名单 + 值全部走占位符。"""
+    clauses: list[str] = []
+    params: list = []
+    ph = "?" if kind == "sqlite" else "%s"
+    for i, f in enumerate(filters or [], 1):
+        if not isinstance(f, dict):
+            raise QueryError(f"第 {i} 个条件格式不对")
+        name = str(f.get("field") or "").strip()
+        op = str(f.get("op") or "=").strip().lower()
+        if not name:
+            raise QueryError(f"第 {i} 个条件没有选字段")
+        if name not in columns:
+            raise QueryError(f"条件字段不存在：{name}")
+        if op not in OPS:
+            raise QueryError(f"不支持的条件运算符：{op}")
+        q = _q(kind, name)
+        if op == "is_null":
+            clauses.append(f"{q} IS NULL")
+            continue
+        if op == "not_null":
+            clauses.append(f"{q} IS NOT NULL")
+            continue
+        val = f.get("value")
+        if val is None or str(val) == "":
+            raise QueryError(f"条件「{name} {op}」缺少值")
+        if op == "contains":
+            clauses.append(f"{q} LIKE {ph} ESCAPE '!'")
+            params.append("%" + _escape_like(str(val)) + "%")
+        else:
+            clauses.append(f"{q} {op} {ph}")
+            params.append(str(val))
+    return clauses, params
+
+
+def _select(kind: str, conn, t: dict, fields: list[str], limit: int,
+            where: list[str] | None = None, params: list | None = None):
     cols_sql = ", ".join(_q(kind, f) for f in fields)
+    where_sql = (" WHERE " + " AND ".join(where)) if where else ""
+    args = list(params or []) + [limit + 1]
     if kind == "postgres":
-        sql = f"SELECT {cols_sql} FROM {_q(kind, t['schema'])}.{_q(kind, t['name'])} LIMIT %s"
+        sql = (f"SELECT {cols_sql} FROM {_q(kind, t['schema'])}.{_q(kind, t['name'])}"
+               f"{where_sql} LIMIT %s")
         cur = conn.cursor()
-        cur.execute(sql, (limit + 1,))
+        cur.execute(sql, tuple(args))
         rows = cur.fetchall()
         cur.close()
     elif kind == "mysql":
-        sql = f"SELECT {cols_sql} FROM {_q(kind, t['name'])} LIMIT %s"
+        sql = f"SELECT {cols_sql} FROM {_q(kind, t['name'])}{where_sql} LIMIT %s"
         cur = conn.cursor()
-        cur.execute(sql, (limit + 1,))
+        cur.execute(sql, tuple(args))
         rows = cur.fetchall()
         cur.close()
     else:
-        sql = f"SELECT {cols_sql} FROM {_q(kind, t['name'])} LIMIT ?"
-        cur = conn.execute(sql, (limit + 1,))
+        sql = f"SELECT {cols_sql} FROM {_q(kind, t['name'])}{where_sql} LIMIT ?"
+        cur = conn.execute(sql, tuple(args))
         rows = [tuple(r) for r in cur.fetchall()]
     truncated = len(rows) > limit
     rows = rows[:limit]
@@ -229,8 +277,12 @@ def list_columns(dsn: str, table: str) -> dict:
 
 
 def select_rows(dsn: str, table: str, fields: Sequence[str] | None = None,
-                limit: int = DEFAULT_LIMIT) -> dict:
-    """按表名 + 字段名取数。fields 为空表示全部字段；limit 夹紧到 1..MAX_LIMIT。"""
+                limit: int = DEFAULT_LIMIT, filters: Sequence[dict] | None = None) -> dict:
+    """按表名 + 字段名取数（可带条件）。
+
+    fields 为空表示全部字段；limit 夹紧到 1..MAX_LIMIT；
+    filters 形如 [{field, op, value}]，op 见 OPS，多个条件之间是 AND。
+    """
     t0 = time.perf_counter()
     try:
         n = int(limit)
@@ -252,7 +304,8 @@ def select_rows(dsn: str, table: str, fields: Sequence[str] | None = None,
         if bad:
             raise QueryError(
                 f"字段不存在：{', '.join(bad)}（表 {t['display']} 共 {len(all_cols)} 个字段）")
-        rows, truncated = _select(kind, conn, t, wanted, n)
+        where, params = _build_where(kind, all_cols, filters)
+        rows, truncated = _select(kind, conn, t, wanted, n, where, params)
 
     return {
         "table": t["display"],

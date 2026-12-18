@@ -470,3 +470,30 @@ def test_indicators_requires_operator_for_writes(client, monkeypatch):
     r = client.post(f"/api/v1/indicators/%E8%A1%80%E5%B8%B8%E8%A7%84/load?job={name}", headers=h)
     assert r.status_code == 403
     assert client.get(f"/api/v1/indicators?job={name}").status_code == 200
+
+
+
+def test_query_rows_with_filters(client):
+    _login(client)
+    name = _make_sqlite_conn(client)
+    h = {"X-CSRF-Token": _csrf(client)}
+
+    r = client.post("/api/v1/query/rows",
+                    json={"connection": name, "table": "t_demo", "fields": ["id", "name"],
+                          "limit": 10, "filters": [{"field": "id", "op": "=", "value": "2"}]},
+                    headers=h)
+    assert r.status_code == 200, r.text
+    assert r.json()["rows"] == [[2, "乙"]]
+
+    r = client.post("/api/v1/query/rows",
+                    json={"connection": name, "table": "t_demo",
+                          "filters": [{"field": "name", "op": "contains", "value": "甲"}]},
+                    headers=h)
+    assert r.status_code == 200, r.text
+    assert r.json()["rows"] == [[1, "甲"]]
+
+    r = client.post("/api/v1/query/rows",
+                    json={"connection": name, "table": "t_demo",
+                          "filters": [{"field": "nope", "op": "=", "value": "1"}]},
+                    headers=h)
+    assert r.status_code == 422

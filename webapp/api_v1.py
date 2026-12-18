@@ -363,7 +363,8 @@ async def query_rows(request: Request):
     if not table:
         return err(422, "缺少 table")
     try:
-        return qy.select_rows(dsn, table, body.get("fields") or [], body.get("limit", qy.DEFAULT_LIMIT))
+        return qy.select_rows(dsn, table, body.get("fields") or [], body.get("limit", qy.DEFAULT_LIMIT),
+                              body.get("filters") or [])
     except Exception as e:
         return _query_fail(e, dsn)
 

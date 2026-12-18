@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.8.2 — 2026-12-18
+
+数据查询页：加条件过滤（字段 运算符 值）。
+
+- `syncguard/query.py` 的 `select_rows()` 新增 `filters` 参数：`[{field, op, value}]`，多条件间是 AND
+- 运算符：`=` / `!=` / `contains`（LIKE，`!` 转义）/ `>` / `>=` / `<` / `<=` / `is_null` / `not_null`
+- 安全：条件字段必须在表元数据白名单内；值全部走占位符（不拼 SQL）；仅支持 AND
+- 页面 `/app/query` 新增「条件」区：每行 字段 + 运算符 + 值 + 删除；可加多条
+- 用例 146 → 152（test_query 5 个 + API 1 个）
 ## v0.8.1 — 2026-12-18
 
 修复：`ctl_indicator` 没写表和字段注释，CI 的 `test-pg` 挂掉。

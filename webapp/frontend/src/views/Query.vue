@@ -76,6 +76,28 @@
             </div>
           </el-form-item>
 
+          <el-form-item label="条件">
+            <div class="conds">
+              <div v-for="(f, i) in filters" :key="i" class="cond-row">
+                <el-select v-model="f.field" filterable placeholder="字段" size="small" style="width: 200px">
+                  <el-option v-for="c in columns" :key="c.name" :label="c.name" :value="c.name" />
+                </el-select>
+                <el-select v-model="f.op" size="small" style="width: 110px">
+                  <el-option v-for="o in OPS" :key="o.value" :label="o.label" :value="o.value" />
+                </el-select>
+                <el-input v-model="f.value" size="small" style="width: 220px"
+                          :disabled="f.op === 'is_null' || f.op === 'not_null'"
+                          :placeholder="f.op === 'contains' ? '包含的文字' : '值'"
+                          @keyup.enter="runQuery" />
+                <el-button size="small" text type="danger" @click="removeFilter(i)">删除</el-button>
+              </div>
+              <div class="cond-actions">
+                <el-button size="small" :disabled="!columns.length" @click="addFilter">+ 添加条件</el-button>
+                <span v-if="!filters.length" class="hint">不加条件 = 查全表（最多 {{ limit }} 行）</span>
+              </div>
+            </div>
+          </el-form-item>
+
           <el-form-item label="行数">
             <div class="row">
               <el-input-number v-model="limit" :min="1" :max="1000" :step="100"
@@ -160,6 +182,19 @@ interface QueryResult {
   truncated: boolean
   elapsed_ms: number
 }
+interface FilterCond { field: string; op: string; value: string }
+
+const OPS = [
+  { value: '=', label: '等于' },
+  { value: '!=', label: '不等于' },
+  { value: 'contains', label: '包含' },
+  { value: '>', label: '大于' },
+  { value: '>=', label: '大于等于' },
+  { value: '<', label: '小于' },
+  { value: '<=', label: '小于等于' },
+  { value: 'is_null', label: '为空' },
+  { value: 'not_null', label: '不为空' }
+]
 
 const conns = ref<Conn[]>([])
 const session = ref<Conn | null>(null)
@@ -170,6 +205,7 @@ const columns = ref<ColumnItem[]>([])
 const checked = ref<string[]>([])
 const fieldQuery = ref('')
 const onlySelected = ref(false)
+const filters = ref<FilterCond[]>([])
 const limit = ref(100)
 
 const AUTO_SELECT_MAX = 20
@@ -243,6 +279,7 @@ async function doLogin() {
     checked.value = []
     fieldQuery.value = ''
     onlySelected.value = false
+    filters.value = []
     result.value = null
     error.value = ''
     loginVisible.value = false
@@ -262,6 +299,7 @@ function disconnect() {
   checked.value = []
   fieldQuery.value = ''
   onlySelected.value = false
+  filters.value = []
   result.value = null
   error.value = ''
 }
@@ -285,6 +323,7 @@ async function loadTables() {
 async function onTableChange() {
   columns.value = []
   checked.value = []
+  filters.value = []
   result.value = null
   error.value = ''
   if (!table.value) return
@@ -314,6 +353,14 @@ function clearFields() {
   onlySelected.value = false
 }
 
+function addFilter() {
+  filters.value.push({ field: '', op: '=', value: '' })
+}
+
+function removeFilter(i: number) {
+  filters.value.splice(i, 1)
+}
+
 function invertVisible() {
   const vis = new Set(visibleColumns.value.map((c) => c.name))
   const cur = new Set(checked.value)
@@ -331,11 +378,19 @@ async function runQuery() {
     ElMessage.warning('至少选择一个字段')
     return
   }
+  const conds: FilterCond[] = []
+  for (const f of filters.value) {
+    if (!f.field) { ElMessage.warning('有条件下还没选字段'); return }
+    if (f.op !== 'is_null' && f.op !== 'not_null' && String(f.value).trim() === '') {
+      ElMessage.warning(`条件「${f.field}」还没填值`); return
+    }
+    conds.push({ field: f.field, op: f.op, value: f.value })
+  }
   running.value = true
   try {
     result.value = await api<QueryResult>('/query/rows', {
       method: 'POST',
-      json: { ...payload(), table: table.value, fields: checked.value, limit: limit.value }
+      json: { ...payload(), table: table.value, fields: checked.value, limit: limit.value, filters: conds }
     })
     if (!result.value?.row_count) ElMessage.info('查询成功，但没有数据')
   } catch (e: any) {
@@ -368,6 +423,9 @@ onMounted(loadConns)
 .hint { color: var(--sg-muted); font-size: 12px; }
 .kind { float: right; color: var(--sg-muted); font-size: 12px; margin-left: 12px; }
 .fields { width: 100%; }
+.conds { width: 100%; }
+.cond-row { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; flex-wrap: wrap; }
+.cond-actions { display: flex; align-items: center; gap: 8px; }
 .fields-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
 .field-search { width: 200px; }
 .field-box { border: 1px solid var(--sg-line); border-radius: 8px; padding: 6px 12px; background: var(--sg-bg); }

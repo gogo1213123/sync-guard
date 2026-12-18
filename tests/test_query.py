@@ -127,3 +127,44 @@ def test_pg_connect_error_is_readable(monkeypatch):
     assert "认证失败" in str(e.value)
     assert "0xd6" not in str(e.value)
     assert e.value.status == 502
+
+def test_filter_equals(dsn):
+    r = qy.select_rows(dsn, "t_patient", filters=[{"field": "id", "op": "=", "value": "2"}])
+    assert r["row_count"] == 1
+    assert r["rows"][0] == [2, "李四", "复诊"]
+
+
+def test_filter_contains_and_compare(dsn):
+    r = qy.select_rows(dsn, "t_patient", fields=["name"],
+                       filters=[{"field": "name", "op": "contains", "value": "张"}])
+    assert r["rows"] == [["张三"]]
+    r2 = qy.select_rows(dsn, "t_patient", fields=["id"],
+                        filters=[{"field": "id", "op": ">=", "value": "2"}])
+    assert [row[0] for row in r2["rows"]] == [2, 3]
+
+
+def test_filter_null_and_multi(dsn):
+    r = qy.select_rows(dsn, "t_patient", fields=["id"],
+                       filters=[{"field": "note", "op": "is_null"}])
+    assert [row[0] for row in r["rows"]] == [1, 3]
+    r2 = qy.select_rows(dsn, "t_patient", fields=["id"], filters=[
+        {"field": "id", "op": ">", "value": "1"},
+        {"field": "note", "op": "not_null"},
+    ])
+    assert [row[0] for row in r2["rows"]] == [2]
+
+
+def test_filter_values_are_parameterized(dsn):
+    """值不拼进 SQL：注入文本只会当普通字符串；字段/运算符走白名单。"""
+    r = qy.select_rows(dsn, "t_patient", fields=["id"],
+                       filters=[{"field": "name", "op": "=", "value": "' OR 1=1 --"}])
+    assert r["row_count"] == 0
+    with pytest.raises(qy.QueryError):
+        qy.select_rows(dsn, "t_patient", filters=[{"field": "nope", "op": "=", "value": "x"}])
+    with pytest.raises(qy.QueryError):
+        qy.select_rows(dsn, "t_patient", filters=[{"field": "id", "op": "drop", "value": "1"}])
+
+
+def test_filter_requires_value(dsn):
+    with pytest.raises(qy.QueryError):
+        qy.select_rows(dsn, "t_patient", filters=[{"field": "id", "op": "=", "value": ""}])
