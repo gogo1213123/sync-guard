@@ -52,15 +52,25 @@
             <div class="fields">
               <template v-if="columns.length">
                 <div class="fields-bar">
-                  <el-button link type="primary" size="small" @click="checkAll">全选</el-button>
-                  <el-button link size="small" @click="checked = []">清空</el-button>
-                  <span class="hint">已选 {{ checked.length }} / {{ columns.length }}</span>
+                  <el-input v-model="fieldQuery" placeholder="搜索字段名 / 类型" clearable size="small" class="field-search" />
+                  <el-button link type="primary" size="small" @click="checkVisible">全选</el-button>
+                  <el-button link size="small" @click="clearFields">清空</el-button>
+                  <el-button link size="small" @click="invertVisible">反选</el-button>
+                  <el-checkbox v-model="onlySelected" size="small">只看已选</el-checkbox>
+                  <span class="hint">已选 <b>{{ checked.length }}</b> / {{ columns.length }}</span>
+                  <span v-if="filtering" class="hint">· 当前显示 {{ visibleColumns.length }} 个</span>
                 </div>
-                <el-checkbox-group v-model="checked" class="field-grid">
-                  <el-checkbox v-for="c in columns" :key="c.name" :value="c.name">
-                    {{ c.name }}<span class="col-type">{{ c.type }}</span>
-                  </el-checkbox>
-                </el-checkbox-group>
+                <div class="field-box">
+                  <el-checkbox-group v-model="checked" class="field-grid">
+                    <el-checkbox v-for="c in visibleColumns" :key="c.name" :value="c.name" :title="`${c.name} · ${c.type}`">
+                      <span class="cname">{{ c.name }}</span>
+                    </el-checkbox>
+                  </el-checkbox-group>
+                  <div v-if="!visibleColumns.length" class="hint no-hit">没有匹配的字段</div>
+                </div>
+                <div v-if="columns.length > AUTO_SELECT_MAX && !checked.length" class="hint warn">
+                  字段较多（{{ columns.length }} 个），默认不勾选：点「全选」或先搜索再勾。
+                </div>
               </template>
               <span v-else class="hint">选好表名后会自动带出字段；也可以不选，默认查全部字段</span>
             </div>
@@ -158,7 +168,11 @@ const tables = ref<TableItem[]>([])
 const table = ref('')
 const columns = ref<ColumnItem[]>([])
 const checked = ref<string[]>([])
+const fieldQuery = ref('')
+const onlySelected = ref(false)
 const limit = ref(100)
+
+const AUTO_SELECT_MAX = 20
 
 const loadingTables = ref(false)
 const running = ref(false)
@@ -174,6 +188,17 @@ const loginNeedPassword = computed(() => {
   const c = conns.value.find((x) => x.name === loginForm.conn)
   return !!c && c.dialect !== 'sqlite'
 })
+
+const visibleColumns = computed(() => {
+  const q = fieldQuery.value.trim().toLowerCase()
+  return columns.value.filter((c) => {
+    if (onlySelected.value && !checked.value.includes(c.name)) return false
+    if (!q) return true
+    return c.name.toLowerCase().includes(q) || (c.type || '').toLowerCase().includes(q)
+  })
+})
+
+const filtering = computed(() => !!fieldQuery.value.trim() || onlySelected.value)
 
 function displayType(d: string) {
   const m: Record<string, string> = { postgres: 'PostgreSQL', mysql: 'MySQL', sqlite: 'SQLite' }
@@ -216,6 +241,8 @@ async function doLogin() {
     table.value = ''
     columns.value = []
     checked.value = []
+    fieldQuery.value = ''
+    onlySelected.value = false
     result.value = null
     error.value = ''
     loginVisible.value = false
@@ -233,6 +260,8 @@ function disconnect() {
   table.value = ''
   columns.value = []
   checked.value = []
+  fieldQuery.value = ''
+  onlySelected.value = false
   result.value = null
   error.value = ''
 }
@@ -265,13 +294,36 @@ async function onTableChange() {
     })
     columns.value = r.columns || []
     table.value = r.table
-    checked.value = columns.value.map((c) => c.name)
+    fieldQuery.value = ''
+    onlySelected.value = false
+    // 字段多时默认不勾选：避免一次查上百列、结果表宽得没法看
+    checked.value = columns.value.length <= AUTO_SELECT_MAX ? columns.value.map((c) => c.name) : []
   } catch (e: any) {
     error.value = e.message
   }
 }
 
-function checkAll() { checked.value = columns.value.map((c) => c.name) }
+function checkVisible() {
+  const cur = new Set(checked.value)
+  for (const c of visibleColumns.value) cur.add(c.name)
+  checked.value = columns.value.filter((c) => cur.has(c.name)).map((c) => c.name)
+}
+
+function clearFields() {
+  checked.value = []
+  onlySelected.value = false
+}
+
+function invertVisible() {
+  const vis = new Set(visibleColumns.value.map((c) => c.name))
+  const cur = new Set(checked.value)
+  const next = new Set<string>()
+  for (const c of columns.value) {
+    const on = cur.has(c.name)
+    if (vis.has(c.name) ? !on : on) next.add(c.name)
+  }
+  checked.value = columns.value.filter((c) => next.has(c.name)).map((c) => c.name)
+}
 
 async function runQuery() {
   error.value = ''
@@ -316,10 +368,15 @@ onMounted(loadConns)
 .hint { color: var(--sg-muted); font-size: 12px; }
 .kind { float: right; color: var(--sg-muted); font-size: 12px; margin-left: 12px; }
 .fields { width: 100%; }
-.fields-bar { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; }
-.field-grid { display: flex; flex-wrap: wrap; gap: 2px 14px; max-height: 220px; overflow: auto; }
-.field-grid :deep(.el-checkbox) { margin-right: 0; height: 26px; }
-.col-type { color: var(--sg-muted); font-size: 11px; margin-left: 5px; }
+.fields-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+.field-search { width: 200px; }
+.field-box { border: 1px solid var(--sg-line); border-radius: 8px; padding: 6px 12px; background: var(--sg-bg); }
+.field-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 2px 12px; max-height: 208px; overflow: auto; }
+.field-grid :deep(.el-checkbox) { margin-right: 0; height: 28px; min-width: 0; overflow: hidden; }
+.field-grid :deep(.el-checkbox__label) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.cname { font-size: 13px; }
+.no-hit { padding: 10px 0; }
+.hint.warn { color: #b88230; margin-top: 6px; }
 .res-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .null { color: var(--sg-muted); font-style: italic; font-size: 12px; }
 </style>
