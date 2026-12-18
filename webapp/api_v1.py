@@ -20,6 +20,7 @@ from syncguard import dialect as dg
 from syncguard import engine
 from syncguard import metrics as mx
 from syncguard import preflight as pf
+from syncguard import query as qy
 from syncguard.config import ConfigError, load_job
 from syncguard.db import Db
 
@@ -272,6 +273,96 @@ async def test_connection(request: Request, name: str):
     return {"name": p.name, "dsn": dg.mask_dsn(p.dsn), "ok": True,
             "server_version": info["server_version"], "match": info["match"],
             "dialect": info["declared"]}
+
+
+
+# ---------------- 可视化查询（只读） ----------------
+def _query_dsn(body: dict):
+    """{connection, password?} -> (dsn, None) 或 (None, 错误响应)。密码只在内存里拼进 DSN。"""
+    name = (body.get("connection") or "").strip()
+    if not name:
+        return None, err(422, "缺少 connection")
+    try:
+        p = cs.find(name)
+    except cs.ConnError as e:
+        return None, err(404, str(e))
+    dsn = p.dsn
+    pw = body.get("password")
+    if pw:
+        try:
+            dsn = cs.with_password(dsn, pw)
+        except cs.ConnError as e:
+            return None, err(422, str(e))
+    return dsn, None
+
+
+def _query_fail(e, dsn):
+    if isinstance(e, qy.QueryError):
+        return err(e.status, str(e))
+    return err(502, f"{type(e).__name__}: {e}", {"dsn": dg.mask_dsn(dsn)})
+
+
+@router.post("/query/tables")
+async def query_tables(request: Request):
+    """列出某个连接里可见的表 / 视图。"""
+    sess, bad = _need(request)
+    if bad:
+        return bad
+    bad = _need_csrf(request)
+    if bad:
+        return bad
+    body = await request.json()
+    dsn, bad = _query_dsn(body)
+    if bad:
+        return bad
+    try:
+        return {"items": qy.list_tables(dsn)}
+    except Exception as e:
+        return _query_fail(e, dsn)
+
+
+@router.post("/query/columns")
+async def query_columns(request: Request):
+    """列出某张表的字段。"""
+    sess, bad = _need(request)
+    if bad:
+        return bad
+    bad = _need_csrf(request)
+    if bad:
+        return bad
+    body = await request.json()
+    dsn, bad = _query_dsn(body)
+    if bad:
+        return bad
+    table = (body.get("table") or "").strip()
+    if not table:
+        return err(422, "缺少 table")
+    try:
+        return qy.list_columns(dsn, table)
+    except Exception as e:
+        return _query_fail(e, dsn)
+
+
+@router.post("/query/rows")
+async def query_rows(request: Request):
+    """按表名 + 字段名取数（只读）。"""
+    sess, bad = _need(request)
+    if bad:
+        return bad
+    bad = _need_csrf(request)
+    if bad:
+        return bad
+    body = await request.json()
+    dsn, bad = _query_dsn(body)
+    if bad:
+        return bad
+    table = (body.get("table") or "").strip()
+    if not table:
+        return err(422, "缺少 table")
+    try:
+        return qy.select_rows(dsn, table, body.get("fields") or [], body.get("limit", qy.DEFAULT_LIMIT))
+    except Exception as e:
+        return _query_fail(e, dsn)
 
 
 # ---------------- 作业 ----------------

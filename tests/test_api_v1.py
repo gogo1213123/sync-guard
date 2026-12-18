@@ -231,3 +231,83 @@ def test_delete_local_connection_ok(client):
     from syncguard import connstore as cs
     with pytest.raises(cs.ConnError):
         cs.find("tmp_local")
+
+
+
+def _make_sqlite_conn(client, name="q_sqlite"):
+    """建一个带数据的临时 SQLite 库，并登记成连接档案（local）。"""
+    import sqlite3
+    d = os.path.join(TMP, uuid.uuid4().hex[:8])
+    os.makedirs(d, exist_ok=True)
+    path = os.path.join(d, "q.db")
+    conn = sqlite3.connect(path)
+    conn.execute("CREATE TABLE t_demo (id INTEGER PRIMARY KEY, name TEXT)")
+    conn.executemany("INSERT INTO t_demo VALUES (?,?)", [(1, "甲"), (2, "乙")])
+    conn.commit()
+    conn.close()
+    r = client.post("/api/v1/connections",
+                    json={"name": name, "dsn": f"sqlite:///{path}"},
+                    headers={"X-CSRF-Token": _csrf(client)})
+    assert r.status_code == 201, r.text
+    return name
+
+
+def test_query_requires_login(client):
+    r = client.post("/api/v1/query/tables", json={"connection": "demo_sqlite"})
+    assert r.status_code == 401
+
+
+def test_query_requires_csrf(client):
+    _login(client)
+    r = client.post("/api/v1/query/tables", json={"connection": "demo_sqlite"})
+    assert r.status_code == 403
+
+
+def test_query_tables_columns_rows(client):
+    _login(client)
+    name = _make_sqlite_conn(client)
+    h = {"X-CSRF-Token": _csrf(client)}
+
+    r = client.post("/api/v1/query/tables", json={"connection": name}, headers=h)
+    assert r.status_code == 200, r.text
+    assert [t["display"] for t in r.json()["items"]] == ["t_demo"]
+
+    r = client.post("/api/v1/query/columns", json={"connection": name, "table": "t_demo"}, headers=h)
+    assert r.status_code == 200, r.text
+    assert [c["name"] for c in r.json()["columns"]] == ["id", "name"]
+
+    r = client.post("/api/v1/query/rows",
+                    json={"connection": name, "table": "t_demo", "fields": ["name"], "limit": 10},
+                    headers=h)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["columns"] == ["name"]
+    assert body["rows"] == [["甲"], ["乙"]]
+    assert body["row_count"] == 2
+
+
+def test_query_unknown_connection_404(client):
+    _login(client)
+    r = client.post("/api/v1/query/tables", json={"connection": "nope"},
+                    headers={"X-CSRF-Token": _csrf(client)})
+    assert r.status_code == 404
+
+
+def test_query_unknown_table_404(client):
+    _login(client)
+    name = _make_sqlite_conn(client)
+    r = client.post("/api/v1/query/rows",
+                    json={"connection": name, "table": "nope"},
+                    headers={"X-CSRF-Token": _csrf(client)})
+    assert r.status_code == 404
+
+
+def test_query_allows_viewer(client):
+    """查询是只读操作，viewer 也能用。"""
+    _login(client)
+    name = _make_sqlite_conn(client)
+    client.post("/api/v1/auth/logout", headers={"X-CSRF-Token": _csrf(client)})
+    _login(client, "v1", "secret123", "viewer")
+    r = client.post("/api/v1/query/tables", json={"connection": name},
+                    headers={"X-CSRF-Token": _csrf(client)})
+    assert r.status_code == 200, r.text

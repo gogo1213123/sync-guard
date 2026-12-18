@@ -12,7 +12,8 @@ export const router = createRouter({
       children: [
         { path: '', name: 'dashboard', component: () => import('@/views/Dashboard.vue') },
         { path: 'connections', name: 'connections', component: () => import('@/views/Connections.vue') },
-        { path: 'jobs', name: 'jobs', component: () => import('@/views/Jobs.vue') }
+        { path: 'jobs', name: 'jobs', component: () => import('@/views/Jobs.vue') },
+        { path: 'query', name: 'query', component: () => import('@/views/Query.vue') }
       ]
     },
     { path: '/:pathMatch(.*)*', redirect: '/' }

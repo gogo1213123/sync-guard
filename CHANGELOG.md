@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.7.4 — 2026-12-18
+
+可视化查询（只读）：选连接、选表、勾字段就能看数据。
+
+- 新增 `syncguard/query.py`：`list_tables` / `list_columns` / `select_rows`，支持 PostgreSQL / MySQL / SQLite
+- **安全模型**：表名、字段名必须命中数据库元数据（白名单），标识符按方言加引号；
+  `LIMIT` 服务端夹紧 1..1000；SQLite 以 `mode=ro` 打开，PostgreSQL 用只读会话并设 `statement_timeout=15s`；
+  整个模块没有任何写操作
+- 新增接口 `POST /api/v1/query/{tables,columns,rows}`：登录即可调用（viewer 只读也能查）
+- 新增页面 `/app/query`（侧边栏「数据查询」）：连接下拉 + 密码（只进内存）+ 表下拉（可手输）
+  + 字段多选 + 行数上限 + 结果表格
+- 用例 117 → 134（`tests/test_query.py` 10 个 + API 6 个 + PG 1 个）
 ## v0.7.3 — 2026-12-04
 
 采集目录 DOCX 直接建仓：字段、主键、注释不再手工誊抄。

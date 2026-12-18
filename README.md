@@ -19,7 +19,7 @@ git clone https://github.com/gogo1213123/sync-guard.git
 cd sync-guard
 pip install -r requirements.txt
 
-python -m pytest                                          # 117 个用例；未配 PG 时 9 个自动跳过
+python -m pytest                                          # 134 个用例；未配 PG 时 10 个自动跳过
 python -m syncguard demo --job jobs/outpatient_diag.yaml --rows 5000
 ```
 
@@ -44,6 +44,7 @@ python -m syncguard demo --job jobs/outpatient_diag.yaml --rows 5000
 | v0.7.0 | 新版前端 | Vue 3 SPA 挂在 `/app`，`/api/v1/*` + CSRF |
 | v0.7.2 | 连接只读修复 | 仓库内 demo 档案禁止界面删除（事故回归） |
 | v0.7.3 | 采集目录建仓 | DOCX → spec → 建表 DDL + 溯源链路骨架 |
+| v0.7.4 | 可视化查询 | 选连接 / 表 / 字段直接看数，只读、元数据白名单、LIMIT 夹紧 |
 
 ---
 
@@ -230,6 +231,7 @@ python run_web.py            # http://127.0.0.1:5000/app
 | 总览 | `/app/` | 连接数/作业数/最近批次 + 空状态引导 |
 | 连接 | `/app/connections` | 测试连接（密码只进内存）、admin 可增删 |
 | 作业 | `/app/jobs` | 预检 / 运行，viewer 按钮禁用 |
+| 数据查询 | `/app/query` | 选连接 + 表 + 字段，只读取数（最多 1000 行） |
 | 数据标准 / 质量 / 目录 | 侧边栏（建设中，禁用） | 暂只提供命令行 |
 
 ![总览](docs/screenshots/overview.png)
@@ -242,6 +244,18 @@ python run_web.py            # http://127.0.0.1:5000/app
 
 前端源码在 `webapp/frontend/`，构建产物在 `webapp/static/app/`（**已入库**）。
 改完前端必须重新构建并一起提交，CI 会校验产物是否为最新。
+
+---
+
+## 可视化查询（v0.7.4）
+
+`/app/query`：选连接 → 选表（可手输）→ 勾字段 → 查。只读，不会改库。
+
+- 后端 `syncguard/query.py`：`list_tables` / `list_columns` / `select_rows`；接口 `POST /api/v1/query/{tables,columns,rows}`
+- 安全：表名、字段名必须在数据库元数据里真实存在（白名单），标识符按方言加引号，`LIMIT` 服务端夹紧 1..1000；
+  SQLite 用 `mode=ro` 打开，PostgreSQL 用只读会话 + `statement_timeout=15s`
+- 密码仍不落盘：页面输入后只随请求进内存拼进 DSN；SQLite 不需要密码
+- 支持 PostgreSQL / MySQL / SQLite（驱动分别是 `psycopg2` / `pymysql` / 内置 `sqlite3`）
 
 ---
 
@@ -438,7 +452,7 @@ PG 对账把整表读进内存（→ 服务端游标 + 按主键归并）。
 ├─ tools/
 │  ├─ import_standard.py 标准码值导入器（CSV/XLSX → std_code_item，支持 dry-run）
 │  └─ gen_warehouse.py   采集目录建仓器（DOCX → DDL / lineages.yaml）
-├─ tests/                117 个测试（未配 PG 环境变量时 9 个自动跳过）
+├─ tests/                134 个测试（未配 PG 环境变量时 10 个自动跳过）
 ├─ experiments/          对照实验矩阵（SQLite / PG 两套结果）
 ├─ local_env.ps1         PG 环境变量（gitignored）
 ├─ docs/design.md        设计说明与面试讲解

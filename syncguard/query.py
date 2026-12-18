@@ -1,0 +1,253 @@
+"""可视化查询：按「表名 + 字段」取数（只读）。
+
+用户只提供 连接名 / 表名 / 字段名 / 行数上限，不写 SQL。安全模型：
+
+1. 表名、字段名必须命中数据库元数据里的真实对象（白名单），不是把输入拼进 SQL；
+2. 标识符按方言加引号并转义（PostgreSQL / SQLite 用双引号，MySQL 用反引号）；
+3. LIMIT 由服务端夹紧到 1..MAX_LIMIT；
+4. 连接本身只读：SQLite 用 `mode=ro` 打开，PostgreSQL 用只读会话并设 statement_timeout，
+   MySQL 只执行这里构造的 SELECT。
+"""
+from __future__ import annotations
+
+import contextlib
+import datetime as _dt
+import decimal
+import os
+import sqlite3
+import time
+from pathlib import Path
+from typing import Any, Sequence
+from urllib.parse import quote, unquote, urlsplit
+
+from syncguard import dialect as dg
+
+MAX_LIMIT = 1000
+DEFAULT_LIMIT = 100
+STATEMENT_TIMEOUT_MS = 15000
+
+
+class QueryError(RuntimeError):
+    """可以直接展示给用户的错误；status 用于 HTTP 状态码。"""
+
+    def __init__(self, message: str, status: int = 422):
+        super().__init__(message)
+        self.status = status
+
+
+def _q(kind: str, ident: str) -> str:
+    """按方言给标识符加引号并转义。"""
+    if kind == "mysql":
+        return "`" + ident.replace("`", "``") + "`"
+    return '"' + ident.replace('"', '""') + '"'
+
+
+@contextlib.contextmanager
+def _open(dsn: str):
+    """打开一个只读连接，yield (kind, connection)。"""
+    d = dg.detect(dsn)
+
+    if d.name == "sqlite":
+        path = dsn[len("sqlite:///"):]
+        if not os.path.exists(path):
+            raise QueryError(f"SQLite 文件不存在：{path}", status=404)
+        uri = "file:" + quote(Path(path).resolve().as_posix(), safe="/:") + "?mode=ro"
+        conn = sqlite3.connect(uri, uri=True)
+        conn.row_factory = sqlite3.Row
+        try:
+            yield "sqlite", conn
+        finally:
+            conn.close()
+        return
+
+    if d.name == "postgres":
+        try:
+            import psycopg2
+        except ImportError as e:
+            raise QueryError("缺少驱动 psycopg2：pip install psycopg2-binary") from e
+        conn = psycopg2.connect(dsn)
+        try:
+            conn.set_session(readonly=True, autocommit=True)
+            with conn.cursor() as cur:
+                cur.execute(f"SET statement_timeout = {STATEMENT_TIMEOUT_MS}")
+            yield "postgres", conn
+        finally:
+            conn.close()
+        return
+
+    if d.name == "mysql":
+        try:
+            import pymysql
+        except ImportError as e:
+            raise QueryError("缺少驱动 pymysql：pip install pymysql") from e
+        u = urlsplit(dsn)
+        conn = pymysql.connect(
+            host=u.hostname or "127.0.0.1", port=u.port or 3306,
+            user=unquote(u.username or ""), password=unquote(u.password or ""),
+            database=(u.path or "/").lstrip("/") or None,
+            connect_timeout=5, read_timeout=STATEMENT_TIMEOUT_MS // 1000,
+            charset="utf8mb4")
+        try:
+            conn.autocommit(True)
+            yield "mysql", conn
+        finally:
+            conn.close()
+        return
+
+    raise QueryError(f"不支持的数据库类型：{d.name}")
+
+
+def _table_rows(kind: str, conn) -> list[dict]:
+    if kind == "sqlite":
+        cur = conn.execute(
+            "SELECT name, type FROM sqlite_master "
+            "WHERE type IN ('table','view') AND name NOT LIKE 'sqlite_%' ORDER BY name")
+        return [{"schema": "", "name": r["name"], "kind": r["type"], "display": r["name"]}
+                for r in cur.fetchall()]
+
+    if kind == "postgres":
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT n.nspname, c.relname, "
+            "       CASE c.relkind WHEN 'r' THEN 'table' WHEN 'p' THEN 'partitioned' "
+            "            WHEN 'v' THEN 'view' WHEN 'm' THEN 'matview' ELSE 'other' END "
+            "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+            "WHERE c.relkind IN ('r','p','v','m') "
+            "  AND n.nspname NOT IN ('pg_catalog','information_schema') "
+            "  AND n.nspname NOT LIKE 'pg_toast%' "
+            "ORDER BY (n.nspname <> 'public'), n.nspname, c.relname")
+        rows = cur.fetchall()
+        cur.close()
+        return [{"schema": s, "name": n, "kind": k, "display": f"{s}.{n}"} for s, n, k in rows]
+
+    cur = conn.cursor()
+    cur.execute(
+        "SELECT table_schema, table_name, table_type FROM information_schema.tables "
+        "WHERE table_schema = DATABASE() ORDER BY table_name")
+    rows = cur.fetchall()
+    cur.close()
+    return [{"schema": s, "name": n, "display": n,
+             "kind": "view" if str(t).upper().startswith("VIEW") else "table"}
+            for s, n, t in rows]
+
+
+def _column_rows(kind: str, conn, t: dict) -> list[dict]:
+    if kind == "sqlite":
+        cur = conn.execute(f"PRAGMA table_info({_q(kind, t['name'])})")
+        return [{"name": r["name"], "type": r["type"] or "",
+                 "nullable": "NO" if r["notnull"] else "YES"} for r in cur.fetchall()]
+
+    cur = conn.cursor()
+    if kind == "postgres":
+        cur.execute(
+            "SELECT column_name, data_type, is_nullable FROM information_schema.columns "
+            "WHERE table_schema = %s AND table_name = %s ORDER BY ordinal_position",
+            (t["schema"], t["name"]))
+    else:
+        cur.execute(
+            "SELECT column_name, column_type, is_nullable FROM information_schema.columns "
+            "WHERE table_schema = DATABASE() AND table_name = %s ORDER BY ordinal_position",
+            (t["name"],))
+    rows = cur.fetchall()
+    cur.close()
+    return [{"name": n, "type": ty, "nullable": nb} for n, ty, nb in rows]
+
+
+def _resolve_table(kind: str, conn, ref: str) -> dict:
+    ref = (ref or "").strip()
+    if not ref:
+        raise QueryError("表名不能为空")
+    tables = _table_rows(kind, conn)
+    hit = [t for t in tables if t["display"] == ref] or [t for t in tables if t["name"] == ref]
+    if not hit:
+        raise QueryError(f"表不存在：{ref}", status=404)
+    if len(hit) > 1:
+        cand = "、".join(t["display"] for t in hit[:5])
+        raise QueryError(f"有多个同名表，请写成 schema.表名：{cand}")
+    return hit[0]
+
+
+def _select(kind: str, conn, t: dict, fields: list[str], limit: int):
+    cols_sql = ", ".join(_q(kind, f) for f in fields)
+    if kind == "postgres":
+        sql = f"SELECT {cols_sql} FROM {_q(kind, t['schema'])}.{_q(kind, t['name'])} LIMIT %s"
+        cur = conn.cursor()
+        cur.execute(sql, (limit + 1,))
+        rows = cur.fetchall()
+        cur.close()
+    elif kind == "mysql":
+        sql = f"SELECT {cols_sql} FROM {_q(kind, t['name'])} LIMIT %s"
+        cur = conn.cursor()
+        cur.execute(sql, (limit + 1,))
+        rows = cur.fetchall()
+        cur.close()
+    else:
+        sql = f"SELECT {cols_sql} FROM {_q(kind, t['name'])} LIMIT ?"
+        cur = conn.execute(sql, (limit + 1,))
+        rows = [tuple(r) for r in cur.fetchall()]
+    truncated = len(rows) > limit
+    rows = rows[:limit]
+    return [[_jsonable(v) for v in r] for r in rows], truncated
+
+
+def _jsonable(v: Any) -> Any:
+    """把驱动返回的类型转成前端能吃的 JSON 值。"""
+    if v is None or isinstance(v, (bool, int, float, str)):
+        return v
+    if isinstance(v, (_dt.datetime, _dt.date, _dt.time)):
+        return v.isoformat()
+    if isinstance(v, decimal.Decimal):
+        return str(v)
+    if isinstance(v, (bytes, bytearray, memoryview)):
+        return f"<binary {len(bytes(v))} bytes>"
+    return str(v)
+
+
+def list_tables(dsn: str) -> list[dict]:
+    """列出可见的表 / 视图。"""
+    with _open(dsn) as (kind, conn):
+        return _table_rows(kind, conn)
+
+
+def list_columns(dsn: str, table: str) -> dict:
+    """列出某张表的字段（顺序即建表顺序）。"""
+    with _open(dsn) as (kind, conn):
+        t = _resolve_table(kind, conn, table)
+        return {"table": t["display"], "columns": _column_rows(kind, conn, t)}
+
+
+def select_rows(dsn: str, table: str, fields: Sequence[str] | None = None,
+                limit: int = DEFAULT_LIMIT) -> dict:
+    """按表名 + 字段名取数。fields 为空表示全部字段；limit 夹紧到 1..MAX_LIMIT。"""
+    t0 = time.perf_counter()
+    try:
+        n = int(limit)
+    except (TypeError, ValueError):
+        raise QueryError("行数上限必须是整数") from None
+    n = max(1, min(MAX_LIMIT, n))
+
+    with _open(dsn) as (kind, conn):
+        t = _resolve_table(kind, conn, table)
+        all_cols = [c["name"] for c in _column_rows(kind, conn, t)]
+        wanted: list[str] = []
+        for f in fields or []:
+            s = str(f).strip()
+            if s and s not in wanted:
+                wanted.append(s)
+        if not wanted:
+            wanted = all_cols
+        bad = [f for f in wanted if f not in all_cols]
+        if bad:
+            raise QueryError(
+                f"字段不存在：{', '.join(bad)}（表 {t['display']} 共 {len(all_cols)} 个字段）")
+        rows, truncated = _select(kind, conn, t, wanted, n)
+
+    return {
+        "table": t["display"],
+        "columns": wanted,
+        "rows": rows,
+        "row_count": len(rows),
+        "limit": n,
+        "truncated": truncated,
+        "elapsed_ms": round((time.perf_counter() - t0) * 1000, 1),
+    }

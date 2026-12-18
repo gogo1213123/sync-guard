@@ -142,3 +142,30 @@ def test_pg_multi_worker_claims_each_shard_once(pg_job):
         f"GROUP BY visit_id, diag_seq HAVING COUNT(*) > 1) d")
     assert dup == 0
     assert reconcile(pg_job, write_report=False)["passed"]
+
+
+
+def test_pg_query_readonly():
+    """可视化查询在 PG 上：列元数据 + 按字段取数 + LIMIT 生效。"""
+    from syncguard import query as qy
+    d = Db(SRC)
+    tbl = "q_" + uuid.uuid4().hex[:6]
+    with d.transaction():
+        d.execute(f"CREATE TABLE {tbl} (id INT, name TEXT)")
+        d.execute(f"INSERT INTO {tbl} VALUES (1,'甲'),(2,'乙'),(3,NULL)")
+    try:
+        tables = [t["display"] for t in qy.list_tables(SRC)]
+        assert f"public.{tbl}" in tables
+
+        cols = qy.list_columns(SRC, f"public.{tbl}")["columns"]
+        assert [c["name"] for c in cols] == ["id", "name"]
+
+        r = qy.select_rows(SRC, f"public.{tbl}", fields=["id"], limit=2)
+        assert r["columns"] == ["id"]
+        assert r["row_count"] == 2 and r["truncated"] is True
+
+        # 不写 schema 也能查到（只有一张同名表时）
+        assert qy.select_rows(SRC, tbl, limit=10)["row_count"] == 3
+    finally:
+        d.execute(f"DROP TABLE IF EXISTS {tbl}")
+        d.close()
