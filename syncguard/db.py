@@ -32,8 +32,12 @@ class Db:
             self.conn.execute("PRAGMA busy_timeout=30000")
         elif dsn.startswith(("postgresql://", "postgres://")):
             import psycopg2  # 可选依赖
+            from syncguard.dialect import decode_driver_error
             self.kind = "postgres"
-            self.conn = psycopg2.connect(dsn)
+            try:
+                self.conn = psycopg2.connect(dsn)
+            except Exception as e:      # 含中文 Windows 上 PG 的 GBK 报错
+                raise DbError(f"PostgreSQL 连接失败：{decode_driver_error(e) or e}") from None
             # 与 sqlite 的 isolation_level=None 对齐：默认自动提交，
             # 只有 transaction() 里才显式关掉。否则 DDL 会挂在隐式事务里不提交。
             self.conn.autocommit = True

@@ -5,7 +5,10 @@
         <h2>作业</h2>
         <div class="desc">jobs/*.yaml 中的同步作业与映射规格</div>
       </div>
-      <el-button @click="load" :loading="loading">刷新</el-button>
+      <div>
+        <el-button @click="router.push('/runs')">运行记录</el-button>
+        <el-button @click="load" :loading="loading">刷新</el-button>
+      </div>
     </div>
 
     <el-card shadow="never">
@@ -53,11 +56,13 @@
 
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { ElMessage, ElNotification } from 'element-plus'
 import { api } from '@/api'
 import { useAuth } from '@/stores/auth'
 
 const auth = useAuth()
+const router = useRouter()
 const loading = ref(false)
 const items = ref<any[]>([])
 const running = ref('')

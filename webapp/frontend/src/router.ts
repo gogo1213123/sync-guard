@@ -13,6 +13,7 @@ export const router = createRouter({
         { path: '', name: 'dashboard', component: () => import('@/views/Dashboard.vue') },
         { path: 'connections', name: 'connections', component: () => import('@/views/Connections.vue') },
         { path: 'jobs', name: 'jobs', component: () => import('@/views/Jobs.vue') },
+        { path: 'runs', name: 'runs', component: () => import('@/views/Runs.vue') },
         { path: 'query', name: 'query', component: () => import('@/views/Query.vue') }
       ]
     },

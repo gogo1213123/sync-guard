@@ -21,6 +21,7 @@ from syncguard import engine
 from syncguard import metrics as mx
 from syncguard import preflight as pf
 from syncguard import query as qy
+from syncguard import reconcile as rc
 from syncguard.config import ConfigError, load_job
 from syncguard.db import Db
 
@@ -432,51 +433,97 @@ async def job_run(request: Request, name: str):
 
 
 # ---------------- 运行记录 ----------------
+def _runs_job(name: str | None):
+    """按作业名找配置；不传就沿用默认作业（兼容 Dashboard 等旧调用）。"""
+    if not name:
+        return _job_path(), None
+    path = _job_file(name)
+    if not path:
+        return None, err(404, f"找不到作业：{name}")
+    return path, None
+
+
 @router.get("/runs")
-async def list_runs(request: Request, limit: int = 20):
+async def list_runs(request: Request, limit: int = 20, job: str | None = None):
     sess, bad = _need(request)
     if bad:
         return bad
+    path, bad = _runs_job(job)
+    if bad:
+        return bad
     try:
-        c = load_job(_job_path())
+        c = load_job(path)
         tgt = Db(c.target_dsn)
-        control.ensure_control(tgt)
-        rows = tgt.rows("SELECT * FROM ctl_batch ORDER BY started_at DESC LIMIT ?", (int(limit),))
-        items = []
-        for b in rows:
-            m = mx.batch_metrics(tgt, b["batch_id"])
-            items.append({
-                "batch_id": b["batch_id"], "job": b["job"], "status": b["status"],
-                "started_at": str(b["started_at"]), "finished_at": str(b["finished_at"] or ""),
-                "rows_written": m.get("rows_written", 0),
-                "wall_seconds": m.get("wall_seconds"),
-                "rows_per_sec": m.get("rows_per_sec"),
-                "shards_committed": m.get("shards_committed", 0),
-                "shards": m.get("shards", 0),
-            })
-        return {"items": items}
+        try:
+            control.ensure_control(tgt)
+            rows = tgt.rows("SELECT * FROM ctl_batch ORDER BY started_at DESC LIMIT ?", (int(limit),))
+            items = []
+            for b in rows:
+                m = mx.batch_metrics(tgt, b["batch_id"])
+                items.append({
+                    "batch_id": b["batch_id"], "job": b["job"], "status": b["status"],
+                    "started_at": str(b["started_at"]), "finished_at": str(b["finished_at"] or ""),
+                    "rows_written": m.get("rows_written", 0),
+                    "wall_seconds": m.get("wall_seconds"),
+                    "rows_per_sec": m.get("rows_per_sec"),
+                    "shards_committed": m.get("shards_committed", 0),
+                    "shards": m.get("shards", 0),
+                })
+            return {"items": items, "job": c.name}
+        finally:
+            tgt.close()
     except Exception as e:
         return {"items": [], "warning": f"{type(e).__name__}: {e}"}
 
 
 @router.get("/runs/{batch_id}")
-async def run_detail(request: Request, batch_id: str):
+async def run_detail(request: Request, batch_id: str, job: str | None = None):
     sess, bad = _need(request)
     if bad:
         return bad
+    path, bad = _runs_job(job)
+    if bad:
+        return bad
     try:
-        c = load_job(_job_path())
+        c = load_job(path)
         tgt = Db(c.target_dsn)
-        b = control.get_batch(tgt, batch_id)
-        if not b:
-            return err(404, f"批次不存在：{batch_id}")
-        shards = control.list_shards(tgt, batch_id)
-        recon = tgt.rows("SELECT * FROM ctl_recon WHERE batch_id=? ORDER BY layer", (batch_id,))
-        return {
-            "batch": {k: str(v) if v is not None else None for k, v in dict(b).items()},
-            "shards": [{k: str(v) if v is not None else None for k, v in s.items()} for s in shards],
-            "recon": [{"layer": r["layer"], "status": r["status"], "detail": r["detail"]} for r in recon],
-            "metrics": mx.batch_metrics(tgt, batch_id),
-        }
+        try:
+            b = control.get_batch(tgt, batch_id)
+            if not b:
+                return err(404, f"批次不存在：{batch_id}")
+            shards = control.list_shards(tgt, batch_id)
+            recon = tgt.rows("SELECT * FROM ctl_recon WHERE batch_id=? ORDER BY layer", (batch_id,))
+            return {
+                "batch": {k: str(v) if v is not None else None for k, v in dict(b).items()},
+                "shards": [{k: str(v) if v is not None else None for k, v in s.items()} for s in shards],
+                "recon": [{"layer": r["layer"], "status": r["status"], "detail": r["detail"]} for r in recon],
+                "metrics": mx.batch_metrics(tgt, batch_id),
+            }
+        finally:
+            tgt.close()
     except Exception as e:
         return err(502, f"{type(e).__name__}: {e}")
+
+
+@router.post("/runs/{batch_id}/reconcile")
+async def run_reconcile(request: Request, batch_id: str, job: str | None = None):
+    """对某个批次重跑四层对账（结果写 ctl_recon）。"""
+    sess, bad = _need(request, "operator")
+    if bad:
+        return bad
+    bad = _need_csrf(request)
+    if bad:
+        return bad
+    path, bad = _runs_job(job)
+    if bad:
+        return bad
+    try:
+        cfg = load_job(path)
+        res = rc.reconcile(cfg, batch_id=batch_id)
+    except Exception as e:
+        msg = str(e)
+        if "批次不存在" in msg:
+            return err(404, msg)
+        return err(502, f"{type(e).__name__}: {e}")
+    return {"batch_id": batch_id, "passed": res["passed"],
+            "layers": [{"layer": l["layer"], "status": l["status"]} for l in res.get("layers", [])]}

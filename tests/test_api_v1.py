@@ -311,3 +311,96 @@ def test_query_allows_viewer(client):
     r = client.post("/api/v1/query/tables", json={"connection": name},
                     headers={"X-CSRF-Token": _csrf(client)})
     assert r.status_code == 200, r.text
+
+
+
+def _make_run_job(name="api_run"):
+    """临时 jobs 目录下的 SQLite 作业 + 一条已提交批次（只给 /runs 接口用）。"""
+    import yaml
+    from syncguard import control
+    from syncguard.db import Db
+
+    d = os.path.join(TMP, uuid.uuid4().hex[:8])
+    jobs_dir = os.path.join(d, "jobs")
+    os.makedirs(jobs_dir, exist_ok=True)
+    tgt = os.path.join(d, "tgt.db")
+    cfg = {
+        "name": name,
+        "source": {"dsn": f"sqlite:///{os.path.join(d, 'src.db')}", "table": "s"},
+        "target": {"dsn": f"sqlite:///{tgt}", "table": "t"},
+        "key": ["id"],
+        "columns": ["id", "name"],
+        "shard": {"column": "id", "size": 10},
+        "page": {"size": 10, "mode": "keyset"},
+        "write": {"mode": "upsert", "unique_key": True, "tech_columns": True, "empty_source": "abort"},
+        "commit": {"mode": "per_shard"},
+        "run_dir": os.path.join(d, "runs"),
+    }
+    with open(os.path.join(jobs_dir, f"{name}.yaml"), "w", encoding="utf-8") as f:
+        yaml.safe_dump(cfg, f, allow_unicode=True, sort_keys=False)
+
+    db = Db(f"sqlite:///{tgt}")
+    control.ensure_control(db)
+    bid = control.create_batch(db, name, [{"shard_no": 0, "lo": 1, "hi": 10}], {})
+    control.set_batch_status(db, bid, "committed")
+    db.close()
+    return name, bid, jobs_dir
+
+
+def test_runs_job_param_and_detail(client, monkeypatch):
+    """v0.7.8：/runs 支持按作业查；不再只认默认作业。"""
+    from webapp import api_v1
+    _login(client)
+    name, bid, jobs_dir = _make_run_job()
+    monkeypatch.setattr(api_v1, "JOBS_DIR", jobs_dir)
+
+    r = client.get(f"/api/v1/runs?job={name}")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["job"] == name
+    assert [it["batch_id"] for it in body["items"]] == [bid]
+    assert body["items"][0]["status"] == "committed"
+
+    r = client.get(f"/api/v1/runs/{bid}?job={name}")
+    assert r.status_code == 200, r.text
+    d = r.json()
+    assert d["batch"]["batch_id"] == bid
+    assert len(d["shards"]) == 1
+    assert "metrics" in d
+
+    assert client.get("/api/v1/runs?job=nope").status_code == 404
+
+
+def test_runs_reconcile_endpoint(client, make_job, monkeypatch):
+    """在真跑出来的批次上点「立即对账」：viewer 403，operator 200 且四层 PASS。"""
+    import shutil
+    from syncguard import engine, control
+    from syncguard.db import Db
+    from syncguard.simulator import generate
+    from webapp import api_v1
+
+    cfg = make_job(name="rec_api", shard_size=30, page_size=30)
+    engine.init_all(cfg, force=True)
+    src = Db(cfg.source_dsn)
+    generate(src, cfg.source_table, 60)
+    src.close()
+    stats = engine.run(cfg, log=lambda *a, **k: None)
+    bid = stats["batch_id"]
+
+    jobs_dir = os.path.dirname(cfg.run_dir)
+    shutil.copy(os.path.join(jobs_dir, "job.yaml"), os.path.join(jobs_dir, "rec_api.yaml"))
+    monkeypatch.setattr(api_v1, "JOBS_DIR", jobs_dir)
+
+    _login(client, "v_rec", "secret123", "viewer")
+    r = client.post(f"/api/v1/runs/{bid}/reconcile?job=rec_api",
+                    headers={"X-CSRF-Token": _csrf(client)})
+    assert r.status_code == 403
+
+    _login(client, "op_rec", "secret123", "operator")
+    r = client.post(f"/api/v1/runs/{bid}/reconcile?job=rec_api",
+                    headers={"X-CSRF-Token": _csrf(client)})
+    assert r.status_code == 200, r.text
+    assert r.json()["passed"] is True
+
+    r = client.get(f"/api/v1/runs/{bid}?job=rec_api")
+    assert len(r.json()["recon"]) == 4
