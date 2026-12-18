@@ -99,3 +99,31 @@ def test_jsonable():
     assert qy._jsonable(dt.date(2026, 1, 2)) == "2026-01-02"
     assert qy._jsonable(decimal.Decimal("12.30")) == "12.30"
     assert qy._jsonable(b"\x00\x01") == "<binary 2 bytes>"
+
+
+
+def test_decode_gbk_connect_error():
+    """Windows 中文版 PG 的报错是 GBK，psycopg2 会抛 UnicodeDecodeError；要还原成人话。"""
+    from syncguard import dialect as dg
+    raw = 'connection failed: 致命错误: 用户 "syncguard" Password 认证失败'.encode("gbk")
+    with pytest.raises(UnicodeDecodeError) as e:
+        raw.decode("utf-8")
+    text = dg.decode_driver_error(e.value)
+    assert text and "认证失败" in text
+    assert dg.decode_driver_error(ValueError("x")) is None
+
+
+def test_pg_connect_error_is_readable(monkeypatch):
+    """连接失败（含密码错误）要给出可读文本，而不是 UnicodeDecodeError。"""
+    psycopg2 = pytest.importorskip("psycopg2")
+    raw = '致命错误: 用户 "syncguard" Password 认证失败'.encode("gbk")
+
+    def boom(*a, **k):
+        raw.decode("utf-8")          # 必然抛 UnicodeDecodeError，与真机一致
+
+    monkeypatch.setattr(psycopg2, "connect", boom)
+    with pytest.raises(qy.QueryError) as e:
+        qy.list_tables("postgresql://syncguard@127.0.0.1:5432/syncguard_src")
+    assert "认证失败" in str(e.value)
+    assert "0xd6" not in str(e.value)
+    assert e.value.status == 502

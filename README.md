@@ -19,7 +19,7 @@ git clone https://github.com/gogo1213123/sync-guard.git
 cd sync-guard
 pip install -r requirements.txt
 
-python -m pytest                                          # 134 个用例；未配 PG 时 10 个自动跳过
+python -m pytest                                          # 137 个用例；未配 PG 时 10 个自动跳过
 python -m syncguard demo --job jobs/outpatient_diag.yaml --rows 5000
 ```
 
@@ -452,7 +452,7 @@ PG 对账把整表读进内存（→ 服务端游标 + 按主键归并）。
 ├─ tools/
 │  ├─ import_standard.py 标准码值导入器（CSV/XLSX → std_code_item，支持 dry-run）
 │  └─ gen_warehouse.py   采集目录建仓器（DOCX → DDL / lineages.yaml）
-├─ tests/                134 个测试（未配 PG 环境变量时 10 个自动跳过）
+├─ tests/                137 个测试（未配 PG 环境变量时 10 个自动跳过）
 ├─ experiments/          对照实验矩阵（SQLite / PG 两套结果）
 ├─ local_env.ps1         PG 环境变量（gitignored）
 ├─ docs/design.md        设计说明与面试讲解

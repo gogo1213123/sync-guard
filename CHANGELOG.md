@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.7.5 — 2026-12-18
+
+修复：PG 密码错误时「加载表」报 `UnicodeDecodeError: 'utf-8' codec can't decode byte 0xd6`。
+
+- **原因**：Windows 中文版 PostgreSQL 的报错文本是 GBK 字节，psycopg2 按 UTF-8 解码抛 `UnicodeDecodeError`，
+  原始错误被吞掉，界面只剩一个 `0xd6`
+- 新增 `dialect.decode_driver_error()`：遇到 `UnicodeDecodeError` 时回退 GBK/CP936 还原原文
+- `query.py` 与 `dialect.probe()` 的连接异常统一转成可读消息，如
+  「PostgreSQL 连接失败：… 致命错误: 用户 "syncguard" Password 认证失败」
+- 用例 134 → 137
 ## v0.7.4 — 2026-12-18
 
 可视化查询（只读）：选连接、选表、勾字段就能看数据。

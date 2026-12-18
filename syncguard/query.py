@@ -35,6 +35,12 @@ class QueryError(RuntimeError):
         self.status = status
 
 
+def _connect_failed(label: str, e: Exception) -> "QueryError":
+    """把连接异常（含中文 Windows 上 PG 的 GBK 报错）翻成可读文本。"""
+    text = dg.decode_driver_error(e) or str(e).strip() or type(e).__name__
+    return QueryError(f"{label} 连接失败：{text}", status=502)
+
+
 def _q(kind: str, ident: str) -> str:
     """按方言给标识符加引号并转义。"""
     if kind == "mysql":
@@ -65,7 +71,10 @@ def _open(dsn: str):
             import psycopg2
         except ImportError as e:
             raise QueryError("缺少驱动 psycopg2：pip install psycopg2-binary") from e
-        conn = psycopg2.connect(dsn)
+        try:
+            conn = psycopg2.connect(dsn)
+        except Exception as e:
+            raise _connect_failed("PostgreSQL", e) from None
         try:
             conn.set_session(readonly=True, autocommit=True)
             with conn.cursor() as cur:
@@ -81,12 +90,15 @@ def _open(dsn: str):
         except ImportError as e:
             raise QueryError("缺少驱动 pymysql：pip install pymysql") from e
         u = urlsplit(dsn)
-        conn = pymysql.connect(
-            host=u.hostname or "127.0.0.1", port=u.port or 3306,
-            user=unquote(u.username or ""), password=unquote(u.password or ""),
-            database=(u.path or "/").lstrip("/") or None,
-            connect_timeout=5, read_timeout=STATEMENT_TIMEOUT_MS // 1000,
-            charset="utf8mb4")
+        try:
+            conn = pymysql.connect(
+                host=u.hostname or "127.0.0.1", port=u.port or 3306,
+                user=unquote(u.username or ""), password=unquote(u.password or ""),
+                database=(u.path or "/").lstrip("/") or None,
+                connect_timeout=5, read_timeout=STATEMENT_TIMEOUT_MS // 1000,
+                charset="utf8mb4")
+        except Exception as e:
+            raise _connect_failed("MySQL", e) from None
         try:
             conn.autocommit(True)
             yield "mysql", conn

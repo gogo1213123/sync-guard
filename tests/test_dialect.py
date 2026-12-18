@@ -83,3 +83,18 @@ def test_probe_postgres_against_local(pg_dsn_available):
 def pg_dsn_available():
     import os
     return bool(os.environ.get("SYNCGUARD_PG_SRC"))
+
+
+
+def test_probe_postgres_connect_error_decoded(monkeypatch):
+    """probe 也走同一套解码：错密码不能再抛 UnicodeDecodeError。"""
+    psycopg2 = pytest.importorskip("psycopg2")
+    raw = '致命错误: Password 认证失败'.encode("gbk")
+
+    def boom(*a, **k):
+        raw.decode("utf-8")
+
+    monkeypatch.setattr(psycopg2, "connect", boom)
+    with pytest.raises(dg.DialectError) as e:
+        dg.probe("postgresql://u@127.0.0.1:5432/x")
+    assert "认证失败" in str(e.value)

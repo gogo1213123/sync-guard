@@ -86,6 +86,26 @@ def mask_dsn(dsn: str) -> str:
     return _CRED_RE.sub(r"\1:***@", dsn)
 
 
+def decode_driver_error(exc: BaseException) -> str | None:
+    """把驱动的乱码异常翻成人话。
+
+    Windows 中文版 PostgreSQL 的报错信息是 GBK 字节，psycopg2 按 UTF-8 解码会抛
+    UnicodeDecodeError（"'utf-8' codec can't decode byte 0xd6"）。
+    这里回退到 GBK 还原原文；不是这种情况返回 None。
+    """
+    if not isinstance(exc, UnicodeDecodeError):
+        return None
+    raw = bytes(exc.object) if isinstance(exc.object, (bytes, bytearray)) else b""
+    for enc in ("gbk", "cp936"):
+        try:
+            text = raw.decode(enc).strip()
+            if text:
+                return text
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("utf-8", errors="replace").strip() or None
+
+
 def family_of(raw_version: str | None) -> str | None:
     """从服务端版本串猜它属于哪一族，用于核对声明是否属实。"""
     s = (raw_version or "").lower()
@@ -125,7 +145,10 @@ def probe(dsn: str) -> dict:
             import psycopg2
         except ImportError as e:
             raise DialectError("缺少驱动 psycopg2：pip install psycopg2-binary") from e
-        conn = psycopg2.connect(dsn)
+        try:
+            conn = psycopg2.connect(dsn)
+        except Exception as e:
+            raise DialectError(f"连接失败：{decode_driver_error(e) or e}") from None
         try:
             with conn.cursor() as cur:
                 cur.execute("select version()")
@@ -139,11 +162,14 @@ def probe(dsn: str) -> dict:
         except ImportError as e:
             raise DialectError("缺少驱动 pymysql：pip install pymysql") from e
         u = urlsplit(dsn)
-        conn = pymysql.connect(
-            host=u.hostname or "127.0.0.1", port=u.port or 3306,
-            user=unquote(u.username or ""), password=unquote(u.password or ""),
-            database=(u.path or "/").lstrip("/") or None, connect_timeout=5,
-        )
+        try:
+            conn = pymysql.connect(
+                host=u.hostname or "127.0.0.1", port=u.port or 3306,
+                user=unquote(u.username or ""), password=unquote(u.password or ""),
+                database=(u.path or "/").lstrip("/") or None, connect_timeout=5,
+            )
+        except Exception as e:
+            raise DialectError(f"连接失败：{decode_driver_error(e) or e}") from None
         try:
             with conn.cursor() as cur:
                 cur.execute("select version()")
