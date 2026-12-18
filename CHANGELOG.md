@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.8.1 — 2026-12-18
+
+修复：`ctl_indicator` 没写表和字段注释，CI 的 `test-pg` 挂掉。
+
+- `schema.CONTROL_COMMENTS` 补上 `ctl_indicator` 的表注释与 9 个字段注释
+- （`test_pg_all_tables_and_columns_have_comments` 要求 public 下每张表、每个字段都有注释）
 ## v0.8.0 — 2026-12-18
 
 指标开发（规则表驱动的指标交付）：规则表 xlsx → 模块 → 三件套 → 装载 → 校验 → 看板。
