@@ -231,7 +231,7 @@ python run_web.py            # http://127.0.0.1:5000/app
 | 总览 | `/app/` | 连接数/作业数/最近批次 + 空状态引导 |
 | 连接 | `/app/connections` | 测试连接（密码只进内存）、admin 可增删 |
 | 作业 | `/app/jobs` | 预检 / 运行，viewer 按钮禁用 |
-| 数据查询 | `/app/query` | 选连接 + 表 + 字段，只读取数（最多 1000 行） |
+| 数据查询 | `/app/query` | 登录连接后选表 + 字段，只读取数（最多 1000 行） |
 | 数据标准 / 质量 / 目录 | 侧边栏（建设中，禁用） | 暂只提供命令行 |
 
 ![总览](docs/screenshots/overview.png)
@@ -249,7 +249,7 @@ python run_web.py            # http://127.0.0.1:5000/app
 
 ## 可视化查询（v0.7.4）
 
-`/app/query`：选连接 → 选表（可手输）→ 勾字段 → 查。只读，不会改库。
+`/app/query`：点「登录数据库」选连接 + 输密码 → 选表（可手输）→ 勾字段 → 查。只读，不会改库。
 
 - 后端 `syncguard/query.py`：`list_tables` / `list_columns` / `select_rows`；接口 `POST /api/v1/query/{tables,columns,rows}`
 - 安全：表名、字段名必须在数据库元数据里真实存在（白名单），标识符按方言加引号，`LIMIT` 服务端夹紧 1..1000；
