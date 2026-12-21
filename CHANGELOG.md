@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.8.4 — 2026-12-21
+
+数据查询页：数据库登录态改成服务端会话，切页 / 刷新不用重新输密码。
+
+- 新增接口：`POST /api/v1/query/login`（验证并记住登录）、`POST /api/v1/query/logout`、
+  `GET /api/v1/query/session`
+- 密码只放在服务进程内存里（按 web 登录 cookie 绑定，TTL 8h），**不落盘**；
+  切页 / 刷新由前端 `/query/session` 恢复连接；点「断开」或退出 web 登录即清空；服务重启失效
+- `/query/tables|columns|rows` 不再要求每次带 password（带了也优先用）
+- 前端：登录走 `/query/login`；进页面时自动恢复上次的数据库连接
+- 用例 153 → 155（新增 2 个：会话持久 + 断开清空、退出 web 登录即清空）
 ## v0.8.3 — 2026-12-21
 
 修复：数据查询「包含」条件用在数值列时 PG 报错 `操作符不存在: bigint ~~ text`。

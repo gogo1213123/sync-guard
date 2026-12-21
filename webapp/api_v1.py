@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
@@ -114,6 +115,7 @@ async def logout(request: Request):
     bad = _need_csrf(request)
     if bad:
         return bad
+    _db_session_clear(request)
     out = JSONResponse({"ok": True})
     out.delete_cookie(auth.COOKIE_NAME, path="/")
     out.delete_cookie("sg_csrf", path="/")
@@ -280,8 +282,40 @@ async def test_connection(request: Request, name: str):
 
 
 # ---------------- 可视化查询（只读） ----------------
-def _query_dsn(body: dict):
-    """{connection, password?} -> (dsn, None) 或 (None, 错误响应)。密码只在内存里拼进 DSN。"""
+# ---------------- 数据查询的「数据库登录」会话 ----------------
+# 数据查询页点过「登录数据库」后，密码只保存在服务进程内存里（不落盘），按 web 登录 cookie 绑定：
+# 切页面 / 刷新页面不用重输；点「断开」或退出登录就清掉；服务重启即失效。
+_DB_SESSIONS: dict[str, dict] = {}
+_DB_SESSION_TTL = 8 * 3600
+
+
+def _db_key(request: Request) -> str:
+    return request.cookies.get(auth.COOKIE_NAME) or ""
+
+
+def _db_session(request: Request) -> dict | None:
+    key = _db_key(request)
+    item = _DB_SESSIONS.get(key) if key else None
+    if not item:
+        return None
+    if item.get("exp", 0) < time.time():
+        _DB_SESSIONS.pop(key, None)
+        return None
+    return item
+
+
+def _db_session_clear(request: Request) -> None:
+    key = _db_key(request)
+    if key:
+        _DB_SESSIONS.pop(key, None)
+
+
+def _query_dsn(request: Request, body: dict):
+    """{connection, password?} -> (dsn, None) 或 (None, 错误响应)。
+
+    密码来源：body.password 优先；没有就用这个 web 会话里保存的数据库登录（/query/login 存的）。
+    密码只在内存里拼进 DSN，不落盘、不打日志。
+    """
     name = (body.get("connection") or "").strip()
     if not name:
         return None, err(422, "缺少 connection")
@@ -291,12 +325,67 @@ def _query_dsn(body: dict):
         return None, err(404, str(e))
     dsn = p.dsn
     pw = body.get("password")
+    if not pw:
+        saved = _db_session(request)
+        if saved and saved.get("connection") == name:
+            pw = saved.get("password")
     if pw:
         try:
             dsn = cs.with_password(dsn, pw)
         except cs.ConnError as e:
             return None, err(422, str(e))
     return dsn, None
+
+
+@router.post("/query/login")
+async def query_login(request: Request):
+    """登录数据库：验证连接可用后，把密码存进本 web 会话的内存（不落盘）。"""
+    sess, bad = _need(request)
+    if bad:
+        return bad
+    bad = _need_csrf(request)
+    if bad:
+        return bad
+    body = await request.json()
+    name = (body.get("connection") or "").strip()
+    if not name:
+        return err(422, "缺少 connection")
+    dsn, bad = _query_dsn(request, body)
+    if bad:
+        return bad
+    try:
+        tables = qy.list_tables(dsn)
+    except Exception as e:
+        return _query_fail(e, dsn)
+    key = _db_key(request)
+    if key:
+        _DB_SESSIONS[key] = {"connection": name,
+                             "password": body.get("password") or "",
+                             "exp": time.time() + _DB_SESSION_TTL}
+    return {"ok": True, "connection": name, "items": tables}
+
+
+@router.post("/query/logout")
+async def query_logout(request: Request):
+    """断开数据库连接（清掉本会话内存里的密码）。"""
+    sess, bad = _need(request)
+    if bad:
+        return bad
+    bad = _need_csrf(request)
+    if bad:
+        return bad
+    _db_session_clear(request)
+    return {"ok": True}
+
+
+@router.get("/query/session")
+async def query_session(request: Request):
+    """当前 web 会话里保存的数据库登录（切页 / 刷新后恢复用）。"""
+    sess, bad = _need(request)
+    if bad:
+        return bad
+    item = _db_session(request)
+    return {"connection": item["connection"] if item else None}
 
 
 def _query_fail(e, dsn):
@@ -315,7 +404,7 @@ async def query_tables(request: Request):
     if bad:
         return bad
     body = await request.json()
-    dsn, bad = _query_dsn(body)
+    dsn, bad = _query_dsn(request, body)
     if bad:
         return bad
     try:
@@ -334,7 +423,7 @@ async def query_columns(request: Request):
     if bad:
         return bad
     body = await request.json()
-    dsn, bad = _query_dsn(body)
+    dsn, bad = _query_dsn(request, body)
     if bad:
         return bad
     table = (body.get("table") or "").strip()
@@ -356,7 +445,7 @@ async def query_rows(request: Request):
     if bad:
         return bad
     body = await request.json()
-    dsn, bad = _query_dsn(body)
+    dsn, bad = _query_dsn(request, body)
     if bad:
         return bad
     table = (body.get("table") or "").strip()

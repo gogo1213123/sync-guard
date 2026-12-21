@@ -497,3 +497,44 @@ def test_query_rows_with_filters(client):
                           "filters": [{"field": "nope", "op": "=", "value": "1"}]},
                     headers=h)
     assert r.status_code == 422
+
+
+
+def test_query_login_session_persists(client):
+    """数据库登录态放在服务端内存会话：登录一次，后面的请求不用再带密码。"""
+    from webapp import api_v1
+    api_v1._DB_SESSIONS.clear()
+    _login(client)
+    name = _make_sqlite_conn(client)
+    h = {"X-CSRF-Token": _csrf(client)}
+
+    r = client.post("/api/v1/query/login", json={"connection": name}, headers=h)
+    assert r.status_code == 200, r.text
+    assert [t["display"] for t in r.json()["items"]] == ["t_demo"]
+
+    assert client.get("/api/v1/query/session").json()["connection"] == name
+
+    # 不带 password 也能查
+    r = client.post("/api/v1/query/rows",
+                    json={"connection": name, "table": "t_demo", "fields": ["id"]}, headers=h)
+    assert r.status_code == 200, r.text
+    assert r.json()["rows"] == [[1], [2]]
+
+    # 断开后会话清空
+    r = client.post("/api/v1/query/logout", headers=h)
+    assert r.status_code == 200
+    assert client.get("/api/v1/query/session").json()["connection"] is None
+
+
+def test_query_session_cleared_on_web_logout(client):
+    from webapp import api_v1
+    api_v1._DB_SESSIONS.clear()
+    _login(client)
+    name = _make_sqlite_conn(client)
+    h = {"X-CSRF-Token": _csrf(client)}
+    client.post("/api/v1/query/login", json={"connection": name}, headers=h)
+    assert client.get("/api/v1/query/session").json()["connection"] == name
+
+    client.post("/api/v1/auth/logout", headers=h)
+    _login(client)                                  # 重新登录：不应继承上一个登录的数据库会话
+    assert client.get("/api/v1/query/session").json()["connection"] is None

@@ -198,7 +198,6 @@ const OPS = [
 
 const conns = ref<Conn[]>([])
 const session = ref<Conn | null>(null)
-const password = ref('')
 const tables = ref<TableItem[]>([])
 const table = ref('')
 const columns = ref<ColumnItem[]>([])
@@ -242,7 +241,7 @@ function displayType(d: string) {
 }
 
 function payload() {
-  return { connection: session.value?.name || '', password: password.value || undefined }
+  return { connection: session.value?.name || '' }
 }
 
 async function loadConns() {
@@ -267,12 +266,12 @@ async function doLogin() {
   loggingIn.value = true
   loginError.value = ''
   try {
-    const r = await api<{ items: TableItem[] }>('/query/tables', {
+    // 登录一次即可：服务端把（只在内存里的）密码记在这个 web 会话上，切页 / 刷新不用重输
+    const r = await api<{ items: TableItem[] }>('/query/login', {
       method: 'POST',
       json: { connection: loginForm.conn, password: loginForm.password || undefined }
     })
     session.value = conns.value.find((x) => x.name === loginForm.conn) || { name: loginForm.conn, dialect: '' }
-    password.value = loginForm.password
     tables.value = r.items || []
     table.value = ''
     columns.value = []
@@ -290,9 +289,9 @@ async function doLogin() {
   }
 }
 
-function disconnect() {
+async function disconnect() {
+  try { await api('/query/logout', { method: 'POST', json: {} }) } catch { /* 已断开也无所谓 */ }
   session.value = null
-  password.value = ''
   tables.value = []
   table.value = ''
   columns.value = []
@@ -401,7 +400,21 @@ async function runQuery() {
   }
 }
 
-onMounted(loadConns)
+async function restore() {
+  // 切页 / 刷新后：如果这个 web 会话里之前登录过数据库，直接恢复连接状态
+  try {
+    const r = await api<{ connection: string | null }>('/query/session')
+    if (r.connection) {
+      session.value = conns.value.find((x) => x.name === r.connection) || { name: r.connection, dialect: '' }
+      await loadTables()
+    }
+  } catch { /* 没登录过数据库，忽略 */ }
+}
+
+onMounted(async () => {
+  await loadConns()
+  await restore()
+})
 </script>
 
 <style scoped>
