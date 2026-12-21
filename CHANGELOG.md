@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.8.3 — 2026-12-21
+
+修复：数据查询「包含」条件用在数值列时 PG 报错 `操作符不存在: bigint ~~ text`。
+
+- 原因：`LIKE` 只接受文本类型；`data_index` 是 bigint，直接 `LIKE '%2%'` 在 PostgreSQL 上不被允许
+  （`=` / `>` 等比较运算符没这个问题，PG 会把字面量隐式转成列类型）
+- 修复：`contains` 改为 `CAST(列 AS TEXT) LIKE ... ESCAPE '!'`（MySQL 用 `CAST(列 AS CHAR)`），
+  三种方言统一；SQLite 同样生效
+- 用例 152 → 153（test_query 新增 1 个；test_pg 的数值列 contains 断言补进已有用例）
 ## v0.8.2 — 2026-12-18
 
 数据查询页：加条件过滤（字段 运算符 值）。

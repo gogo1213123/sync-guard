@@ -215,7 +215,9 @@ def _build_where(kind: str, columns: list[str], filters: Sequence[dict] | None):
         if val is None or str(val) == "":
             raise QueryError(f"条件「{name} {op}」缺少值")
         if op == "contains":
-            clauses.append(f"{q} LIKE {ph} ESCAPE '!'")
+            # 数值/日期列不能直接 LIKE（PG: bigint ~~ text 报操作符不存在）→ 先转文本
+            cast = "CHAR" if kind == "mysql" else "TEXT"
+            clauses.append(f"CAST({q} AS {cast}) LIKE {ph} ESCAPE '!'")
             params.append("%" + _escape_like(str(val)) + "%")
         else:
             clauses.append(f"{q} {op} {ph}")

@@ -166,6 +166,14 @@ def test_pg_query_readonly():
 
         # 不写 schema 也能查到（只有一张同名表时）
         assert qy.select_rows(SRC, tbl, limit=10)["row_count"] == 3
+
+        # 条件查询：数值列「包含」要先把列转文本（PG: bigint ~~ text 会报操作符不存在）
+        r = qy.select_rows(SRC, tbl, fields=["id"],
+                           filters=[{"field": "id", "op": "contains", "value": "1"}])
+        assert [x[0] for x in r["rows"]] == [1]
+        r = qy.select_rows(SRC, tbl, fields=["id"],
+                           filters=[{"field": "id", "op": ">=", "value": "2"}])
+        assert sorted(x[0] for x in r["rows"]) == [2, 3]
     finally:
         d.execute(f"DROP TABLE IF EXISTS {tbl}")
         d.close()

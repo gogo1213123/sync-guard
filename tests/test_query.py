@@ -168,3 +168,9 @@ def test_filter_values_are_parameterized(dsn):
 def test_filter_requires_value(dsn):
     with pytest.raises(qy.QueryError):
         qy.select_rows(dsn, "t_patient", filters=[{"field": "id", "op": "=", "value": ""}])
+
+def test_filter_contains_on_numeric_column(dsn):
+    """数值列用「包含」也要能查（SQLite 下同样走 CAST AS TEXT）。"""
+    r = qy.select_rows(dsn, "t_patient", fields=["id"],
+                       filters=[{"field": "id", "op": "contains", "value": "1"}])
+    assert [row[0] for row in r["rows"]] == [1]
