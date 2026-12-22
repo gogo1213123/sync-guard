@@ -1,5 +1,6 @@
 name: outpatient_diag
 description: 门诊诊断明细跨库同步（全部为模拟数据，与真实系统无关）
+layer: 存储层
 
 source:
   dsn: sqlite:///../data/source.db

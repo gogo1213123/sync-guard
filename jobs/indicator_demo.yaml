@@ -1,6 +1,7 @@
 name: indicator_demo
 description: 指标开发演示（自造规则表 + 模拟检验数据，与真实病种无关）
 kind: indicator
+layer: 信息子层
 
 # 源表：每行 = 一份检验报告里的一个项目（由 `gen` 生成模拟数据）
 source:

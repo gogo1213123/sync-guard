@@ -749,3 +749,20 @@ def test_metadata_storage_sqlite_rejected(client):
     r = client.get("/api/v1/metadata/storage?job=outpatient_diag")
     assert r.status_code == 422, r.text
     assert "PostgreSQL" in r.json()["error"]
+
+
+
+def test_layers_api(client):
+    """数据分层：信息子层 → … → 接口层；层从 jobs 的 layer 字段与源表推导。"""
+    _login(client)
+    r = client.get("/api/v1/layers")
+    assert r.status_code == 200, r.text
+    layers = r.json()["layers"]
+    by = {x["layer"]: x for x in layers}
+    assert layers[0]["layer"] == "信息子层"        # 与架构图一致：信息子层在最上
+    assert layers[-1]["layer"] == "接口层"
+    assert "crf_xuechanggui" in by["信息子层"]["tables"]
+    assert "dwd_visit_diag" in by["存储层"]["tables"]
+    assert "dwd_visit_diag_map" in by["存储层"]["tables"]
+    assert "src_visit_diag" in by["接口层"]["tables"]
+    assert "outpatient_diag" in by["存储层"]["jobs"]

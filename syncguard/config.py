@@ -38,6 +38,7 @@ class JobConfig:
     run_dir: str
     quality_rules: list[dict] = None   # 数据质量规则（可空）
     mapping: object = None             # 映射规格（v0.5，可空）
+    layer: str = ""                     # 数据分层（接口层/存储层/轻度/融合/中度/企业模型/信息子层）
 
     @property
     def tech_cols(self) -> list[str]:
@@ -114,6 +115,7 @@ def load_job(path: str) -> JobConfig:
             commit_mode=str(commit.get("mode", "per_shard")),
             run_dir=os.path.normpath(os.path.join(base, raw.get("run_dir", "runs"))),
             quality_rules=list((raw.get("quality") or {}).get("rules") or []),
+            layer=str(raw.get("layer") or ""),
         )
     except KeyError as e:
         raise ConfigError(f"配置缺少必填字段：{e}") from e

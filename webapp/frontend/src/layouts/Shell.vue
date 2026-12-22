@@ -17,6 +17,7 @@
         <el-menu-item index="/quality">数据质量</el-menu-item>
         <el-menu-item index="/catalog">数仓目录</el-menu-item>
         <el-menu-item index="/metadata">元数据</el-menu-item>
+        <el-menu-item index="/layers">数据分层</el-menu-item>
       </el-menu>
     </el-aside>
 

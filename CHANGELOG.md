@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.10.1 — 2026-12-22
+
+按架构图落地数据层：数据分层模型（接口层 → 存储层 → 轻度 → 融合 → 中度 → 企业模型 → 信息子层）+ 「数据分层」页。
+
+- `JobConfig` 新增可选 `layer` 字段（jobs/*.yaml 里写 `layer: 存储层`）；
+  不写时按类型兜底（同步 / 映射 = 存储层，指标 = 信息子层）；接口层 = 所有作业的源表
+- 新增 `syncguard/layers.py`：从 jobs/*.yaml 推导每层的表与作业
+- 新增接口 `GET /api/v1/layers`
+- 新增页面 `/app/layers`（侧边栏「数据分层」）：7 层从上到下，每层列 表 + 作业；空层灰显
+- 演示作业补 `layer:` 标注（outpatient_diag* / map_outpatient_diag → 存储层，indicator_demo → 信息子层）
+- 用例 162 → 163
 ## v0.10.0 — 2026-12-22
 
 按架构图落地元数据管理：血缘关系分析 + 指标算法分析 + 数据存储周期分析（新页面 `/app/metadata`）。

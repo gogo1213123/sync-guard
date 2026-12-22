@@ -21,6 +21,7 @@ from syncguard import control
 from syncguard import dialect as dg
 from syncguard import engine
 from syncguard import indicator as ind
+from syncguard import layers as lay
 from syncguard import lineage as lin
 from syncguard import mapping as mp
 from syncguard import metrics as mx
@@ -1181,3 +1182,16 @@ async def metadata_storage(request: Request, job: str | None = None):
         return err(502, f"{type(e).__name__}: {e}")
     finally:
         tgt.close()
+
+
+# ---------------- 数据分层（架构图：数据服务 / 数据层） ----------------
+@router.get("/layers")
+async def get_layers(request: Request):
+    """数据分层：信息子层 → … → 接口层，各层表与作业（来自 jobs/*.yaml）。"""
+    sess, bad = _need(request)
+    if bad:
+        return bad
+    try:
+        return lay.collect(JOBS_DIR)
+    except Exception as e:
+        return err(502, f"{type(e).__name__}: {e}")

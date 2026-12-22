@@ -2,6 +2,7 @@
 # 源表是既有的 src_visit_diag，目标表 dwd_visit_diag_map 由本规格的 DDL 生成。
 name: outpatient_diag_map
 description: 门诊诊断明细 -> 标准化目标表（性别/区划转标准名称，金额转 numeric）
+layer: 存储层
 source:
   connection: demo_pg_src
   table: src_visit_diag

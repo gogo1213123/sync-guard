@@ -2,6 +2,7 @@
 # 连接信息里不放密码，靠 PGPASSWORD 环境变量传入（不要提交到仓库）。
 name: outpatient_diag_pg
 description: 门诊诊断明细跨库同步（PostgreSQL 版，模拟数据）
+layer: 存储层
 
 source:
   dsn: postgresql://syncguard@127.0.0.1:5432/syncguard_src

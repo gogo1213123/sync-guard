@@ -2,6 +2,7 @@
 # 连接档案在仓库外（SYNCGUARD_HOME），仓库里只有 demo 连接，不含密码。
 name: outpatient_diag_conn
 description: 门诊诊断明细跨库同步（引用连接名版本）
+layer: 存储层
 
 source:
   connection: demo_pg_src
