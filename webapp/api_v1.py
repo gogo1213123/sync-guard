@@ -21,6 +21,7 @@ from syncguard import control
 from syncguard import dialect as dg
 from syncguard import engine
 from syncguard import indicator as ind
+from syncguard import lineage as lin
 from syncguard import mapping as mp
 from syncguard import metrics as mx
 from syncguard import preflight as pf
@@ -1102,3 +1103,81 @@ async def mapping_sync(request: Request, job: str | None = None, reset: int = 0)
     except Exception as e:
         return err(502, f"{type(e).__name__}: {e}")
     return {"stats": stats, "recon_passed": res["passed"], "miss": dict(spec.miss or {})}
+
+# ---------------- 元数据管理（架构图：数据管理 / 元数据管理） ----------------
+@router.get("/metadata/lineage")
+async def metadata_lineage(request: Request):
+    """表级血缘：源表 → 目标表（来自同步作业 / 映射规格 / 指标规则）。"""
+    sess, bad = _need(request)
+    if bad:
+        return bad
+    try:
+        return lin.collect(JOBS_DIR)
+    except Exception as e:
+        return err(502, f"{type(e).__name__}: {e}")
+
+
+@router.get("/metadata/algorithms")
+async def metadata_algorithms(request: Request):
+    """指标算法分析：规则表里每个指标字段的匹配条件 → 取值列 → 目标列。"""
+    sess, bad = _need(request)
+    if bad:
+        return bad
+    try:
+        return lin.indicator_algorithms(JOBS_DIR)
+    except Exception as e:
+        return err(502, f"{type(e).__name__}: {e}")
+
+
+@router.get("/metadata/storage")
+async def metadata_storage(request: Request, job: str | None = None):
+    """数据存储周期分析：数仓目录快照里的存储用量与相邻快照增量（仅 PostgreSQL）。"""
+    sess, bad = _need(request)
+    if bad:
+        return bad
+    cfg, bad = _sync_job_cfg(job)
+    if bad:
+        return bad
+    tgt = Db(cfg.target_dsn)
+    try:
+        if tgt.kind != "postgres":
+            return err(422, "数据存储周期分析基于数仓目录快照，只支持 PostgreSQL")
+        cat.ensure_catalog(tgt)
+        rows = tgt.rows(
+            "SELECT snap_id, taken_at, schema_name, table_name, row_estimate, total_bytes "
+            "FROM ctl_catalog_snapshot ORDER BY taken_at")
+        hist: dict[tuple, list] = {}
+        for r in rows:
+            hist.setdefault((r["schema_name"], r["table_name"]), []).append(r)
+        tables = []
+        for (schema, name), hs in hist.items():
+            last = hs[-1]
+            prev = hs[-2] if len(hs) > 1 else None
+            rows_last = last["row_estimate"] or 0
+            bytes_last = last["total_bytes"] or 0
+            grow_rows = (rows_last - (prev["row_estimate"] or 0)) if prev else None
+            grow_bytes = (bytes_last - (prev["total_bytes"] or 0)) if prev else None
+            tables.append({
+                "table": f"{schema}.{name}", "schema": schema, "name": name,
+                "rows": rows_last, "bytes": bytes_last,
+                "size": cat.pretty_bytes(bytes_last),
+                "growth_rows": grow_rows,
+                "growth_size": cat.pretty_bytes(grow_bytes) if grow_bytes is not None else None,
+            })
+        tables.sort(key=lambda x: -(x["bytes"] or 0))
+        total_bytes = sum(t["bytes"] for t in tables)
+        for t in tables:
+            t["pct"] = round(t["bytes"] / total_bytes * 100, 1) if total_bytes else 0
+        snaps = sorted({r["snap_id"] for r in rows})
+        return {
+            "job": cfg.name,
+            "snapshot_count": len(snaps),
+            "latest_at": str(rows[-1]["taken_at"]) if rows else None,
+            "total_bytes": total_bytes, "total_size": cat.pretty_bytes(total_bytes),
+            "total_rows": sum(t["rows"] for t in tables),
+            "tables": tables,
+        }
+    except Exception as e:
+        return err(502, f"{type(e).__name__}: {e}")
+    finally:
+        tgt.close()

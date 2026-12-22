@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.10.0 — 2026-12-22
+
+按架构图落地元数据管理：血缘关系分析 + 指标算法分析 + 数据存储周期分析（新页面 `/app/metadata`）。
+
+- 新增 `syncguard/lineage.py`：`collect()` 从 jobs/*.yaml 推导表级血缘（同步作业 / 映射规格 / 指标规则）；
+  `indicator_algorithms()` 把规则表展开成「匹配条件 → 取值列 → 目标列」的指标算法清单
+- 新增接口：`GET /api/v1/metadata/lineage`、`GET /api/v1/metadata/algorithms`、
+  `GET /api/v1/metadata/storage?job=`（基于数仓目录快照；SQLite 返 422）
+- 新增页面 `/app/metadata`（侧边栏「元数据」）：三个 tab —— 血缘关系分析 / 指标算法分析 / 数据存储周期分析
+  （存储用量、占比、较上一份快照的 Δ行 / Δ大小）
+- 用例 160 → 162
 ## v0.9.2 — 2026-12-22
 
 修复：`Mapping.vue` 被写成 CRLF，导致 CI 的 `test-web` 构建产物与仓库里的不一致（与 v0.7.3 的 Shell.vue 事故同因）。

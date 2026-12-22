@@ -720,3 +720,32 @@ def test_mapping_api(client, monkeypatch):
     body = r.json()
     assert body["stats"]["written"] == 2
     assert body["recon_passed"] is True
+
+
+
+def test_metadata_lineage_and_algorithms(client):
+    """元数据：表级血缘（jobs 推导）+ 指标算法（规则表）。"""
+    _login(client)
+    r = client.get("/api/v1/metadata/lineage")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    edges = body["edges"]
+    assert any(e["from"] == "src_visit_diag" and e["to"] == "dwd_visit_diag"
+               and e["kind"] == "sync" for e in edges)
+    assert any(e["kind"] == "mapping" and e["to"] == "dwd_visit_diag_map" for e in edges)
+    assert any(e["kind"] == "indicator" and e["to"] == "crf_xuechanggui" for e in edges)
+    assert any(n["table"] == "src_visit_diag" for n in body["nodes"])
+
+    r = client.get("/api/v1/metadata/algorithms")
+    assert r.status_code == 200, r.text
+    items = r.json()["items"]
+    hgb = [x for x in items if x["code"] == "hgb"]
+    assert hgb and hgb[0]["match_value"] == "血红蛋白测定" and hgb[0]["row_no"] == 2
+    assert any(x["code"] == "note" and x["enabled"] is False for x in items)
+
+
+def test_metadata_storage_sqlite_rejected(client):
+    _login(client)
+    r = client.get("/api/v1/metadata/storage?job=outpatient_diag")
+    assert r.status_code == 422, r.text
+    assert "PostgreSQL" in r.json()["error"]
