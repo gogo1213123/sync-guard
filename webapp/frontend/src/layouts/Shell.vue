@@ -18,6 +18,7 @@
         <el-menu-item index="/catalog">数仓目录</el-menu-item>
         <el-menu-item index="/metadata">元数据</el-menu-item>
         <el-menu-item index="/layers">数据分层</el-menu-item>
+        <el-menu-item index="/security">安全管理</el-menu-item>
       </el-menu>
     </el-aside>
 

@@ -19,7 +19,7 @@ git clone https://github.com/gogo1213123/sync-guard.git
 cd sync-guard
 pip install -r requirements.txt
 
-python -m pytest                                          # 163 个用例；未配 PG 时 10 个自动跳过
+python -m pytest                                          # 164 个用例；未配 PG 时 10 个自动跳过
 python -m syncguard demo --job jobs/outpatient_diag.yaml --rows 5000
 ```
 
@@ -51,6 +51,7 @@ python -m syncguard demo --job jobs/outpatient_diag.yaml --rows 5000
 | v0.9.1 | 数据管理② | 数仓目录页 + 映射页（侧边栏「建设中」清零） |
 | v0.10.0 | 元数据管理 | 血缘关系分析 + 指标算法 + 存储周期（`/app/metadata`） |
 | v0.10.1 | 数据分层 | 7 层数据分层模型 + `/app/layers`（作业 `layer:` 标注） |
+| v0.11.0 | 安全 + 接口校验 | 分级分类/脱敏（`/app/security`）+ 接口质量校验（`/app/quality` 卡片） |
 
 ---
 
@@ -245,6 +246,7 @@ python run_web.py            # http://127.0.0.1:5000/app
 | 数仓目录 | `/app/catalog` | 表 / 字段 / 注释覆盖 / 快照 / 结构漂移（仅 PostgreSQL） |
 | 元数据 | `/app/metadata` | 血缘关系分析 / 指标算法分析 / 数据存储周期分析 |
 | 数据分层 | `/app/layers` | 接口层 → 存储层 → 轻度 → 融合 → 中度 → 企业模型 → 信息子层 |
+| 安全管理 | `/app/security` | 字段分级分类（L1~L4）+ 脱敏样例 |
 | 映射 | `/app/mapping` | 映射规格字段表 + 校验 / DDL / 同步 |
 
 ![总览](docs/screenshots/overview.png)
@@ -503,7 +505,7 @@ PG 对账把整表读进内存（→ 服务端游标 + 按主键归并）。
 │  ├─ import_standard.py 标准码值导入器（CSV/XLSX → std_code_item，支持 dry-run）
 │  ├─ gen_warehouse.py   采集目录建仓器（DOCX → DDL / lineages.yaml）
 │  └─ make_demo_rules.py 生成演示规则表（标准库 xlsx 写入）
-├─ tests/                163 个测试（未配 PG 环境变量时 10 个自动跳过）
+├─ tests/                164 个测试（未配 PG 环境变量时 10 个自动跳过）
 ├─ experiments/          对照实验矩阵（SQLite / PG 两套结果）
 ├─ local_env.ps1         PG 环境变量（gitignored）
 ├─ docs/design.md        设计说明与面试讲解

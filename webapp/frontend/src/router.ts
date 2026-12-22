@@ -21,7 +21,8 @@ export const router = createRouter({
         { path: 'catalog', name: 'catalog', component: () => import('@/views/Catalog.vue') },
         { path: 'mapping', name: 'mapping', component: () => import('@/views/Mapping.vue') },
         { path: 'metadata', name: 'metadata', component: () => import('@/views/Metadata.vue') },
-        { path: 'layers', name: 'layers', component: () => import('@/views/Layers.vue') }
+        { path: 'layers', name: 'layers', component: () => import('@/views/Layers.vue') },
+        { path: 'security', name: 'security', component: () => import('@/views/Security.vue') }
       ]
     },
     { path: '/:pathMatch(.*)*', redirect: '/' }

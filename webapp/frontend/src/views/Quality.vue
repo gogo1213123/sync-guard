@@ -62,6 +62,33 @@
         </el-table-column>
       </el-table>
     </el-card>
+
+    <el-card shadow="never" style="margin-top: 14px">
+      <template #header>
+        <div class="card-head">
+          <b>接口质量校验（源端 {{ iface.table || '—' }}）</b>
+          <span class="hint">{{ iface.checked_rows != null ? iface.checked_rows + ' 行' : '' }}</span>
+          <el-button size="small" style="margin-left: auto" :loading="ifaceLoading" @click="loadInterface">运行</el-button>
+        </div>
+      </template>
+      <el-alert v-if="ifaceError" :title="ifaceError" type="warning" :closable="false" show-icon />
+      <template v-else-if="iface.checks && iface.checks.length">
+        <el-table :data="iface.checks" size="small">
+          <el-table-column prop="id" label="编号" width="60" />
+          <el-table-column prop="name" label="检查项" width="200" />
+          <el-table-column label="结果" width="80">
+            <template #default="{ row }">
+              <el-tag size="small" :type="stype(row.status)">{{ row.status }}</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column prop="detail" label="说明" min-width="240" />
+        </el-table>
+        <div v-if="iface.null_rates && iface.null_rates.length" class="hint" style="margin-top: 8px">
+          空值率最高：{{ iface.null_rates.slice(0, 3).map((x: any) => x.column + ' ' + x.null_rate + '%').join('、') }}
+        </div>
+      </template>
+      <div v-else class="hint">点「运行」对源表做体检（行数 / 主键非空 / 主键唯一 / 时间列 / 空值率）。</div>
+    </el-card>
   </div>
 </template>
 
@@ -80,6 +107,10 @@ const results = ref<any[]>([])
 const loading = ref(false)
 const running = ref(false)
 const warning = ref('')
+
+const iface = ref<any>({})
+const ifaceError = ref('')
+const ifaceLoading = ref(false)
 
 const rows = computed(() => rules.value.map((r: any) => {
   const res = results.value.find((x: any) => x.rule_id === r.id) || {}
@@ -175,6 +206,19 @@ async function runCheck() {
     ElMessage.error(e.message)
   } finally {
     running.value = false
+  }
+}
+
+async function loadInterface() {
+  ifaceLoading.value = true
+  ifaceError.value = ''
+  try {
+    iface.value = await api<any>('/quality/interface' + jobQuery())
+  } catch (e: any) {
+    iface.value = {}
+    ifaceError.value = e.message
+  } finally {
+    ifaceLoading.value = false
   }
 }
 

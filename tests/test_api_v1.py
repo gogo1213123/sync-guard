@@ -766,3 +766,40 @@ def test_layers_api(client):
     assert "dwd_visit_diag_map" in by["存储层"]["tables"]
     assert "src_visit_diag" in by["接口层"]["tables"]
     assert "outpatient_diag" in by["存储层"]["jobs"]
+
+
+
+def test_security_and_interface(client, make_job, monkeypatch):
+    """安全管理（分级分类 + 脱敏样例）与接口质量校验（源端体检）。"""
+    from syncguard import engine
+    from syncguard.db import Db
+    from syncguard.simulator import generate
+    from webapp import api_v1
+
+    cfg = make_job(name="sec_api", rows=100, shard_size=50, page_size=50)
+    engine.init_all(cfg, force=True)
+    db = Db(cfg.source_dsn)
+    generate(db, cfg.source_table, 100)
+    db.close()
+    engine.run(cfg, log=lambda *a, **k: None)
+
+    jobs_dir = os.path.dirname(cfg.run_dir)
+    shutil.copy(cfg.path, os.path.join(jobs_dir, "sec_api.yaml"))
+    monkeypatch.setattr(api_v1, "JOBS_DIR", jobs_dir)
+
+    _login(client)
+    r = client.get("/api/v1/security?job=sec_api")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    cols = {c["column"]: c for c in body["columns"]}
+    assert cols["patient_key"]["level"] == "L4" and cols["patient_key"]["mask"] is True
+    assert cols["diag_name"]["level"] == "L3"
+    assert body["summary"]["L4"] >= 1
+    assert any("*" in s for s in body["samples"].get("patient_key", []))
+
+    r = client.get("/api/v1/quality/interface?job=sec_api")
+    assert r.status_code == 200, r.text
+    b = r.json()
+    ids = [c["id"] for c in b["checks"]]
+    assert ids[:3] == ["I1", "I2", "I3"]
+    assert b["passed"] is True

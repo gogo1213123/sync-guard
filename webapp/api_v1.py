@@ -21,6 +21,7 @@ from syncguard import control
 from syncguard import dialect as dg
 from syncguard import engine
 from syncguard import indicator as ind
+from syncguard import interface as iface
 from syncguard import layers as lay
 from syncguard import lineage as lin
 from syncguard import mapping as mp
@@ -29,6 +30,7 @@ from syncguard import preflight as pf
 from syncguard import quality as qual
 from syncguard import query as qy
 from syncguard import reconcile as rc
+from syncguard import security as sec
 from syncguard import standards as std
 from syncguard.config import ConfigError, load_job
 from syncguard.db import Db
@@ -1193,5 +1195,42 @@ async def get_layers(request: Request):
         return bad
     try:
         return lay.collect(JOBS_DIR)
+    except Exception as e:
+        return err(502, f"{type(e).__name__}: {e}")
+
+
+# ---------------- 安全管理（架构图：数据管理 / 安全管理） ----------------
+@router.get("/security")
+async def get_security(request: Request, job: str | None = None):
+    """字段分级分类（L1~L4）+ 脱敏样例（只给脱敏后的值，不返回原值）。"""
+    sess, bad = _need(request)
+    if bad:
+        return bad
+    cfg, bad = _sync_job_cfg(job)
+    if bad:
+        return bad
+    cols = list(cfg.columns or []) + list(cfg.tech_cols or [])
+    items = sec.classify_columns(cols)
+    summary = {lv: sum(1 for c in items if c["level"] == lv) for lv, _, _ in sec.LEVELS}
+    try:
+        samples = sec.masked_samples(cfg.target_dsn, cfg.target_table, items, limit=2)
+    except Exception:
+        samples = {}
+    return {"job": cfg.name, "table": cfg.target_table,
+            "levels": [{"code": c, "name": n, "desc": d} for c, n, d in sec.LEVELS],
+            "columns": items, "summary": summary, "samples": samples}
+
+
+@router.get("/quality/interface")
+async def quality_interface(request: Request, job: str | None = None):
+    """接口质量校验：对源端（接口层）表做体检（行数 / 主键 / 时间列 / 空值率）。"""
+    sess, bad = _need(request)
+    if bad:
+        return bad
+    cfg, bad = _sync_job_cfg(job)
+    if bad:
+        return bad
+    try:
+        return iface.check(cfg)
     except Exception as e:
         return err(502, f"{type(e).__name__}: {e}")
