@@ -5,25 +5,25 @@ import Shell from '@/layouts/Shell.vue'
 export const router = createRouter({
   history: createWebHistory('/app/'),
   routes: [
-    { path: '/login', component: () => import('@/views/Login.vue'), meta: { public: true } },
+    { path: '/login', component: () => import('@/views/Login.vue'), meta: { public: true, title: '登录' } },
     {
       path: '/',
       component: Shell,
       children: [
-        { path: '', name: 'dashboard', component: () => import('@/views/Dashboard.vue') },
-        { path: 'connections', name: 'connections', component: () => import('@/views/Connections.vue') },
-        { path: 'jobs', name: 'jobs', component: () => import('@/views/Jobs.vue') },
-        { path: 'runs', name: 'runs', component: () => import('@/views/Runs.vue') },
-        { path: 'indicators', name: 'indicators', component: () => import('@/views/Indicators.vue') },
-        { path: 'query', name: 'query', component: () => import('@/views/Query.vue') },
-        { path: 'quality', name: 'quality', component: () => import('@/views/Quality.vue') },
-        { path: 'std', name: 'std', component: () => import('@/views/Std.vue') },
-        { path: 'catalog', name: 'catalog', component: () => import('@/views/Catalog.vue') },
-        { path: 'mapping', name: 'mapping', component: () => import('@/views/Mapping.vue') },
-        { path: 'metadata', name: 'metadata', component: () => import('@/views/Metadata.vue') },
-        { path: 'layers', name: 'layers', component: () => import('@/views/Layers.vue') },
-        { path: 'security', name: 'security', component: () => import('@/views/Security.vue') },
-        { path: 'schedule', name: 'schedule', component: () => import('@/views/Schedule.vue') }
+        { path: '', name: 'dashboard', meta: { title: '总览' }, component: () => import('@/views/Dashboard.vue') },
+        { path: 'connections', name: 'connections', meta: { title: '连接' }, component: () => import('@/views/Connections.vue') },
+        { path: 'jobs', name: 'jobs', meta: { title: '作业' }, component: () => import('@/views/Jobs.vue') },
+        { path: 'runs', name: 'runs', meta: { title: '运行记录' }, component: () => import('@/views/Runs.vue') },
+        { path: 'indicators', name: 'indicators', meta: { title: '指标开发' }, component: () => import('@/views/Indicators.vue') },
+        { path: 'query', name: 'query', meta: { title: '数据查询' }, component: () => import('@/views/Query.vue') },
+        { path: 'quality', name: 'quality', meta: { title: '数据质量' }, component: () => import('@/views/Quality.vue') },
+        { path: 'std', name: 'std', meta: { title: '数据标准' }, component: () => import('@/views/Std.vue') },
+        { path: 'catalog', name: 'catalog', meta: { title: '数仓目录' }, component: () => import('@/views/Catalog.vue') },
+        { path: 'mapping', name: 'mapping', meta: { title: '映射' }, component: () => import('@/views/Mapping.vue') },
+        { path: 'metadata', name: 'metadata', meta: { title: '元数据' }, component: () => import('@/views/Metadata.vue') },
+        { path: 'layers', name: 'layers', meta: { title: '数据分层' }, component: () => import('@/views/Layers.vue') },
+        { path: 'security', name: 'security', meta: { title: '安全管理' }, component: () => import('@/views/Security.vue') },
+        { path: 'schedule', name: 'schedule', meta: { title: '作业调度' }, component: () => import('@/views/Schedule.vue') }
       ]
     },
     { path: '/:pathMatch(.*)*', redirect: '/' }

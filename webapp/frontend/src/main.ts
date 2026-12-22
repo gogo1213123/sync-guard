@@ -10,6 +10,10 @@ import App from './App.vue'
 import { router } from './router'
 import './styles/global.css'
 
+if (localStorage.getItem('sg-theme') === 'dark') {
+  document.documentElement.classList.add('dark')
+}
+
 const app = createApp(App)
 app.use(createPinia())
 app.use(router)

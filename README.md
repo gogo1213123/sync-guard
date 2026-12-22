@@ -64,6 +64,7 @@ python -m syncguard indicator --job jobs/indicator_demo.yaml --do verify --form 
 | v0.12.0 | 作业调度 | 获取层 ETL 调度：cron 定时跑作业（`/app/schedule`，`scheduler.db`） |
 | **v1.0.0** | **收口** | 15 张页面截图重拍、三分钟验证补指标链路、文档收口 |
 | v1.1.0 | 企业模型 | 主题聚合（`aggregate` 作业：group_by + count/sum/avg/min/max，示例 `dm_visit_dept`） |
+| v1.2.0 | 界面改版 | 分组侧栏 + 图标、彩色 KPI 卡、快捷入口、浅/暗双主题；功能 0 删减 |
 
 ---
 
