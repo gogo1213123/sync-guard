@@ -434,6 +434,15 @@ def cmd_schedule(a):
     return 2
 
 
+def cmd_aggregate(a):
+    from syncguard import aggregate as agg
+    job = agg.load_aggregate_job(a.job)
+    r = agg.run(job)
+    print(f"聚合完成：{r['table']} <- {job.source_table}（{r['rows']} 行，层：{r['layer']}）")
+    print(f"  SQL：{r['sql']}")
+    return 0
+
+
 def cmd_dialect(a):
     if a.list or not a.dsn:
         print(f"支持的 SQL 方言（{len(dg.ALL)} 种）：")
@@ -674,6 +683,9 @@ def build_parser():
     sp.add_argument("--name", help="作业名（jobs/<name>.yaml 的文件名）")
     sp.add_argument("--cron", help="5 段 cron，例：0 2 * * *")
     sp.set_defaults(func=cmd_schedule)
+
+    sp = sub.add_parser("aggregate", help="企业模型：主题聚合（group_by + count/sum/avg/min/max）")
+    common(sp); sp.set_defaults(func=cmd_aggregate)
 
     sp = sub.add_parser("dialect", help="SQL 方言判定与连通性探测")
     sp.add_argument("--dsn", help="要探测的连接串；不传则只列出支持的方言")

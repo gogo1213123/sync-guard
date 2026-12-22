@@ -21,7 +21,7 @@ git clone https://github.com/gogo1213123/sync-guard.git
 cd sync-guard
 pip install -r requirements.txt
 
-python -m pytest                                          # 168 个用例；未配 PG 时 10 个自动跳过
+python -m pytest                                          # 171 个用例；未配 PG 时 10 个自动跳过
 python -m syncguard demo --job jobs/outpatient_diag.yaml --rows 5000
 
 # 指标开发演示：规则表 xlsx → 三件套 → 装载 → 校验
@@ -63,6 +63,7 @@ python -m syncguard indicator --job jobs/indicator_demo.yaml --do verify --form 
 | v0.11.0 | 安全 + 接口校验 | 分级分类/脱敏（`/app/security`）+ 接口质量校验（`/app/quality` 卡片） |
 | v0.12.0 | 作业调度 | 获取层 ETL 调度：cron 定时跑作业（`/app/schedule`，`scheduler.db`） |
 | **v1.0.0** | **收口** | 15 张页面截图重拍、三分钟验证补指标链路、文档收口 |
+| v1.1.0 | 企业模型 | 主题聚合（`aggregate` 作业：group_by + count/sum/avg/min/max，示例 `dm_visit_dept`） |
 
 ---
 
@@ -515,6 +516,7 @@ PG 对账把整表读进内存（→ 服务端游标 + 按主键归并）。
 │  ├─ catalog.py         数仓目录：元数据扫描 / 快照 / 结构漂移
 │  ├─ spec.py            采集目录 DOCX -> 字段/主键 -> 建表 DDL + 链路骨架
 │  ├─ indicator.py       指标开发：规则表 xlsx -> 模块 -> 三件套 -> 装载 -> 校验
+│  ├─ aggregate.py       企业模型：主题聚合（group_by + count/sum/avg/min/max）
 │  ├─ layers.py          数据分层：作业 layer 标注 -> 7 层（接口层 → … → 信息子层）
 │  ├─ lineage.py         元数据：表级血缘 + 指标算法清单
 │  ├─ security.py        安全：字段分级分类（L1~L4）+ 脱敏样例
@@ -532,7 +534,7 @@ PG 对账把整表读进内存（→ 服务端游标 + 按主键归并）。
 │  ├─ import_standard.py 标准码值导入器（CSV/XLSX → std_code_item，支持 dry-run）
 │  ├─ gen_warehouse.py   采集目录建仓器（DOCX → DDL / lineages.yaml）
 │  └─ make_demo_rules.py 生成演示规则表（标准库 xlsx 写入）
-├─ tests/                168 个测试（未配 PG 环境变量时 10 个自动跳过）
+├─ tests/                171 个测试（未配 PG 环境变量时 10 个自动跳过）
 ├─ experiments/          对照实验矩阵（SQLite / PG 两套结果）
 ├─ local_env.ps1         PG 环境变量（gitignored）
 ├─ docs/design.md        设计说明与面试讲解

@@ -1,0 +1,18 @@
+name: dm_visit_dept
+description: 企业模型：就诊科室汇总（按科室汇总就诊次数 / 金额，来自 dwd_visit_diag）
+kind: aggregate
+layer: 企业模型
+
+source:
+  dsn: sqlite:///../data/target.db
+  table: dwd_visit_diag
+
+target:
+  dsn: sqlite:///../data/target.db
+  table: dm_visit_dept
+
+group_by: [dept_code]
+
+metrics:
+  - {name: visit_cnt, fn: count, column: "*", dtype: integer}
+  - {name: amount_sum, fn: sum, column: amount, dtype: numeric}

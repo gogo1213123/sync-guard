@@ -13,6 +13,8 @@ import os
 import sqlite3
 import time
 
+import yaml
+
 from syncguard.connstore import home_dir
 
 DDL = [
@@ -205,10 +207,17 @@ def run_due(jobs_dir: str, now=None) -> list[dict]:
         status, batch, msg = "ok", "", ""
         try:
             path = os.path.join(jobs_dir, f"{name}.yaml")
-            cfg = load_job(path)
-            stats = engine.run(cfg, log=lambda *a, **k: None)
-            batch = stats.get("batch_id") or ""
-            msg = f"读 {stats.get('read')} 写 {stats.get('written')}"
+            with open(path, "r", encoding="utf-8") as f:
+                _raw = yaml.safe_load(f) or {}
+            if str(_raw.get("kind") or "") == "aggregate":
+                from syncguard import aggregate as agg
+                r = agg.run(agg.load_aggregate_job(path))
+                msg = f"聚合 {r['rows']} 行 -> {r['table']}"
+            else:
+                cfg = load_job(path)
+                stats = engine.run(cfg, log=lambda *a, **k: None)
+                batch = stats.get("batch_id") or ""
+                msg = f"读 {stats.get('read')} 写 {stats.get('written')}"
         except Exception as e:
             status = "failed"
             msg = f"{type(e).__name__}: {e}"

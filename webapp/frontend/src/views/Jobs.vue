@@ -98,8 +98,12 @@ async function run(row: any) {
   try {
     const r = await api<any>(`/jobs/${encodeURIComponent(row.id)}/run`, { method: 'POST', json: {} })
     const s = r.stats || {}
-    ElNotification({ title: '同步完成', type: 'success',
-      message: `批次 ${s.batch_id}：读 ${s.read} 写 ${s.written}` })
+    if (s.aggregate) {
+      ElNotification({ title: '聚合完成', type: 'success', message: `${s.table}：${s.written} 行` })
+    } else {
+      ElNotification({ title: '同步完成', type: 'success',
+        message: `批次 ${s.batch_id}：读 ${s.read} 写 ${s.written}` })
+    }
     await load()
   } catch (e: any) {
     ElNotification({ title: '执行失败', type: 'error', message: e.message })

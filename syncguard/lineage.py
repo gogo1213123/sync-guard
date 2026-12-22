@@ -47,7 +47,8 @@ def collect(jobs_dir: str) -> dict:
                 src = (raw.get("source") or {}).get("table")
                 tgt = (raw.get("target") or {}).get("table")
                 if src and tgt:
-                    kind = "mapping" if "fields" in raw else "sync"
+                    kind = ("aggregate" if str(raw.get("kind") or "") == "aggregate"
+                            else ("mapping" if "fields" in raw else "sync"))
                     edges.append({"from": src, "to": tgt, "kind": kind,
                                   "name": name, "label": ""})
         except Exception:

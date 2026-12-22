@@ -88,6 +88,8 @@ def test_all_shipped_jobs_still_load(clean_home):
             continue
         if raw.get("kind") == "indicator":   # 指标作业不是同步 job 配置
             continue
+        if raw.get("kind") == "aggregate":   # 聚合作业也不是同步 job 配置
+            continue
         load_job(os.path.join(d, fn))
         checked += 1
     assert checked >= 3

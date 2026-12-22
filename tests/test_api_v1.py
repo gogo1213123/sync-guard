@@ -766,6 +766,7 @@ def test_layers_api(client):
     assert "dwd_visit_diag_map" in by["存储层"]["tables"]
     assert "src_visit_diag" in by["接口层"]["tables"]
     assert "outpatient_diag" in by["存储层"]["jobs"]
+    assert "dm_visit_dept" in by["企业模型"]["tables"]
 
 
 
@@ -832,3 +833,44 @@ def test_schedules_api(client):
 
     r = client.delete("/api/v1/schedules/outpatient_diag", headers=h)
     assert r.status_code == 200
+
+
+
+def test_aggregate_job_api(client, monkeypatch):
+    """聚合作业：/jobs/{name}/run 跑 aggregate；type=aggregate；预检放行。"""
+    import yaml
+    from syncguard.db import Db
+    from webapp import api_v1
+
+    d = os.path.join(TMP, uuid.uuid4().hex[:8])
+    jobs_dir = os.path.join(d, "jobs")
+    os.makedirs(jobs_dir, exist_ok=True)
+    src = os.path.join(d, "src.db")
+    tgt = os.path.join(d, "tgt.db")
+    db = Db(f"sqlite:///{src}")
+    db.execute("CREATE TABLE t_detail (id INTEGER, dept TEXT, amount REAL)")
+    db.bulk_write("INSERT INTO t_detail (id, dept, amount)", "", 3,
+                  [(1, "D1", 10.0), (2, "D1", 20.0), (3, "D2", 5.0)])
+    db.close()
+    spec = {"name": "agg_api", "kind": "aggregate", "layer": "企业模型",
+            "source": {"dsn": f"sqlite:///{src}", "table": "t_detail"},
+            "target": {"dsn": f"sqlite:///{tgt}", "table": "dm_t"},
+            "group_by": ["dept"],
+            "metrics": [{"name": "cnt", "fn": "count", "column": "*", "dtype": "integer"}]}
+    with open(os.path.join(jobs_dir, "agg_api.yaml"), "w", encoding="utf-8") as f:
+        yaml.safe_dump(spec, f, allow_unicode=True, sort_keys=False)
+    monkeypatch.setattr(api_v1, "JOBS_DIR", jobs_dir)
+
+    _login(client, "op_agg", "secret123", "operator")
+    h = {"X-CSRF-Token": _csrf(client)}
+
+    r = client.get("/api/v1/jobs")
+    assert any(j["id"] == "agg_api" and j["type"] == "aggregate" for j in r.json()["items"])
+
+    r = client.post("/api/v1/jobs/agg_api/preflight", headers=h)
+    assert r.status_code == 200 and r.json()["passed"] is True
+
+    r = client.post("/api/v1/jobs/agg_api/run", headers=h)
+    assert r.status_code == 200, r.text
+    s = r.json()["stats"]
+    assert s["aggregate"] is True and s["written"] == 2

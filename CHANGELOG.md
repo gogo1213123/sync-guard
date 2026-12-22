@@ -1,5 +1,16 @@
 # Changelog
 
+## v1.1.0 — 2026-12-22
+
+按架构图补「企业模型」：主题聚合（aggregate 作业）。
+
+- 新增 `syncguard/aggregate.py`：`kind: aggregate` 作业 —— `group_by` 维度 + 白名单聚合函数
+  `count / sum / avg / min / max`（不执行任意 SQL 表达式）；重跑 = DROP + CREATE + INSERT（幂等）
+- 新增示例作业 `jobs/dm_visit_dept.yaml`（层：企业模型）：`dwd_visit_diag` → `dm_visit_dept`（按科室汇总就诊次数 / 金额）
+- CLI：`python -m syncguard aggregate --job jobs/dm_visit_dept.yaml`
+- API：`POST /api/v1/jobs/{name}/run` 支持聚合作业；预检直接放行；`/api/v1/jobs` 的 type 识别 `aggregate`
+- 调度（`scheduler.run_due`）也能跑聚合作业；`layers` / `lineage` 识别 aggregate（企业模型层 / 血缘边）
+- 用例 168 → 171（test_aggregate 2 个 + 聚合 API 1 个）
 ## v1.0.0 — 2026-12-22
 
 v1 收口：按《数据仓库系统》架构图的六大块（v0.9 → v0.12）全部落地后的文档收尾。

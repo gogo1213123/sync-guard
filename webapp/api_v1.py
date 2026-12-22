@@ -94,7 +94,9 @@ def _job_summary(path: str) -> dict:
         "id": os.path.splitext(os.path.basename(path))[0],
         "name": raw.get("name") or os.path.splitext(os.path.basename(path))[0],
         "description": raw.get("description") or "",
-        "type": "indicator" if kind == "indicator" else ("mapping" if is_mapping else "sync"),
+        "type": ("indicator" if kind == "indicator" else
+                 "aggregate" if kind == "aggregate" else
+                 ("mapping" if is_mapping else "sync")),
         "source_table": src.get("table"),
         "target_table": tgt.get("table"),
         "source_ref": src.get("connection") or src.get("dsn"),
@@ -498,8 +500,12 @@ async def job_preflight(request: Request, name: str):
     if not path:
         return err(404, f"找不到作业：{name}")
     with open(path, "r", encoding="utf-8") as f:
-        if (__import__("yaml").safe_load(f) or {}).get("kind") == "indicator":
-            return err(422, "这是指标作业，请到「指标开发」页操作")
+        _raw = __import__("yaml").safe_load(f) or {}
+    if _raw.get("kind") == "indicator":
+        return err(422, "这是指标作业，请到「指标开发」页操作")
+    if _raw.get("kind") == "aggregate":
+        return {"job": name, "passed": True, "checks": [
+            {"level": "PASS", "code": "AGG", "message": "聚合作业：无需预检，直接点「运行」"}]}
     try:
         cfg = load_job(path)
         checks = pf.preflight(cfg)
@@ -526,6 +532,15 @@ async def job_run(request: Request, name: str):
         raw = __import__("yaml").safe_load(f) or {}
     if raw.get("kind") == "indicator":
         return err(422, "这是指标作业，请到「指标开发」页操作")
+    if raw.get("kind") == "aggregate":
+        try:
+            from syncguard import aggregate as agg
+            r = agg.run(agg.load_aggregate_job(path))
+        except Exception as e:
+            return err(502, f"{type(e).__name__}: {e}")
+        return {"job": name, "operator": sess["username"],
+                "stats": {"aggregate": True, "table": r["table"], "layer": r["layer"],
+                          "read": r["rows"], "written": r["rows"], "batch_id": ""}}
     if "fields" in raw:
         return err(422, "这是映射规格，请用 map 命令执行（映射页在 v0.8 提供）")
     try:
