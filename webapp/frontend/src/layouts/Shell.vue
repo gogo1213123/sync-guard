@@ -1,105 +1,105 @@
 <template>
-  <el-container class="shell">
-    <el-aside :width="collapse ? '64px' : '232px'" class="aside">
+  <div class="shell">
+    <header class="topbar">
       <div class="brand" @click="router.push('/')">
         <span class="logo">SG</span>
-        <span v-if="!collapse" class="brand-text">
-          <span class="name">sync-guard</span>
-          <span class="sub">医疗数据同步可靠性保障</span>
-        </span>
+        <span class="bname">sync-guard</span>
       </div>
-
-      <el-scrollbar class="nav-scroll">
-        <el-menu :collapse="collapse" :default-active="active" class="menu" @select="onSelect">
-          <template v-for="g in nav" :key="g.title">
-            <div v-if="!collapse" class="nav-group">{{ g.title }}</div>
-            <el-menu-item v-for="it in g.items" :key="it.path" :index="it.path">
-              <el-icon><component :is="it.icon" /></el-icon>
-              <template #title>{{ it.label }}</template>
-            </el-menu-item>
-          </template>
-        </el-menu>
-      </el-scrollbar>
-
-      <div v-if="!collapse" class="aside-foot"><i />本地部署 · 127.0.0.1</div>
-    </el-aside>
-
-    <el-container class="right">
-      <el-header class="header">
-        <el-button text class="icon-btn" @click="collapse = !collapse">
-          <el-icon :size="18"><Expand v-if="collapse" /><Fold v-else /></el-icon>
+      <nav class="mtabs">
+        <button v-for="m in modules" :key="m.key" class="mtab" :class="{ on: curModule.key === m.key }"
+                @click="goModule(m)">{{ m.label }}</button>
+      </nav>
+      <div class="spacer" />
+      <el-tooltip :content="dark ? '切到浅色' : '切到深色'" placement="bottom">
+        <el-button text circle class="icon-btn" @click="toggleTheme">
+          <el-icon :size="17"><Sunny v-if="dark" /><Moon v-else /></el-icon>
         </el-button>
-        <div class="crumb">
-          <span class="crumb-root">sync-guard</span>
-          <span class="crumb-sep">/</span>
-          <span class="crumb-page">{{ pageTitle }}</span>
-        </div>
-        <div class="spacer" />
-        <el-tooltip :content="dark ? '切到浅色' : '切到深色'" placement="bottom">
-          <el-button text circle class="icon-btn" @click="toggleTheme">
-            <el-icon :size="17"><Sunny v-if="dark" /><Moon v-else /></el-icon>
-          </el-button>
-        </el-tooltip>
-        <el-dropdown @command="onCommand">
-          <span class="user">
-            <span class="avatar">{{ initial }}</span>
-            <span class="user-name">{{ auth.displayName }}</span>
-            <el-icon class="caret" :size="12"><ArrowDown /></el-icon>
-          </span>
-          <template #dropdown>
-            <el-dropdown-menu>
-              <el-dropdown-item command="logout">退出登录</el-dropdown-item>
-            </el-dropdown-menu>
-          </template>
-        </el-dropdown>
-      </el-header>
-      <el-main class="main"><router-view /></el-main>
-    </el-container>
-  </el-container>
+      </el-tooltip>
+      <el-dropdown @command="onCommand">
+        <span class="user">
+          <span class="avatar">{{ initial }}</span>
+          <span class="user-name">{{ auth.displayName }}</span>
+          <el-icon class="caret" :size="12"><ArrowDown /></el-icon>
+        </span>
+        <template #dropdown>
+          <el-dropdown-menu>
+            <el-dropdown-item command="logout">退出登录</el-dropdown-item>
+          </el-dropdown-menu>
+        </template>
+      </el-dropdown>
+    </header>
+
+    <div class="body">
+      <aside class="aside">
+        <div class="aside-title">{{ curModule.label }}</div>
+        <button v-for="it in curModule.items" :key="it.path" class="navitem"
+                :class="{ on: route.path === it.path }" @click="router.push(it.path)">
+          <el-icon :size="15"><component :is="it.icon" /></el-icon>
+          <span>{{ it.label }}</span>
+        </button>
+        <div class="aside-foot"><i />本地部署 · 127.0.0.1</div>
+      </aside>
+      <main class="main"><router-view /></main>
+    </div>
+  </div>
 </template>
 
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
 import {
-  ArrowDown, CircleCheck, Collection, Connection, DataAnalysis, Expand, Fold, Grid,
+  ArrowDown, CircleCheck, Collection, Connection, DataAnalysis, DataBoard, Grid,
   List, Lock, Moon, Notebook, Odometer, Search, Share, Sunny, Tickets, Timer, TrendCharts
 } from '@element-plus/icons-vue'
 import { useAuth } from '@/stores/auth'
 
+interface NavItem { label: string; path: string; icon: any }
+interface ModuleDef { key: string; label: string; items: NavItem[] }
+
 const router = useRouter()
 const route = useRoute()
 const auth = useAuth()
-const collapse = ref(window.innerWidth < 1024)
 const dark = ref(document.documentElement.classList.contains('dark'))
 
-const nav = [
-  { title: '工作台', items: [{ label: '总览', path: '/', icon: Odometer }] },
-  { title: '数据接入', items: [
-    { label: '连接', path: '/connections', icon: Connection },
-    { label: '作业', path: '/jobs', icon: Tickets },
-    { label: '作业调度', path: '/schedule', icon: Timer },
-    { label: '运行记录', path: '/runs', icon: List }
-  ] },
-  { title: '数据开发', items: [
-    { label: '数据查询', path: '/query', icon: Search },
+const modules: ModuleDef[] = [
+  { key: 'home', label: '总览', items: [{ label: '总览', path: '/', icon: Odometer }] },
+  { key: 'dev', label: '数据开发', items: [
+    { label: '数据开发', path: '/studio', icon: DataBoard },
     { label: '指标开发', path: '/indicators', icon: TrendCharts },
-    { label: '映射', path: '/mapping', icon: Share },
-    { label: '数据标准', path: '/std', icon: Collection }
+    { label: '映射', path: '/mapping', icon: Share }
   ] },
-  { title: '数据治理', items: [
-    { label: '数据质量', path: '/quality', icon: CircleCheck },
+  { key: 'integ', label: '数据集成', items: [
+    { label: '连接', path: '/connections', icon: Connection },
+    { label: '作业', path: '/jobs', icon: Tickets }
+  ] },
+  { key: 'ops', label: '运维中心', items: [
+    { label: '运行记录', path: '/runs', icon: List },
+    { label: '作业调度', path: '/schedule', icon: Timer }
+  ] },
+  { key: 'map', label: '数据地图', items: [
     { label: '数仓目录', path: '/catalog', icon: Notebook },
     { label: '元数据', path: '/metadata', icon: DataAnalysis },
-    { label: '数据分层', path: '/layers', icon: Grid },
+    { label: '数据分层', path: '/layers', icon: Grid }
+  ] },
+  { key: 'dq', label: '数据质量', items: [
+    { label: '数据质量', path: '/quality', icon: CircleCheck },
+    { label: '数据标准', path: '/std', icon: Collection }
+  ] },
+  { key: 'sec', label: '安全中心', items: [
     { label: '安全管理', path: '/security', icon: Lock }
+  ] },
+  { key: 'svc', label: '数据服务', items: [
+    { label: '数据查询', path: '/query', icon: Search }
   ] }
 ]
 
-const active = computed(() => route.path)
-const pageTitle = computed(() => (route.meta.title as string) || '总览')
+const curModule = computed<ModuleDef>(() =>
+  modules.find(m => m.items.some(i => i.path === route.path)) || modules[0])
 const initial = computed(() => (auth.user?.username || '?').slice(0, 1).toUpperCase())
+
+function goModule(m: ModuleDef) {
+  router.push(m.items[0].path)
+}
 
 function toggleTheme() {
   dark.value = !dark.value
@@ -118,84 +118,59 @@ async function onCommand(cmd: string) {
     router.push('/login')
   }
 }
-
-function onSelect(index: string) {
-  if (index.startsWith('/__')) ElMessage.info('该页面还在迁移中，请先用命令行')
-  else router.push(index)
-}
 </script>
 
 <style scoped>
-.shell { height: 100vh; }
-.aside {
-  display: flex; flex-direction: column; overflow: hidden;
-  background: linear-gradient(180deg, var(--sg-side-bg) 0%, var(--sg-side-bg-2) 100%);
-  border-right: 1px solid rgba(0, 0, 0, .18);
-  transition: width .2s ease;
+.shell { height: 100vh; display: flex; flex-direction: column; background: var(--sg-bg); }
+
+.topbar {
+  height: 52px; flex: none; display: flex; align-items: center; gap: 10px; padding: 0 14px;
+  background: linear-gradient(90deg, #162036 0%, #0e1626 100%); color: #9fb0cb;
+  border-bottom: 1px solid rgba(0, 0, 0, .25);
 }
-.brand { display: flex; align-items: center; gap: 10px; padding: 16px 16px 12px; cursor: pointer; flex: none; }
+html.dark .topbar { background: linear-gradient(90deg, #101827 0%, #0b111d 100%); }
+.brand { display: flex; align-items: center; gap: 8px; cursor: pointer; margin-right: 6px; flex: none; }
 .logo {
-  width: 32px; height: 32px; border-radius: 10px; flex: none;
-  display: grid; place-items: center; color: #fff; font-weight: 800; font-size: 13px; letter-spacing: .5px;
+  width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center;
+  color: #fff; font-weight: 800; font-size: 12px; letter-spacing: .3px;
   background: linear-gradient(135deg, #4f8cff 0%, #22c1a4 100%);
-  box-shadow: 0 4px 14px rgba(34, 140, 255, .35);
+  box-shadow: 0 3px 10px rgba(34, 140, 255, .35);
 }
-.brand-text { display: flex; flex-direction: column; overflow: hidden; line-height: 1.25; }
-.name { color: #fff; font-weight: 700; font-size: 14.5px; letter-spacing: .3px; white-space: nowrap; }
-.sub { color: var(--sg-side-dim); font-size: 10.5px; white-space: nowrap; letter-spacing: .2px; }
-
-.nav-scroll { flex: 1; min-height: 0; }
-.nav-group { padding: 14px 20px 4px; font-size: 11px; letter-spacing: 1.2px; color: var(--sg-side-dim); }
-.menu {
-  --el-menu-bg-color: transparent;
-  --el-menu-text-color: var(--sg-side-text);
-  --el-menu-hover-bg-color: rgba(255, 255, 255, .06);
-  --el-menu-active-color: #ffffff;
-  border-right: none;
-  padding-bottom: 10px;
+.bname { color: #fff; font-weight: 700; font-size: 14px; letter-spacing: .2px; }
+.mtabs { display: flex; gap: 2px; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.mtabs::-webkit-scrollbar { display: none; }
+.mtab {
+  border: none; background: transparent; color: #9fb0cb; font-size: 13px;
+  padding: 7px 12px; border-radius: 8px; cursor: pointer; white-space: nowrap;
+  transition: background .15s ease, color .15s ease;
 }
-.menu :deep(.el-menu-item) {
-  height: 40px; line-height: 40px; margin: 2px 10px; border-radius: 10px;
-  font-size: 13.5px; color: var(--sg-side-text); transition: background .16s ease, color .16s ease;
-}
-.menu :deep(.el-menu-item .el-icon) { color: var(--sg-side-text); }
-.menu :deep(.el-menu-item:hover) { background: rgba(255, 255, 255, .06); color: #fff; }
-.menu :deep(.el-menu-item:hover .el-icon) { color: #fff; }
-.menu :deep(.el-menu-item.is-active) {
-  color: #fff; font-weight: 600;
-  background: linear-gradient(90deg, rgba(109, 141, 255, .34), rgba(109, 141, 255, .06));
-  box-shadow: inset 0 0 0 1px rgba(140, 170, 255, .22);
-}
-.menu :deep(.el-menu-item.is-active .el-icon) { color: #b9ccff; }
-.menu.el-menu--collapse :deep(.el-menu-item) { margin: 2px 8px; padding: 0 !important; justify-content: center; }
-
-.aside-foot { display: flex; align-items: center; gap: 7px; padding: 10px 18px 14px; font-size: 11px; color: var(--sg-side-dim); flex: none; }
-.aside-foot i { width: 6px; height: 6px; border-radius: 50%; background: #38d6a4; box-shadow: 0 0 0 3px rgba(56, 214, 164, .18); }
-
-.right { min-width: 0; }
-.header {
-  height: 56px; display: flex; align-items: center; gap: 8px; padding: 0 16px;
-  background: var(--sg-header-bg); backdrop-filter: blur(10px);
-  border-bottom: 1px solid var(--sg-line);
-}
-.icon-btn { width: 32px; height: 32px; padding: 0; color: var(--sg-muted); }
-.icon-btn:hover { color: var(--sg-primary); background: var(--sg-primary-soft); }
-.crumb { display: flex; align-items: center; gap: 7px; font-size: 13px; margin-left: 4px; }
-.crumb-root { color: var(--sg-muted); }
-.crumb-sep { color: var(--sg-line-strong); }
-.crumb-page { font-weight: 600; color: var(--sg-text); }
+.mtab:hover { color: #fff; background: rgba(255, 255, 255, .07); }
+.mtab.on { color: #fff; font-weight: 600; background: rgba(109, 141, 255, .26); box-shadow: inset 0 0 0 1px rgba(140, 170, 255, .28); }
 .spacer { flex: 1; }
-.user { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; padding: 4px 8px 4px 4px; border-radius: 999px; transition: background .16s ease; }
-.user:hover { background: var(--sg-primary-soft); }
-.avatar {
-  width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center;
-  color: #fff; font-size: 12px; font-weight: 700;
-  background: var(--sg-grad-primary);
+.icon-btn { width: 30px; height: 30px; padding: 0; color: #9fb0cb; }
+.icon-btn:hover { color: #fff; background: rgba(255, 255, 255, .08); }
+.user { display: inline-flex; align-items: center; gap: 7px; cursor: pointer; padding: 3px 8px 3px 3px; border-radius: 999px; }
+.user:hover { background: rgba(255, 255, 255, .08); }
+.avatar { width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; color: #fff; font-size: 12px; font-weight: 700; background: var(--sg-grad-primary); }
+.user-name { font-size: 12.5px; color: #dbe4f0; }
+.caret { color: #9fb0cb; }
+
+.body { flex: 1; display: flex; min-height: 0; }
+.aside {
+  width: 196px; flex: none; display: flex; flex-direction: column; gap: 2px;
+  padding: 10px 8px; background: var(--sg-panel); border-right: 1px solid var(--sg-line); overflow-y: auto;
 }
-.user-name { font-size: 13px; color: var(--sg-text); }
-.caret { color: var(--sg-muted); }
+.aside-title { font-size: 11px; letter-spacing: 1.2px; color: var(--sg-muted); padding: 6px 10px 8px; }
+.navitem {
+  display: flex; align-items: center; gap: 8px; width: 100%; border: none; background: transparent;
+  color: var(--sg-text-2); font-size: 13px; padding: 8px 10px; border-radius: 9px; cursor: pointer; text-align: left;
+}
+.navitem:hover { background: var(--sg-primary-soft); color: var(--sg-primary); }
+.navitem.on { background: var(--sg-primary-soft); color: var(--sg-primary); font-weight: 600; }
+.aside-foot { margin-top: auto; display: flex; align-items: center; gap: 7px; padding: 10px 8px 4px; font-size: 11px; color: var(--sg-muted); }
+.aside-foot i { width: 6px; height: 6px; border-radius: 50%; background: #38d6a4; box-shadow: 0 0 0 3px rgba(56, 214, 164, .18); }
 .main {
-  padding: 0; overflow: auto;
+  flex: 1; min-width: 0; overflow: auto;
   background:
     radial-gradient(1100px 380px at 100% -12%, rgba(59, 110, 246, .08), transparent 62%),
     radial-gradient(900px 320px at -10% 108%, rgba(18, 184, 134, .06), transparent 60%),

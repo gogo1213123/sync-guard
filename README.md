@@ -65,6 +65,7 @@ python -m syncguard indicator --job jobs/indicator_demo.yaml --do verify --form 
 | **v1.0.0** | **收口** | 15 张页面截图重拍、三分钟验证补指标链路、文档收口 |
 | v1.1.0 | 企业模型 | 主题聚合（`aggregate` 作业：group_by + count/sum/avg/min/max，示例 `dm_visit_dept`） |
 | v1.2.0 | 界面改版 | 分组侧栏 + 图标、彩色 KPI 卡、快捷入口、浅/暗双主题；功能 0 删减 |
+| v1.3.0 | 数据开发工作台 | 参照 DataWorks：8 个顶层模块 + `/app/studio` 工作流 DAG（资源树 / 作业节点 / 依赖 / 属性面板） |
 
 ---
 
@@ -249,6 +250,7 @@ python run_web.py            # http://127.0.0.1:5000/app
 |---|---|---|
 | 登录 | `/app/login` | 账号由管理员创建 |
 | 总览 | `/app/` | 连接数/作业数/最近批次 + 空状态引导 |
+| 数据开发 | `/app/studio` | 参照 DataWorks：工作流资源树 + 作业节点 DAG 画布 + 属性面板 |
 | 连接 | `/app/connections` | 测试连接（密码只进内存）、admin 可增删 |
 | 作业 | `/app/jobs` | 预检 / 运行，viewer 按钮禁用 |
 | 运行记录 | `/app/runs` | 批次列表 + 详情（指标 / 分片 / 四层对账 / 立即对账） |
@@ -278,8 +280,8 @@ python run_web.py            # http://127.0.0.1:5000/app
 | ![](docs/screenshots/metadata.png) | ![](docs/screenshots/layers.png) |
 | **安全管理** | **映射** |
 | ![](docs/screenshots/security.png) | ![](docs/screenshots/mapping.png) |
-| **作业调度** | |
-| ![](docs/screenshots/schedule.png) | |
+| **数据开发** | **作业调度** |
+| ![](docs/screenshots/studio.png) | ![](docs/screenshots/schedule.png) |
 
 前端源码在 `webapp/frontend/`，构建产物在 `webapp/static/app/`（**已入库**）。
 改完前端必须重新构建并一起提交，CI 会校验产物是否为最新。
