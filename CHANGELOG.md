@@ -1,5 +1,19 @@
 # Changelog
 
+## v0.9.1 — 2026-12-22
+
+按架构图落地数据管理②：数仓目录页 + 映射页（侧边栏 4 个「建设中」占位全部清零）。
+
+- 新增接口：`GET /api/v1/catalog`（表 / 字段 / 注释覆盖 / 最近快照 / 结构漂移）、
+  `POST /api/v1/catalog/snapshot`、`GET /api/v1/catalog/table`（单表字段 + 索引 + 精确行数）；
+  仅 PostgreSQL，SQLite 作业返回 422 提示
+- 新增接口：`GET /api/v1/mapping`（映射规格 + 字段表）、`POST /api/v1/mapping/validate`、
+  `POST /api/v1/mapping/ddl?apply=0|1`、`POST /api/v1/mapping/sync`
+- 新增页面 `/app/catalog`（数仓目录：表列表 / 注释覆盖 / 漂移记录 / 表详情抽屉）
+- 新增页面 `/app/mapping`（字段映射：目标字段 ← 来源 / 码值映射 / cast；校验、查看 DDL、执行 DDL、同步）
+- 侧边栏「映射」「数仓目录」解除「建设中」→ **4 个占位清零**
+- README：旧界面入口表重写（能力 → 界面入口 → 命令行）
+- 用例 158 → 160（catalog 422 + mapping 全链路 2 个）
 ## v0.9.0 — 2026-12-22
 
 按《数据仓库系统》架构图开发第一步（数据管理）：数据质量页 + 数据标准页。

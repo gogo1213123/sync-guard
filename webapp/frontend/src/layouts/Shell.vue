@@ -12,10 +12,10 @@
         <el-menu-item index="/query">数据查询</el-menu-item>
         <el-menu-item index="/runs">运行记录</el-menu-item>
         <el-menu-item index="/indicators">指标开发</el-menu-item>
-        <el-menu-item index="/__mapping" disabled>映射（建设中）</el-menu-item>
+        <el-menu-item index="/mapping">映射</el-menu-item>
         <el-menu-item index="/std">数据标准</el-menu-item>
         <el-menu-item index="/quality">数据质量</el-menu-item>
-        <el-menu-item index="/__catalog" disabled>数仓目录（建设中）</el-menu-item>
+        <el-menu-item index="/catalog">数仓目录</el-menu-item>
       </el-menu>
     </el-aside>
 

@@ -17,7 +17,9 @@ export const router = createRouter({
         { path: 'indicators', name: 'indicators', component: () => import('@/views/Indicators.vue') },
         { path: 'query', name: 'query', component: () => import('@/views/Query.vue') },
         { path: 'quality', name: 'quality', component: () => import('@/views/Quality.vue') },
-        { path: 'std', name: 'std', component: () => import('@/views/Std.vue') }
+        { path: 'std', name: 'std', component: () => import('@/views/Std.vue') },
+        { path: 'catalog', name: 'catalog', component: () => import('@/views/Catalog.vue') },
+        { path: 'mapping', name: 'mapping', component: () => import('@/views/Mapping.vue') }
       ]
     },
     { path: '/:pathMatch(.*)*', redirect: '/' }

@@ -639,3 +639,84 @@ def test_quality_standards_require_operator(client):
     h = {"X-CSRF-Token": _csrf(client)}
     assert client.post("/api/v1/quality/run?job=nope", headers=h).status_code == 403
     assert client.post("/api/v1/standards/seed?job=nope", headers=h).status_code == 403
+
+
+
+def _make_mapping_job():
+    """临时映射规格（sqlite 源 / 目标）+ 已写入的 GENDER 码表。"""
+    import yaml
+    from syncguard import standards as std_mod
+    from syncguard.db import Db
+
+    d = os.path.join(TMP, uuid.uuid4().hex[:8])
+    jobs_dir = os.path.join(d, "jobs")
+    os.makedirs(jobs_dir, exist_ok=True)
+    src_db = os.path.join(d, "src.db")
+    tgt_db = os.path.join(d, "tgt.db")
+
+    db = Db(f"sqlite:///{src_db}")
+    db.execute("CREATE TABLE t_src (row_id INTEGER, id INTEGER, name TEXT, gender TEXT)")
+    db.bulk_write("INSERT INTO t_src (row_id, id, name, gender)", "", 4,
+                  [(1, 1, "张三", "1"), (2, 2, "李四", "2")])
+    db.close()
+
+    tgt = Db(f"sqlite:///{tgt_db}")
+    std_mod.seed_standards(tgt)
+    tgt.close()
+
+    spec = {
+        "name": "map_api",
+        "source": {"dsn": f"sqlite:///{src_db}", "table": "t_src"},
+        "target": {"dsn": f"sqlite:///{tgt_db}", "table": "t_dst"},
+        "key": ["id"],
+        "shard": {"column": "row_id", "size": 10},
+        "page": {"size": 10},
+        "run_dir": os.path.join(d, "runs_map"),
+        "fields": [
+            {"target": "id", "source": "id", "type": "integer", "not_null": True},
+            {"target": "name", "source": "name", "type": "text"},
+            {"target": "gender_name", "source": "gender", "type": "text", "code_map": "GENDER"},
+            {"target": "src_system", "const": "outpatient", "type": "text"},
+        ],
+    }
+    with open(os.path.join(jobs_dir, "map_api.yaml"), "w", encoding="utf-8") as f:
+        yaml.safe_dump(spec, f, allow_unicode=True, sort_keys=False)
+    return "map_api", jobs_dir
+
+
+def test_catalog_api_sqlite_rejected(client):
+    """数仓目录只支持 PostgreSQL：SQLite 作业明确报 422，而不是 500。"""
+    _login(client)
+    r = client.get("/api/v1/catalog?job=outpatient_diag")
+    assert r.status_code == 422, r.text
+    assert "PostgreSQL" in r.json()["error"]
+
+
+def test_mapping_api(client, monkeypatch):
+    from webapp import api_v1
+    _login(client, "op_m", "secret123", "operator")
+    name, jobs_dir = _make_mapping_job()
+    monkeypatch.setattr(api_v1, "JOBS_DIR", jobs_dir)
+    h = {"X-CSRF-Token": _csrf(client)}
+
+    r = client.get(f"/api/v1/mapping?job={name}")
+    assert r.status_code == 200, r.text
+    assert len(r.json()["fields"]) == 4
+
+    r = client.post(f"/api/v1/mapping/validate?job={name}", headers=h)
+    assert r.status_code == 200, r.text
+    assert r.json()["passed"] is True
+
+    r = client.post(f"/api/v1/mapping/ddl?job={name}", headers=h)
+    assert r.status_code == 200 and r.json()["applied"] is False
+    assert len(r.json()["stmts"]) >= 2
+
+    r = client.post(f"/api/v1/mapping/ddl?job={name}&apply=1", headers=h)
+    assert r.status_code == 200, r.text
+    assert r.json()["applied"] is True
+
+    r = client.post(f"/api/v1/mapping/sync?job={name}", headers=h)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["stats"]["written"] == 2
+    assert body["recon_passed"] is True

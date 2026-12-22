@@ -19,7 +19,7 @@ git clone https://github.com/gogo1213123/sync-guard.git
 cd sync-guard
 pip install -r requirements.txt
 
-python -m pytest                                          # 158 个用例；未配 PG 时 10 个自动跳过
+python -m pytest                                          # 160 个用例；未配 PG 时 10 个自动跳过
 python -m syncguard demo --job jobs/outpatient_diag.yaml --rows 5000
 ```
 
@@ -48,6 +48,7 @@ python -m syncguard demo --job jobs/outpatient_diag.yaml --rows 5000
 | v0.7.8 | 运行记录 | 批次列表 + 详情（指标 / 分片 / 四层对账）+ 立即对账 |
 | v0.8.0 | 指标开发 | 规则表 xlsx → 模块 → 三件套 → 装载 → 校验 + 看板 |
 | v0.9.0 | 数据管理① | 按架构图落地：数据质量页 + 数据标准页（`docs/architecture.md`） |
+| v0.9.1 | 数据管理② | 数仓目录页 + 映射页（侧边栏「建设中」清零） |
 
 ---
 
@@ -98,15 +99,15 @@ python run_web.py        # 或 PyCharm 运行配置「⑨ 启动可视化」
 打开 <http://127.0.0.1:5000> 会跳到新版界面 `/app/`；接口文档（FastAPI 自动生成）在
 <http://127.0.0.1:5000/docs>。
 
-**v0.7.3 起只有一套界面**：旧 Jinja 页面（同步看板 / 批次详情 / 数仓目录 / 数据标准 / 数据质量）
-连同 `/action/*` 表单接口一起删除。这些能力仍在包里和命令行，界面入口在侧边栏以「建设中」占位：
+**v0.7.3 起只有一套界面**：旧 Jinja 页面连同 `/action/*` 表单接口一起删除，能力迁到 SPA（`/app`）与命令行：
 
-| 旧页面 | 现在的入口 |
-|---|---|
-| 同步看板 / 批次详情 | `python -m syncguard status --job jobs/outpatient_diag.yaml` |
-| 数据标准 | `python -m syncguard std --job ... --do all` |
-| 数据质量 | `python -m syncguard quality --job ...` |
-| 数仓目录 | 暂无命令行，`syncguard/catalog.py` 的函数可直接调用 |
+| 能力 | 界面入口 | 命令行 |
+|---|---|---|
+| 同步看板 / 批次详情 | `/app/runs` | `python -m syncguard status --job ...` |
+| 数据标准 | `/app/std` | `python -m syncguard std --job ... --do all` |
+| 数据质量 | `/app/quality` | `python -m syncguard quality --job ...` |
+| 数仓目录 | `/app/catalog`（仅 PostgreSQL） | `syncguard/catalog.py` 函数 |
+| 字段映射 | `/app/mapping` | `python -m syncguard map --job ... --do validate|ddl|sync` |
 
 演示动作同理走命令行（`gen` / `run` / `run --fault crash` / `reconcile` / `rollback`），
 界面本身不含业务逻辑。
@@ -145,7 +146,7 @@ python main.py std --job jobs/outpatient_diag_pg.yaml --do all
 - `--do seed` 写入码表（幂等，重复执行不产生重复行）
 - `--do view` 建/刷新标准化视图 `v_dwd_visit_diag_std`（码值 → 标准名称 + 命中标记）
 - `--do check` 码表校验：PASS / WARN / FAIL 三档
-- 界面入口：侧边栏「数据标准（建设中）」；当前用上面的命令行
+- 界面入口：侧边栏「数据标准」（`/app/std`）
 
 **一个刻意的设计**：演示数据默认注入 1% 非国标码值（`--dirty 0.01`），
 所以典型结果是 **四层对账全 PASS，同时码表校验 FAIL 2 项**——同步没错，是上游数据脏。
@@ -239,7 +240,8 @@ python run_web.py            # http://127.0.0.1:5000/app
 | 数据查询 | `/app/query` | 登录连接后选表 + 字段，只读取数（最多 1000 行） |
 | 数据标准 | `/app/std` | 国标码表 / 字段标准覆盖 / 码表校验 |
 | 数据质量 | `/app/quality` | 质量规则 + 校验结果（PASS / WARN / FAIL） |
-| 数仓目录 / 映射 | 侧边栏（建设中，禁用） | 暂只提供命令行 |
+| 数仓目录 | `/app/catalog` | 表 / 字段 / 注释覆盖 / 快照 / 结构漂移（仅 PostgreSQL） |
+| 映射 | `/app/mapping` | 映射规格字段表 + 校验 / DDL / 同步 |
 
 ![总览](docs/screenshots/overview.png)
 
@@ -497,7 +499,7 @@ PG 对账把整表读进内存（→ 服务端游标 + 按主键归并）。
 │  ├─ import_standard.py 标准码值导入器（CSV/XLSX → std_code_item，支持 dry-run）
 │  ├─ gen_warehouse.py   采集目录建仓器（DOCX → DDL / lineages.yaml）
 │  └─ make_demo_rules.py 生成演示规则表（标准库 xlsx 写入）
-├─ tests/                158 个测试（未配 PG 环境变量时 10 个自动跳过）
+├─ tests/                160 个测试（未配 PG 环境变量时 10 个自动跳过）
 ├─ experiments/          对照实验矩阵（SQLite / PG 两套结果）
 ├─ local_env.ps1         PG 环境变量（gitignored）
 ├─ docs/design.md        设计说明与面试讲解

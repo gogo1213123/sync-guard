@@ -15,11 +15,13 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 from syncguard import auth
+from syncguard import catalog as cat
 from syncguard import connstore as cs
 from syncguard import control
 from syncguard import dialect as dg
 from syncguard import engine
 from syncguard import indicator as ind
+from syncguard import mapping as mp
 from syncguard import metrics as mx
 from syncguard import preflight as pf
 from syncguard import quality as qual
@@ -887,3 +889,216 @@ async def std_items(request: Request, set_code: str, job: str | None = None):
     finally:
         tgt.close()
     return {"set_code": set_code, "items": rows}
+
+# ---------------- 数仓目录（架构图：数据管理 / 元数据管理） ----------------
+@router.get("/catalog")
+async def get_catalog(request: Request, job: str | None = None):
+    """扫描目标库（PostgreSQL）：表 / 字段 / 注释覆盖 + 最近快照 + 最近结构漂移。"""
+    sess, bad = _need(request)
+    if bad:
+        return bad
+    cfg, bad = _sync_job_cfg(job)
+    if bad:
+        return bad
+    tgt = Db(cfg.target_dsn)
+    try:
+        if tgt.kind != "postgres":
+            return err(422, "数仓目录只支持 PostgreSQL（当前作业的目标端是 SQLite）")
+        cat.ensure_catalog(tgt)
+        tables = cat.scan(tgt)
+        for t in tables:
+            t["size"] = cat.pretty_bytes(t["total_bytes"])
+        latest = cat.latest_snapshot(tgt)
+        drift = cat.recent_drift(tgt, 30)
+        total_cols = sum(t["column_count"] for t in tables)
+        commented = sum(t["commented_columns"] for t in tables)
+        return {
+            "job": cfg.name, "schema": "public", "tables": tables,
+            "latest": ({"snap_id": latest["snap_id"], "taken_at": str(latest["taken_at"])}
+                       if latest else None),
+            "drift": [{**d, "detected_at": str(d["detected_at"])} for d in drift],
+            "coverage": {"total_cols": total_cols, "commented": commented,
+                         "pct": round(commented / total_cols * 100) if total_cols else 0},
+        }
+    except Exception as e:
+        return err(502, f"{type(e).__name__}: {e}")
+    finally:
+        tgt.close()
+
+
+@router.post("/catalog/snapshot")
+async def catalog_snapshot(request: Request, job: str | None = None):
+    """拍一次结构快照；和上一次快照比对，产出漂移记录。"""
+    sess, bad = _need(request, "operator")
+    if bad:
+        return bad
+    bad = _need_csrf(request)
+    if bad:
+        return bad
+    cfg, bad = _sync_job_cfg(job)
+    if bad:
+        return bad
+    tgt = Db(cfg.target_dsn)
+    try:
+        if tgt.kind != "postgres":
+            return err(422, "数仓目录只支持 PostgreSQL（当前作业的目标端是 SQLite）")
+        return cat.take_snapshot(tgt)
+    except Exception as e:
+        return err(502, f"{type(e).__name__}: {e}")
+    finally:
+        tgt.close()
+
+
+@router.get("/catalog/table")
+async def catalog_table(request: Request, schema: str = "public", table: str = "",
+                        job: str | None = None):
+    """单表详情：字段 + 索引 + 精确行数。"""
+    sess, bad = _need(request)
+    if bad:
+        return bad
+    if not table:
+        return err(422, "缺少 table")
+    cfg, bad = _sync_job_cfg(job)
+    if bad:
+        return bad
+    tgt = Db(cfg.target_dsn)
+    try:
+        if tgt.kind != "postgres":
+            return err(422, "数仓目录只支持 PostgreSQL（当前作业的目标端是 SQLite）")
+        found = [t for t in cat.scan(tgt) if t["schema"] == schema and t["table"] == table]
+        if not found:
+            return err(404, f"表不存在：{schema}.{table}")
+        t = found[0]
+        t["size"] = cat.pretty_bytes(t["total_bytes"])
+        return {"table": t, "row_count": cat.exact_row_count(tgt, schema, table),
+                "indexes": cat.indexes(tgt, schema, table)}
+    except Exception as e:
+        return err(502, f"{type(e).__name__}: {e}")
+    finally:
+        tgt.close()
+
+
+# ---------------- 字段映射（架构图：数据封装 / 映射规格） ----------------
+def _mapping_job(name: str | None):
+    """按名字找映射规格；不传就取 jobs/ 下第一个带 fields 的配置。"""
+    if name:
+        path = _job_file(name)
+        if not path:
+            return None, err(404, f"找不到映射规格：{name}")
+    else:
+        path = ""
+        for fn in sorted(os.listdir(JOBS_DIR)):
+            if not fn.endswith(".yaml"):
+                continue
+            p = os.path.join(JOBS_DIR, fn)
+            try:
+                with open(p, "r", encoding="utf-8") as f:
+                    raw = __import__("yaml").safe_load(f) or {}
+            except Exception:
+                continue
+            if "fields" in raw and raw.get("kind") != "indicator":
+                path = p
+                break
+        if not path:
+            return None, err(404, "没有映射规格（jobs/*.yaml 里带 fields 的配置）")
+    try:
+        return mp.load_mapping(path), None
+    except Exception as e:
+        return None, err(422, f"{type(e).__name__}: {e}")
+
+
+@router.get("/mapping")
+async def get_mapping(request: Request, job: str | None = None):
+    sess, bad = _need(request)
+    if bad:
+        return bad
+    spec, bad = _mapping_job(job)
+    if bad:
+        return bad
+    return {
+        "name": spec.name,
+        "source_table": spec.source_table, "target_table": spec.target_table,
+        "source_dsn": dg.mask_dsn(spec.source_dsn),
+        "target_dsn": dg.mask_dsn(spec.target_dsn),
+        "key": spec.key, "shard_column": spec.shard_column,
+        "fields": [{
+            "target": f.target, "kind": f.kind, "source": f.source,
+            "const": f.const, "concat": f.concat, "sep": f.sep, "type": f.type,
+            "code_map": f.code_map, "cast": f.cast, "not_null": f.not_null,
+        } for f in spec.fields],
+    }
+
+
+@router.post("/mapping/validate")
+async def mapping_validate(request: Request, job: str | None = None):
+    sess, bad = _need(request, "operator")
+    if bad:
+        return bad
+    bad = _need_csrf(request)
+    if bad:
+        return bad
+    spec, bad = _mapping_job(job)
+    if bad:
+        return bad
+    try:
+        checks = mp.validate(spec)
+    except Exception as e:
+        return err(502, f"{type(e).__name__}: {e}")
+    fails = [c for c in checks if c["level"] == "FAIL"]
+    return {"checks": checks, "passed": not fails}
+
+
+@router.post("/mapping/ddl")
+async def mapping_ddl(request: Request, job: str | None = None, apply: int = 0):
+    sess, bad = _need(request, "operator")
+    if bad:
+        return bad
+    bad = _need_csrf(request)
+    if bad:
+        return bad
+    spec, bad = _mapping_job(job)
+    if bad:
+        return bad
+    try:
+        stmts = spec.ddl()
+    except Exception as e:
+        return err(422, f"{type(e).__name__}: {e}")
+    if not apply:
+        return {"stmts": stmts, "applied": False, "target_table": spec.target_table}
+    tgt = Db(spec.target_dsn)
+    try:
+        for s in stmts:
+            tgt.execute(s)
+    except Exception as e:
+        return err(502, f"{type(e).__name__}: {e}")
+    finally:
+        tgt.close()
+    return {"stmts": stmts, "applied": True, "target_table": spec.target_table}
+
+
+@router.post("/mapping/sync")
+async def mapping_sync(request: Request, job: str | None = None, reset: int = 0):
+    sess, bad = _need(request, "operator")
+    if bad:
+        return bad
+    bad = _need_csrf(request)
+    if bad:
+        return bad
+    spec, bad = _mapping_job(job)
+    if bad:
+        return bad
+    try:
+        fails = [c for c in mp.validate(spec) if c["level"] == "FAIL"]
+    except Exception as e:
+        return err(502, f"{type(e).__name__}: {e}")
+    if fails:
+        return err(422, "映射校验未通过：" + "；".join(f"{c['code']} {c['message']}" for c in fails))
+    try:
+        cfg = spec.to_job()
+        engine.init_all(cfg, create_source=False, force=bool(reset))
+        spec.miss.clear()
+        stats = engine.run(cfg, log=lambda *a, **k: None)
+        res = rc.reconcile(cfg, batch_id=stats.get("batch_id"))
+    except Exception as e:
+        return err(502, f"{type(e).__name__}: {e}")
+    return {"stats": stats, "recon_passed": res["passed"], "miss": dict(spec.miss or {})}
