@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.9.2 — 2026-12-22
+
+修复：`Mapping.vue` 被写成 CRLF，导致 CI 的 `test-web` 构建产物与仓库里的不一致（与 v0.7.3 的 Shell.vue 事故同因）。
+
+- 原因：改 `Mapping.vue` 的小脚本用文本模式写文件，Windows 下把 \n 转成了 \r\n；
+  git 提交时归一化成 LF → 本地（CRLF）构建的 chunk hash 与 CI（LF）不同
+- 修复：`Mapping.vue` 转回 LF 后重建 `webapp/static/app` 产物
 ## v0.9.1 — 2026-12-22
 
 按架构图落地数据管理②：数仓目录页 + 映射页（侧边栏 4 个「建设中」占位全部清零）。
