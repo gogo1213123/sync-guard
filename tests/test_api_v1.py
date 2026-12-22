@@ -538,3 +538,104 @@ def test_query_session_cleared_on_web_logout(client):
     client.post("/api/v1/auth/logout", headers=h)
     _login(client)                                  # 重新登录：不应继承上一个登录的数据库会话
     assert client.get("/api/v1/query/session").json()["connection"] is None
+
+
+
+def test_quality_api(client, make_job, monkeypatch):
+    """数据质量接口：规则来自作业配置，结果来自 ctl_quality（全表口径）。"""
+    import yaml
+    from syncguard import engine
+    from syncguard.config import load_job
+    from syncguard.db import Db
+    from syncguard.simulator import generate
+    from webapp import api_v1
+
+    cfg = make_job(name="qual_api", rows=100, shard_size=50, page_size=50)
+    raw = yaml.safe_load(open(cfg.path, encoding="utf-8"))
+    raw["quality"] = {"rules": [
+        {"id": "dept_not_null", "type": "not_null", "column": "dept_code",
+         "max_null_rate": 0.5, "severity": "warn"},
+        {"id": "pk_unique", "type": "unique", "columns": ["visit_id", "diag_seq"],
+         "severity": "fail"},
+    ]}
+    with open(cfg.path, "w", encoding="utf-8") as f:
+        yaml.safe_dump(raw, f, allow_unicode=True, sort_keys=False)
+    cfg = load_job(cfg.path)
+
+    engine.init_all(cfg, force=True)
+    db = Db(cfg.source_dsn)
+    generate(db, cfg.source_table, 100)
+    db.close()
+    engine.run(cfg, log=lambda *a, **k: None)
+
+    jobs_dir = os.path.dirname(cfg.run_dir)
+    shutil.copy(cfg.path, os.path.join(jobs_dir, "qual_api.yaml"))
+    monkeypatch.setattr(api_v1, "JOBS_DIR", jobs_dir)
+
+    _login(client, "op_q", "secret123", "operator")
+    h = {"X-CSRF-Token": _csrf(client)}
+
+    r = client.get("/api/v1/quality?job=qual_api")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert len(body["rules"]) == 2
+    assert body["results"] == []
+
+    r = client.post("/api/v1/quality/run?job=qual_api", headers=h)
+    assert r.status_code == 200, r.text
+    assert r.json()["summary"]["fail"] == 0
+
+    r = client.get("/api/v1/quality?job=qual_api")
+    assert len(r.json()["results"]) == 2
+
+
+def test_standards_api(client, make_job, monkeypatch):
+    """数据标准接口：码表 / 字段标准校验 / 码值明细 / 标准视图（SQLite 跳过）。"""
+    from syncguard import engine
+    from syncguard.db import Db
+    from syncguard.simulator import generate
+    from webapp import api_v1
+
+    cfg = make_job(name="std_api", rows=100, shard_size=50, page_size=50)
+    engine.init_all(cfg, force=True)
+    db = Db(cfg.source_dsn)
+    generate(db, cfg.source_table, 100)
+    db.close()
+    engine.run(cfg, log=lambda *a, **k: None)
+
+    jobs_dir = os.path.dirname(cfg.run_dir)
+    shutil.copy(cfg.path, os.path.join(jobs_dir, "std_api.yaml"))
+    monkeypatch.setattr(api_v1, "JOBS_DIR", jobs_dir)
+
+    _login(client, "op_s", "secret123", "operator")
+    h = {"X-CSRF-Token": _csrf(client)}
+
+    r = client.get("/api/v1/standards?job=std_api")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["coverage"]["total"] > 0
+    assert body["sets"] == []                    # 还没写入码表
+
+    r = client.post("/api/v1/standards/seed?job=std_api", headers=h)
+    assert r.status_code == 200, r.text
+    assert r.json()["seeded"] > 0
+
+    r = client.get("/api/v1/standards?job=std_api")
+    body = r.json()
+    assert len(body["sets"]) == 4
+    assert any(s["set_code"] == "GENDER" and s["items"] == 4 for s in body["sets"])
+    assert "fields" in body["report"]
+
+    r = client.get("/api/v1/standards/GENDER/items?job=std_api")
+    assert r.status_code == 200 and len(r.json()["items"]) == 4
+
+    r = client.post("/api/v1/standards/view?job=std_api", headers=h)
+    assert r.status_code == 200 and r.json()["ok"] is False   # SQLite 不支持视图
+
+
+def test_quality_standards_require_operator(client):
+    """写操作要 operator+：viewer 直接 403（还没走到作业解析）。"""
+    _login(client, "v_qq", "secret123", "viewer")
+    h = {"X-CSRF-Token": _csrf(client)}
+    assert client.post("/api/v1/quality/run?job=nope", headers=h).status_code == 403
+    assert client.post("/api/v1/standards/seed?job=nope", headers=h).status_code == 403

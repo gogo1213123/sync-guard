@@ -15,7 +15,9 @@ export const router = createRouter({
         { path: 'jobs', name: 'jobs', component: () => import('@/views/Jobs.vue') },
         { path: 'runs', name: 'runs', component: () => import('@/views/Runs.vue') },
         { path: 'indicators', name: 'indicators', component: () => import('@/views/Indicators.vue') },
-        { path: 'query', name: 'query', component: () => import('@/views/Query.vue') }
+        { path: 'query', name: 'query', component: () => import('@/views/Query.vue') },
+        { path: 'quality', name: 'quality', component: () => import('@/views/Quality.vue') },
+        { path: 'std', name: 'std', component: () => import('@/views/Std.vue') }
       ]
     },
     { path: '/:pathMatch(.*)*', redirect: '/' }

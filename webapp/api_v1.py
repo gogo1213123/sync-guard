@@ -22,8 +22,10 @@ from syncguard import engine
 from syncguard import indicator as ind
 from syncguard import metrics as mx
 from syncguard import preflight as pf
+from syncguard import quality as qual
 from syncguard import query as qy
 from syncguard import reconcile as rc
+from syncguard import standards as std
 from syncguard.config import ConfigError, load_job
 from syncguard.db import Db
 
@@ -729,3 +731,159 @@ async def indicator_verify(request: Request, form: str, job: str | None = None):
     if bad:
         return bad
     return _indicator_op(job, form, ind.do_verify)
+
+# ---------------- 数据质量（架构图：数据管理 / 数据质量管理） ----------------
+def _sync_job_cfg(job: str | None):
+    """按作业名取同步作业配置；不传就用默认作业（SYNCGUARD_JOB 或 outpatient_diag_pg）。"""
+    if job:
+        path = _job_file(job)
+        if not path:
+            return None, err(404, f"找不到作业：{job}")
+    else:
+        path = _job_path()
+    try:
+        return load_job(path), None
+    except ConfigError as e:
+        return None, err(422, str(e))
+
+
+@router.get("/quality")
+async def get_quality(request: Request, job: str | None = None):
+    """质量规则（来自作业配置）+ 最近一次全表检查结果（ctl_quality，batch_id 为空串）。"""
+    sess, bad = _need(request)
+    if bad:
+        return bad
+    cfg, bad = _sync_job_cfg(job)
+    if bad:
+        return bad
+    tgt = Db(cfg.target_dsn)
+    try:
+        control.ensure_control(tgt)
+        rows = tgt.rows("SELECT * FROM ctl_quality WHERE batch_id='' ORDER BY rule_id")
+        results = []
+        for r in rows:
+            try:
+                detail = json.loads(r["detail"] or "{}")
+            except Exception:
+                detail = {}
+            results.append({
+                "rule_id": r["rule_id"], "status": r["status"],
+                "checked_rows": r["checked_rows"], "failed_rows": r["failed_rows"],
+                "detail": detail, "checked_at": str(r["checked_at"] or ""),
+            })
+    except Exception as e:
+        return err(502, f"{type(e).__name__}: {e}")
+    finally:
+        tgt.close()
+    return {"job": cfg.name, "table": cfg.target_table,
+            "rules": cfg.quality_rules or [], "results": results}
+
+
+@router.post("/quality/run")
+async def run_quality(request: Request, job: str | None = None):
+    """立即跑一次质量检查（全表口径，结果写 ctl_quality）。"""
+    sess, bad = _need(request, "operator")
+    if bad:
+        return bad
+    bad = _need_csrf(request)
+    if bad:
+        return bad
+    cfg, bad = _sync_job_cfg(job)
+    if bad:
+        return bad
+    try:
+        return qual.check(cfg)
+    except Exception as e:
+        return err(502, f"{type(e).__name__}: {e}")
+
+
+# ---------------- 数据标准（架构图：数据质量管理的码表 / 数据标准） ----------------
+@router.get("/standards")
+async def get_standards(request: Request, job: str | None = None):
+    sess, bad = _need(request)
+    if bad:
+        return bad
+    cfg, bad = _sync_job_cfg(job)
+    if bad:
+        return bad
+    tgt = Db(cfg.target_dsn)
+    try:
+        std.ensure_standards(tgt)
+        sets = tgt.rows(
+            "SELECT set_code, set_name, standard_no, standard_kind, verified, note "
+            "FROM std_code_set ORDER BY set_code")
+        counts = {r["set_code"]: r["n"] for r in tgt.rows(
+            "SELECT set_code, COUNT(*) AS n FROM std_code_item GROUP BY set_code")}
+        for s in sets:
+            s["items"] = counts.get(s["set_code"], 0)
+        rep = std.check_report(tgt, cfg.target_table)
+        cov = std.coverage()
+    except Exception as e:
+        return err(502, f"{type(e).__name__}: {e}")
+    finally:
+        tgt.close()
+    return {"job": cfg.name, "table": cfg.target_table, "sets": sets,
+            "report": rep, "coverage": cov}
+
+
+@router.post("/standards/seed")
+async def seed_standards_api(request: Request, job: str | None = None):
+    sess, bad = _need(request, "operator")
+    if bad:
+        return bad
+    bad = _need_csrf(request)
+    if bad:
+        return bad
+    cfg, bad = _sync_job_cfg(job)
+    if bad:
+        return bad
+    tgt = Db(cfg.target_dsn)
+    try:
+        n = std.seed_standards(tgt)
+    except Exception as e:
+        return err(502, f"{type(e).__name__}: {e}")
+    finally:
+        tgt.close()
+    return {"ok": True, "seeded": n}
+
+
+@router.post("/standards/view")
+async def std_view_api(request: Request, job: str | None = None):
+    sess, bad = _need(request, "operator")
+    if bad:
+        return bad
+    bad = _need_csrf(request)
+    if bad:
+        return bad
+    cfg, bad = _sync_job_cfg(job)
+    if bad:
+        return bad
+    tgt = Db(cfg.target_dsn)
+    try:
+        ok = std.ensure_std_view(tgt, cfg.target_table, cfg.tech_columns)
+    except Exception as e:
+        return err(502, f"{type(e).__name__}: {e}")
+    finally:
+        tgt.close()
+    return {"ok": ok, "view": std.STD_VIEW}
+
+
+@router.get("/standards/{set_code}/items")
+async def std_items(request: Request, set_code: str, job: str | None = None):
+    sess, bad = _need(request)
+    if bad:
+        return bad
+    cfg, bad = _sync_job_cfg(job)
+    if bad:
+        return bad
+    tgt = Db(cfg.target_dsn)
+    try:
+        std.ensure_standards(tgt)
+        rows = tgt.rows(
+            "SELECT code, name, sort_no, note FROM std_code_item WHERE set_code=? "
+            "ORDER BY sort_no, code", (set_code,))
+    except Exception as e:
+        return err(502, f"{type(e).__name__}: {e}")
+    finally:
+        tgt.close()
+    return {"set_code": set_code, "items": rows}

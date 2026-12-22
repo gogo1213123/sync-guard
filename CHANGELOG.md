@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.9.0 — 2026-12-22
+
+按《数据仓库系统》架构图开发第一步（数据管理）：数据质量页 + 数据标准页。
+
+- 新增 `docs/architecture.md`：架构图 → sync-guard 逐块对照（现状 / 缺口）+ 路线图
+- 新增接口：`GET /api/v1/quality`（规则 + 最近检查结果）、`POST /api/v1/quality/run`（operator+，写 ctl_quality）；
+  `GET /api/v1/standards`（码表 + 字段标准覆盖率 + 校验报告）、`POST /api/v1/standards/seed`、
+  `POST /api/v1/standards/view`、`GET /api/v1/standards/{set_code}/items`
+- 新增页面 `/app/quality`（数据质量：规则 / 类型 / 级别 / 结果 / 检查行数 / 失败行数 / 明细）
+- 新增页面 `/app/std`（数据标准：码表 / 字段覆盖 / 校验 / 未命中率 / 码表明细抽屉）
+- 侧边栏「数据标准」「数据质量」解除「建设中」：4 个占位 → 还剩 2 个（映射、数仓目录）
+- 用例 155 → 158（质量 API 1 个 + 标准 API 1 个 + 权限 1 个）
 ## v0.8.4 — 2026-12-21
 
 数据查询页：数据库登录态改成服务端会话，切页 / 刷新不用重新输密码。

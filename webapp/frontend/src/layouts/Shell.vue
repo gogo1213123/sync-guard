@@ -13,8 +13,8 @@
         <el-menu-item index="/runs">运行记录</el-menu-item>
         <el-menu-item index="/indicators">指标开发</el-menu-item>
         <el-menu-item index="/__mapping" disabled>映射（建设中）</el-menu-item>
-        <el-menu-item index="/__std" disabled>数据标准（建设中）</el-menu-item>
-        <el-menu-item index="/__quality" disabled>数据质量（建设中）</el-menu-item>
+        <el-menu-item index="/std">数据标准</el-menu-item>
+        <el-menu-item index="/quality">数据质量</el-menu-item>
         <el-menu-item index="/__catalog" disabled>数仓目录（建设中）</el-menu-item>
       </el-menu>
     </el-aside>
