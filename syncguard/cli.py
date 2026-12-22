@@ -390,6 +390,50 @@ def cmd_indicator(a):
     return rc
 
 
+def cmd_schedule(a):
+    from syncguard import scheduler as sch
+    jobs_dir = os.path.join(ROOT, "jobs")
+    try:
+        if a.do == "list":
+            rows = sch.list_schedules()
+            if not rows:
+                print("还没有调度。用法：syncguard schedule --do set --name outpatient_diag --cron '0 2 * * *'")
+                return 0
+            print(f"{'作业':<22}{'cron':<18}{'启用':<5}{'下次运行':<21}最近状态")
+            for r in rows:
+                print(f"{r['name']:<22}{r['cron']:<18}{'是' if r['enabled'] else '否':<5}"
+                      f"{str(r['next_run_at'] or '-'):<21}{r['last_status'] or '-'}")
+            return 0
+        if a.do == "set":
+            if not a.name or not a.cron:
+                print("set 需要 --name 和 --cron")
+                return 2
+            r = sch.set_schedule(a.name, a.cron)
+            print(f"已设置调度：{a.name}  cron={r['cron']}  下次 {r['next_run_at']}")
+            return 0
+        if a.do == "rm":
+            ok = sch.remove_schedule(a.name or "")
+            print("已删除调度" if ok else "没有这个调度")
+            return 0 if ok else 1
+        if a.do in ("enable", "disable"):
+            r = sch.set_enabled(a.name or "", a.do == "enable")
+            if not r:
+                print("没有这个调度")
+                return 1
+            print(f"{a.name}: 已{a.do}")
+            return 0
+        if a.do == "run-due":
+            ran = sch.run_due(jobs_dir)
+            print(f"本次执行 {len(ran)} 个到期任务")
+            for x in ran:
+                print(f"  {x['name']:<22}{x['status']:<8}{x['batch_id']}  {x['message']}")
+            return 0
+    except sch.CronError as e:
+        print(f"cron 错误：{e}")
+        return 2
+    return 2
+
+
 def cmd_dialect(a):
     if a.list or not a.dsn:
         print(f"支持的 SQL 方言（{len(dg.ALL)} 种）：")
@@ -624,6 +668,12 @@ def build_parser():
     sp.add_argument("--do", choices=["scan", "scaffold", "load", "verify", "status"], default="status")
     sp.add_argument("--form", help="只处理某个表单；缺省=全部")
     sp.set_defaults(func=cmd_indicator)
+
+    sp = sub.add_parser("schedule", help="ETL 调度：按 cron 定时运行作业")
+    sp.add_argument("--do", choices=["list", "set", "rm", "enable", "disable", "run-due"], default="list")
+    sp.add_argument("--name", help="作业名（jobs/<name>.yaml 的文件名）")
+    sp.add_argument("--cron", help="5 段 cron，例：0 2 * * *")
+    sp.set_defaults(func=cmd_schedule)
 
     sp = sub.add_parser("dialect", help="SQL 方言判定与连通性探测")
     sp.add_argument("--dsn", help="要探测的连接串；不传则只列出支持的方言")

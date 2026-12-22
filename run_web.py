@@ -13,6 +13,16 @@ from syncguard import auth
 from webapp.app import app
 
 
+def _start_scheduler():
+    """run_web.py 启动时开一个后台线程跑调度（SYNCGUARD_SCHEDULER=0 可关）。"""
+    if os.environ.get("SYNCGUARD_SCHEDULER", "1") == "0":
+        return
+    import threading
+    from syncguard import scheduler as sch
+    jobs_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "jobs")
+    threading.Thread(target=sch.loop, args=(jobs_dir,), daemon=True).start()
+
+
 def _lan_ip() -> str:
     try:
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -44,4 +54,5 @@ if __name__ == "__main__":
     print(f"监听 {host}:{port}；本机访问 http://127.0.0.1:{port}")
     if host == "0.0.0.0":
         print(f"局域网访问 http://{_lan_ip()}:{port}（需要放行防火墙）")
+    _start_scheduler()
     uvicorn.run(app, host=host, port=port, log_level="info")

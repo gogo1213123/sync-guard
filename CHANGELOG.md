@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.12.0 — 2026-12-22
+
+按架构图落地获取层：ETL 调度工具（cron 定时跑同步作业）。
+
+- 新增 `syncguard/scheduler.py`：5 段 cron（分 时 日 月 周；`*`、`*/n`、`a-b`、`a,b`）→ `next_run()`；
+  调度配置存 `SYNCGUARD_HOME/scheduler.db`（仓库外，`sched_job` / `sched_run` 两张表）；
+  `run_due()` 把到期作业跑掉（`engine.run`），记录批次与状态
+- `run_web.py` 启动时开一个 daemon 线程跑 `scheduler.loop()`（`SYNCGUARD_SCHEDULER=0` 可关）
+- CLI：`python -m syncguard schedule --do list|set|rm|enable|disable|run-due --name ... --cron '...'`
+- API：`GET /api/v1/schedules`、`POST /api/v1/schedules/{name}`、`DELETE /api/v1/schedules/{name}`、
+  `POST /api/v1/schedules/run-due`（operator+）
+- 新增页面 `/app/schedule`（侧边栏「作业调度」）：每作业 cron 输入 + 保存/清除 + 下次运行 + 调度运行记录
+- 用例 164 → 168（test_scheduler 3 个 + 调度 API 1 个）
 ## v0.11.0 — 2026-12-22
 
 按架构图落地安全管理 + 接口质量校验：数据分级分类、脱敏样例、源端体检。

@@ -30,6 +30,7 @@ from syncguard import preflight as pf
 from syncguard import quality as qual
 from syncguard import query as qy
 from syncguard import reconcile as rc
+from syncguard import scheduler as sch
 from syncguard import security as sec
 from syncguard import standards as std
 from syncguard.config import ConfigError, load_job
@@ -1234,3 +1235,88 @@ async def quality_interface(request: Request, job: str | None = None):
         return iface.check(cfg)
     except Exception as e:
         return err(502, f"{type(e).__name__}: {e}")
+
+
+# ---------------- 调度（架构图：获取层 / ETL 调度工具） ----------------
+def _sched_jobs() -> list[dict]:
+    """jobs/ 下的同步作业（排除映射规格与指标作业）。"""
+    out = []
+    for fn in sorted(os.listdir(JOBS_DIR)):
+        if not fn.endswith(".yaml"):
+            continue
+        path = os.path.join(JOBS_DIR, fn)
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                raw = __import__("yaml").safe_load(f) or {}
+        except Exception:
+            continue
+        if "fields" in raw or str(raw.get("kind") or "") == "indicator":
+            continue
+        out.append({"name": os.path.splitext(fn)[0],
+                    "description": raw.get("description") or ""})
+    return out
+
+
+@router.get("/schedules")
+async def list_schedules_api(request: Request):
+    """同步作业 + 调度配置（cron / 下次运行 / 最近运行）+ 最近调度运行记录。"""
+    sess, bad = _need(request)
+    if bad:
+        return bad
+    try:
+        sched = {s["name"]: s for s in sch.list_schedules()}
+        jobs = []
+        for j in _sched_jobs():
+            j["schedule"] = sched.get(j["name"])
+            jobs.append(j)
+        return {"jobs": jobs, "runs": sch.recent_runs(20)}
+    except Exception as e:
+        return err(502, f"{type(e).__name__}: {e}")
+
+
+@router.post("/schedules/run-due")
+async def schedules_run_due(request: Request):
+    """手动触发一次「检查到期调度并运行」。"""
+    sess, bad = _need(request, "operator")
+    if bad:
+        return bad
+    bad = _need_csrf(request)
+    if bad:
+        return bad
+    try:
+        return {"ran": sch.run_due(JOBS_DIR)}
+    except Exception as e:
+        return err(502, f"{type(e).__name__}: {e}")
+
+
+@router.post("/schedules/{name}")
+async def set_schedule_api(request: Request, name: str):
+    sess, bad = _need(request, "operator")
+    if bad:
+        return bad
+    bad = _need_csrf(request)
+    if bad:
+        return bad
+    if not _job_file(name):
+        return err(404, f"找不到作业：{name}")
+    body = await request.json()
+    cron = (body.get("cron") or "").strip()
+    if not cron:
+        return err(422, "缺少 cron")
+    try:
+        return sch.set_schedule(name, cron, bool(body.get("enabled", True)))
+    except sch.CronError as e:
+        return err(422, str(e))
+
+
+@router.delete("/schedules/{name}")
+async def delete_schedule_api(request: Request, name: str):
+    sess, bad = _need(request, "operator")
+    if bad:
+        return bad
+    bad = _need_csrf(request)
+    if bad:
+        return bad
+    if not sch.remove_schedule(name):
+        return err(404, f"没有这个调度：{name}")
+    return {"ok": True}

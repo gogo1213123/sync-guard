@@ -803,3 +803,32 @@ def test_security_and_interface(client, make_job, monkeypatch):
     ids = [c["id"] for c in b["checks"]]
     assert ids[:3] == ["I1", "I2", "I3"]
     assert b["passed"] is True
+
+
+
+def test_schedules_api(client):
+    """调度接口：列出同步作业 + 设置/校验/删除 cron。"""
+    _login(client, "op_sch", "secret123", "operator")
+    h = {"X-CSRF-Token": _csrf(client)}
+
+    r = client.get("/api/v1/schedules")
+    assert r.status_code == 200, r.text
+    names = [j["name"] for j in r.json()["jobs"]]
+    assert "outpatient_diag" in names and "indicator_demo" not in names
+
+    r = client.post("/api/v1/schedules/outpatient_diag", json={"cron": "0 2 * * *"}, headers=h)
+    assert r.status_code == 200, r.text
+    assert r.json()["cron"] == "0 2 * * *" and r.json()["next_run_at"]
+
+    r = client.get("/api/v1/schedules")
+    it = [j for j in r.json()["jobs"] if j["name"] == "outpatient_diag"][0]
+    assert it["schedule"]["cron"] == "0 2 * * *"
+
+    r = client.post("/api/v1/schedules/outpatient_diag", json={"cron": "bad"}, headers=h)
+    assert r.status_code == 422
+
+    r = client.post("/api/v1/schedules/nope", json={"cron": "0 2 * * *"}, headers=h)
+    assert r.status_code == 404
+
+    r = client.delete("/api/v1/schedules/outpatient_diag", headers=h)
+    assert r.status_code == 200

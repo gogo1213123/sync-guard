@@ -19,6 +19,7 @@
         <el-menu-item index="/metadata">元数据</el-menu-item>
         <el-menu-item index="/layers">数据分层</el-menu-item>
         <el-menu-item index="/security">安全管理</el-menu-item>
+        <el-menu-item index="/schedule">作业调度</el-menu-item>
       </el-menu>
     </el-aside>
 
