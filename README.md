@@ -67,6 +67,7 @@ python -m syncguard indicator --job jobs/indicator_demo.yaml --do verify --form 
 | v1.2.0 | 界面改版 | 分组侧栏 + 图标、彩色 KPI 卡、快捷入口、浅/暗双主题；功能 0 删减 |
 | v1.3.0 | 数据开发工作台 | 参照 DataWorks：8 个顶层模块 + `/app/studio` 工作流 DAG（资源树 / 作业节点 / 依赖 / 属性面板） |
 | v1.3.1 | 树错位修复 | 工作流图标被 `.flow` 类冲突绝对定位 → 画布容器改名 `.canvas-flow`；点工作流不再折叠树 |
+| v1.4.0 | 使用指南 + 命名统一 | 新增 `/app/guide`（上手 6 步 / 模块地图 / 名词解释 / 常见任务）；节点→作业、中文工作流名、色块两字、单页模块不画侧栏 |
 
 ---
 
@@ -251,6 +252,7 @@ python run_web.py            # http://127.0.0.1:5000/app
 |---|---|---|
 | 登录 | `/app/login` | 账号由管理员创建 |
 | 总览 | `/app/` | 连接数/作业数/最近批次 + 空状态引导 |
+| 使用指南 | `/app/guide` | 三分钟上手 / 模块地图 / 名词解释 / 常见任务 |
 | 数据开发 | `/app/studio` | 参照 DataWorks：工作流资源树 + 作业节点 DAG 画布 + 属性面板 |
 | 连接 | `/app/connections` | 测试连接（密码只进内存）、admin 可增删 |
 | 作业 | `/app/jobs` | 预检 / 运行，viewer 按钮禁用 |
@@ -283,6 +285,8 @@ python run_web.py            # http://127.0.0.1:5000/app
 | ![](docs/screenshots/security.png) | ![](docs/screenshots/mapping.png) |
 | **数据开发** | **作业调度** |
 | ![](docs/screenshots/studio.png) | ![](docs/screenshots/schedule.png) |
+| **使用指南** | |
+| ![](docs/screenshots/guide.png) | |
 
 前端源码在 `webapp/frontend/`，构建产物在 `webapp/static/app/`（**已入库**）。
 改完前端必须重新构建并一起提交，CI 会校验产物是否为最新。

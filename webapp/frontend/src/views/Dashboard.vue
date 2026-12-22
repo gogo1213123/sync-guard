@@ -5,9 +5,12 @@
         <h2>总览</h2>
         <div class="desc">连接、作业与最近批次的当前状态</div>
       </div>
-      <el-button :loading="loading" @click="load">
-        <el-icon style="margin-right: 6px"><Refresh /></el-icon>刷新
-      </el-button>
+      <div class="head-actions">
+        <el-button @click="router.push('/guide')">使用指南</el-button>
+        <el-button :loading="loading" @click="load">
+          <el-icon style="margin-right: 6px"><Refresh /></el-icon>刷新
+        </el-button>
+      </div>
     </div>
 
     <div class="stat-grid">
@@ -82,11 +85,13 @@
 
 <script setup lang="ts">
 import { onMounted, reactive, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import {
   ArrowRight, CircleCheck, Clock, Connection, List, Refresh, Search, Tickets, Timer, TrendCharts
 } from '@element-plus/icons-vue'
 import { api } from '@/api'
 
+const router = useRouter()
 const loading = ref(false)
 const warning = ref('')
 const runs = ref<any[]>([])

@@ -1,12 +1,12 @@
 <template>
   <div class="studio">
-    <!-- 左：资源树（工作流 / 表 / 节点类型） -->
+    <!-- 左：资源树（工作流 / 表 / 作业类型） -->
     <aside class="tree-pane">
       <div class="ptabs">
         <button v-for="t in tabs" :key="t" class="ptab" :class="{ on: tab === t }" @click="tab = t">{{ t }}</button>
       </div>
       <div class="tsearch">
-        <el-input v-model="q" size="small" placeholder="搜索工作流 / 节点 / 表" clearable>
+        <el-input v-model="q" size="small" placeholder="搜索工作流 / 作业 / 表" clearable>
           <template #prefix><el-icon><Search /></el-icon></template>
         </el-input>
       </div>
@@ -27,15 +27,15 @@
         </el-tree>
         <div v-if="!treeData.length" class="tree-empty">没有匹配项</div>
       </div>
-      <div class="pane-foot muted">{{ jobCount }} 个节点 · {{ flowCount }} 条工作流</div>
+      <div class="pane-foot muted">{{ jobCount }} 个作业 · {{ flowCount }} 条工作流</div>
     </aside>
 
     <!-- 中：流程画布 -->
     <section class="canvas-pane">
       <div class="cbar">
         <div class="cbar-l">
-          <b>{{ activeFlow || '全部节点' }}</b>
-          <span class="muted">工作流 · {{ laid.length }} 个节点 · 血缘来自 jobs/*.yaml</span>
+          <b>{{ activeFlow || '全部作业' }}</b>
+          <span class="muted">{{ activeRoot ? '源表 ' + activeRoot + ' · ' : '' }}{{ laid.length }} 个作业 · 血缘来自 jobs/*.yaml</span>
         </div>
         <div class="cbar-r">
           <span v-for="lg in legend" :key="lg.k" class="lg"><i :class="lg.k" />{{ lg.t }}</span>
@@ -49,7 +49,7 @@
       </div>
 
       <div ref="vp" class="canvas">
-        <div v-if="!laid.length && !loading" class="canvas-empty">当前工作流没有可画的节点。</div>
+        <div v-if="!laid.length && !loading" class="canvas-empty">当前工作流没有作业。</div>
         <div v-else class="flow-wrap" :style="{ width: flowW * zoom + 'px', height: flowH * zoom + 'px' }">
           <div class="canvas-flow" :style="{ width: flowW + 'px', height: flowH + 'px', transform: 'scale(' + zoom + ')' }">
             <svg class="edges" :width="flowW" :height="flowH">
@@ -74,7 +74,7 @@
         </div>
       </div>
 
-      <div class="cfoot muted">节点 = 作业（jobs/*.yaml）；连线 = 上游作业的目标表被下游作业当作源表。点击节点看属性。</div>
+      <div class="cfoot muted">每个方块是一个作业（jobs/*.yaml）；连线 = 上游作业的目标表被下游作业当作源表；点方块看右侧属性。</div>
     </section>
 
     <!-- 右：属性 -->
@@ -105,7 +105,7 @@
         </div>
 
         <div class="insp-sec">
-          <div class="sec-t">上游节点（{{ cur.ups.length }}）</div>
+          <div class="sec-t">上游作业（{{ cur.ups.length }}）</div>
           <div class="chips">
             <button v-for="u in cur.ups" :key="u" class="chipbtn mono" @click="selectNode(u)">{{ u }}</button>
             <span v-if="!cur.ups.length" class="muted">—</span>
@@ -113,7 +113,7 @@
         </div>
 
         <div class="insp-sec">
-          <div class="sec-t">下游节点（{{ cur.downs.length }}）</div>
+          <div class="sec-t">下游作业（{{ cur.downs.length }}）</div>
           <div class="chips">
             <button v-for="d in cur.downs" :key="d" class="chipbtn mono" @click="selectNode(d)">{{ d }}</button>
             <span v-if="!cur.downs.length" class="muted">—</span>
@@ -138,7 +138,7 @@
           <el-button size="small" @click="router.push('/runs')">运行记录</el-button>
         </div>
       </template>
-      <div v-else class="insp-empty muted">在左侧或画布上选一个节点，查看它的属性、上下游与最近运行。</div>
+      <div v-else class="insp-empty muted">在左侧或画布上选一个作业，查看它的属性、上下游与最近运行。</div>
     </aside>
   </div>
 </template>
@@ -157,7 +157,7 @@ interface JobItem {
 }
 interface RunItem { job: string; status: string; batch_id: string; rows_written?: number; started_at?: string }
 
-const NODE_W = 210
+const NODE_W = 224
 const NODE_H = 48
 const HGAP = 30
 const VGAP = 64
@@ -165,8 +165,9 @@ const PADX = 30
 const PADY = 26
 
 const JOB_TYPES = ['sync', 'mapping', 'indicator', 'aggregate']
-const TYPE_LABEL: Record<string, string> = { sync: '同步节点', mapping: '映射节点', indicator: '指标节点', aggregate: '聚合节点' }
-const TYPE_BADGE: Record<string, string> = { sync: '同', mapping: '映', indicator: '指', aggregate: '聚' }
+const TYPE_LABEL: Record<string, string> = { sync: '同步作业', mapping: '映射作业', indicator: '指标作业', aggregate: '聚合作业' }
+const TYPE_BADGE: Record<string, string> = { sync: '同步', mapping: '映射', indicator: '指标', aggregate: '聚合' }
+const FLOW_ALIAS: Record<string, string> = { src_visit_diag: '门诊诊断数据流', src_lab_report: '检验指标数据流' }
 
 const router = useRouter()
 const loading = ref(false)
@@ -177,7 +178,7 @@ const runs = ref<RunItem[]>([])
 const schedMap = ref<Record<string, string>>({})
 const q = ref('')
 const tab = ref('工作流')
-const tabs = ['工作流', '表', '节点类型']
+const tabs = ['工作流', '表', '作业类型']
 const zoom = ref(1)
 const selected = ref('')
 const activeFlow = ref('')
@@ -250,7 +251,7 @@ const workflows = computed(() => {
     for (const e of edges.value) if (js.includes(e.name)) { srcSet.add(e.from); tgtSet.add(e.to) }
     const roots = [...srcSet].filter(t => !tgtSet.has(t))
     const name = roots[0] || [...srcSet][0] || js[0]
-    return { id: 'wf:' + name, label: name, jobs: js.slice().sort() }
+    return { id: 'wf:' + name, label: FLOW_ALIAS[name] || name, root: name, jobs: js.slice().sort() }
   }).sort((a, b) => b.jobs.length - a.jobs.length || a.label.localeCompare(b.label))
 })
 const flowCount = computed(() => workflows.value.length)
@@ -259,6 +260,8 @@ const activeJobs = computed(() => {
   const wf = workflows.value.find(w => w.label === activeFlow.value)
   return wf ? wf.jobs : Object.keys(jobMeta.value)
 })
+
+const activeRoot = computed(() => workflows.value.find(w => w.label === activeFlow.value)?.root || '')
 
 const statusByJob = computed<Record<string, string>>(() => {
   const m: Record<string, string> = {}
@@ -322,7 +325,7 @@ const layout = computed(() => {
     const st = statusByJob.value[n] || ''
     return {
       id: n, x: pos[n]?.x ?? 0, y: pos[n]?.y ?? 0, rank: rank[n] ?? 0,
-      type: meta?.type || 'sync', badge: TYPE_BADGE[meta?.type || 'sync'] || '同',
+      type: meta?.type || 'sync', badge: TYPE_BADGE[meta?.type || 'sync'] || '同步',
       target: (meta?.tgt || []).join(', ') || '—',
       state: st === 'committed' ? 'ok' : (st ? 'fail' : 'none'),
       tip: st ? `最近运行：${st}` : '没有运行记录'
@@ -351,7 +354,7 @@ const cur = computed(() => {
   const m = jobMeta.value[id]
   if (!id || !m) return null
   return {
-    id, type: m.type, typeLabel: TYPE_LABEL[m.type] || m.type, badge: TYPE_BADGE[m.type] || '同',
+    id, type: m.type, typeLabel: TYPE_LABEL[m.type] || m.type, badge: TYPE_BADGE[m.type] || '同步',
     desc: m.desc, src: m.src, tgt: m.tgt, fields: m.fields, writeMode: m.writeMode,
     layer: layerOfJob.value[id] || '',
     cron: schedMap.value[id] || '',
@@ -367,7 +370,7 @@ const treeData = computed(() => {
   const out: any[] = []
   if (tab.value === '工作流') {
     for (const w of workflows.value) {
-      const jb = w.jobs.filter(hit)
+      const jb = hit(w.label) ? w.jobs : w.jobs.filter(hit)
       if (!jb.length) continue
       out.push({ id: w.id, label: w.label, kind: 'flow', count: jb.length,
         children: jb.map(j => ({ id: 'j:' + j, label: j, kind: 'job' })) })
@@ -526,12 +529,12 @@ onMounted(load)
   box-shadow: var(--sg-shadow); transition: border-color .15s ease, box-shadow .15s ease; }
 .fnode:hover { border-color: var(--sg-primary); }
 .fnode.on { border-color: var(--sg-primary); box-shadow: 0 0 0 2px var(--sg-primary-soft), var(--sg-shadow-hover); }
-.chip { width: 22px; height: 22px; border-radius: 6px; display: grid; place-items: center; color: #fff; font-size: 11px; font-weight: 700; flex: none; }
+.chip { width: 30px; height: 22px; border-radius: 6px; display: grid; place-items: center; color: #fff; font-size: 10px; font-weight: 700; flex: none; letter-spacing: .5px; }
 .chip.sync { background: var(--sg-grad-cyan); }
 .chip.mapping { background: var(--sg-grad-amber); }
 .chip.indicator { background: var(--sg-grad-accent); }
 .chip.aggregate { background: var(--sg-grad-violet); }
-.chip.big { width: 30px; height: 30px; font-size: 13px; border-radius: 8px; }
+.chip.big { width: 34px; height: 34px; font-size: 11.5px; border-radius: 8px; }
 .fbody { display: flex; flex-direction: column; min-width: 0; line-height: 1.25; }
 .nm { font-size: 11.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nsub { font-size: 10.5px; color: var(--sg-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

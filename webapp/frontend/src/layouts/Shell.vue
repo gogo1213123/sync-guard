@@ -10,6 +10,11 @@
                 @click="goModule(m)">{{ m.label }}</button>
       </nav>
       <div class="spacer" />
+      <el-tooltip content="使用指南" placement="bottom">
+        <el-button text circle class="icon-btn" @click="router.push('/guide')">
+          <el-icon :size="17"><QuestionFilled /></el-icon>
+        </el-button>
+      </el-tooltip>
       <el-tooltip :content="dark ? '切到浅色' : '切到深色'" placement="bottom">
         <el-button text circle class="icon-btn" @click="toggleTheme">
           <el-icon :size="17"><Sunny v-if="dark" /><Moon v-else /></el-icon>
@@ -30,8 +35,7 @@
     </header>
 
     <div class="body">
-      <aside class="aside">
-        <div class="aside-title">{{ curModule.label }}</div>
+      <aside v-if="curModule.items.length > 1" class="aside">
         <button v-for="it in curModule.items" :key="it.path" class="navitem"
                 :class="{ on: route.path === it.path }" @click="router.push(it.path)">
           <el-icon :size="15"><component :is="it.icon" /></el-icon>
@@ -49,7 +53,7 @@ import { computed, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   ArrowDown, CircleCheck, Collection, Connection, DataAnalysis, DataBoard, Grid,
-  List, Lock, Moon, Notebook, Odometer, Search, Share, Sunny, Tickets, Timer, TrendCharts
+  List, Lock, Moon, Notebook, Odometer, QuestionFilled, Search, Share, Sunny, Tickets, Timer, TrendCharts
 } from '@element-plus/icons-vue'
 import { useAuth } from '@/stores/auth'
 
@@ -64,7 +68,7 @@ const dark = ref(document.documentElement.classList.contains('dark'))
 const modules: ModuleDef[] = [
   { key: 'home', label: '总览', items: [{ label: '总览', path: '/', icon: Odometer }] },
   { key: 'dev', label: '数据开发', items: [
-    { label: '数据开发', path: '/studio', icon: DataBoard },
+    { label: '开发工作台', path: '/studio', icon: DataBoard },
     { label: '指标开发', path: '/indicators', icon: TrendCharts },
     { label: '映射', path: '/mapping', icon: Share }
   ] },
@@ -94,7 +98,9 @@ const modules: ModuleDef[] = [
 ]
 
 const curModule = computed<ModuleDef>(() =>
-  modules.find(m => m.items.some(i => i.path === route.path)) || modules[0])
+  route.path === '/guide'
+    ? { key: 'guide', label: '使用指南', items: [] }
+    : (modules.find(m => m.items.some(i => i.path === route.path)) || modules[0]))
 const initial = computed(() => (auth.user?.username || '?').slice(0, 1).toUpperCase())
 
 function goModule(m: ModuleDef) {
