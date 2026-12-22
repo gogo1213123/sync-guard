@@ -12,7 +12,7 @@
       </div>
       <div class="tree-wrap">
         <el-tree ref="treeRef" :data="treeData" node-key="id" :props="{ label: 'label', children: 'children' }"
-                 default-expand-all highlight-current @node-click="onNodeClick">
+                 default-expand-all highlight-current :expand-on-click-node="false" @node-click="onNodeClick">
           <template #default="{ data }">
             <span class="tn">
               <span class="tn-ic" :class="data.kind">
@@ -51,7 +51,7 @@
       <div ref="vp" class="canvas">
         <div v-if="!laid.length && !loading" class="canvas-empty">当前工作流没有可画的节点。</div>
         <div v-else class="flow-wrap" :style="{ width: flowW * zoom + 'px', height: flowH * zoom + 'px' }">
-          <div class="flow" :style="{ width: flowW + 'px', height: flowH + 'px', transform: 'scale(' + zoom + ')' }">
+          <div class="canvas-flow" :style="{ width: flowW + 'px', height: flowH + 'px', transform: 'scale(' + zoom + ')' }">
             <svg class="edges" :width="flowW" :height="flowH">
               <defs>
                 <marker id="arw" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto">
@@ -516,7 +516,7 @@ onMounted(load)
   background-image: radial-gradient(var(--sg-line-strong) 1px, transparent 1px); background-size: 18px 18px; }
 .canvas-empty { padding: 60px 20px; text-align: center; color: var(--sg-muted); font-size: 13px; }
 .flow-wrap { position: relative; }
-.flow { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+.canvas-flow { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
 .edges { position: absolute; left: 0; top: 0; pointer-events: none; overflow: visible; }
 .edge { fill: none; stroke: #a7b3c6; stroke-width: 1.4; }
 .edge.hl { stroke: var(--sg-primary); stroke-width: 1.8; }

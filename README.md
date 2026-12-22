@@ -66,6 +66,7 @@ python -m syncguard indicator --job jobs/indicator_demo.yaml --do verify --form 
 | v1.1.0 | 企业模型 | 主题聚合（`aggregate` 作业：group_by + count/sum/avg/min/max，示例 `dm_visit_dept`） |
 | v1.2.0 | 界面改版 | 分组侧栏 + 图标、彩色 KPI 卡、快捷入口、浅/暗双主题；功能 0 删减 |
 | v1.3.0 | 数据开发工作台 | 参照 DataWorks：8 个顶层模块 + `/app/studio` 工作流 DAG（资源树 / 作业节点 / 依赖 / 属性面板） |
+| v1.3.1 | 树错位修复 | 工作流图标被 `.flow` 类冲突绝对定位 → 画布容器改名 `.canvas-flow`；点工作流不再折叠树 |
 
 ---
 
