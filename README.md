@@ -10,6 +10,8 @@
 
 > 所有数据由程序生成，不包含任何真实医院、患者、表结构或连接信息。
 
+> **架构**：按《数据仓库系统》架构图落地 —— 逐块对照见 [docs/architecture.md](docs/architecture.md)
+
 ---
 
 ## 三分钟验证（不需要 PostgreSQL）
@@ -21,6 +23,13 @@ pip install -r requirements.txt
 
 python -m pytest                                          # 168 个用例；未配 PG 时 10 个自动跳过
 python -m syncguard demo --job jobs/outpatient_diag.yaml --rows 5000
+
+# 指标开发演示：规则表 xlsx → 三件套 → 装载 → 校验
+python -m syncguard gen --job jobs/indicator_demo.yaml --rows 500
+python -m syncguard indicator --job jobs/indicator_demo.yaml --do scan
+python -m syncguard indicator --job jobs/indicator_demo.yaml --do scaffold --form 血常规
+python -m syncguard indicator --job jobs/indicator_demo.yaml --do load --form 血常规
+python -m syncguard indicator --job jobs/indicator_demo.yaml --do verify --form 血常规
 ```
 
 `demo` 会自己走完一条完整链路：生成 5000 行模拟数据 → 分片同步 → 人为崩溃 → 断点恢复
@@ -53,6 +62,7 @@ python -m syncguard demo --job jobs/outpatient_diag.yaml --rows 5000
 | v0.10.1 | 数据分层 | 7 层数据分层模型 + `/app/layers`（作业 `layer:` 标注） |
 | v0.11.0 | 安全 + 接口校验 | 分级分类/脱敏（`/app/security`）+ 接口质量校验（`/app/quality` 卡片） |
 | v0.12.0 | 作业调度 | 获取层 ETL 调度：cron 定时跑作业（`/app/schedule`，`scheduler.db`） |
+| **v1.0.0** | **收口** | 15 张页面截图重拍、三分钟验证补指标链路、文档收口 |
 
 ---
 
@@ -251,13 +261,23 @@ python run_web.py            # http://127.0.0.1:5000/app
 | 作业调度 | `/app/schedule` | 获取层 ETL 调度：cron 定时跑同步作业 + 调度记录 |
 | 映射 | `/app/mapping` | 映射规格字段表 + 校验 / DDL / 同步 |
 
-![总览](docs/screenshots/overview.png)
-
-![连接](docs/screenshots/connections.png)
-
-![作业](docs/screenshots/jobs.png)
-
-![登录](docs/screenshots/login.png)
+| 登录 | 总览 |
+|---|---|
+| ![](docs/screenshots/login.png) | ![](docs/screenshots/overview.png) |
+| **连接** | **作业** |
+| ![](docs/screenshots/connections.png) | ![](docs/screenshots/jobs.png) |
+| **运行记录** | **指标开发** |
+| ![](docs/screenshots/runs.png) | ![](docs/screenshots/indicators.png) |
+| **数据查询** | **数据质量** |
+| ![](docs/screenshots/query.png) | ![](docs/screenshots/quality.png) |
+| **数据标准** | **数仓目录** |
+| ![](docs/screenshots/std.png) | ![](docs/screenshots/catalog.png) |
+| **元数据** | **数据分层** |
+| ![](docs/screenshots/metadata.png) | ![](docs/screenshots/layers.png) |
+| **安全管理** | **映射** |
+| ![](docs/screenshots/security.png) | ![](docs/screenshots/mapping.png) |
+| **作业调度** | |
+| ![](docs/screenshots/schedule.png) | |
 
 前端源码在 `webapp/frontend/`，构建产物在 `webapp/static/app/`（**已入库**）。
 改完前端必须重新构建并一起提交，CI 会校验产物是否为最新。
@@ -495,6 +515,11 @@ PG 对账把整表读进内存（→ 服务端游标 + 按主键归并）。
 │  ├─ catalog.py         数仓目录：元数据扫描 / 快照 / 结构漂移
 │  ├─ spec.py            采集目录 DOCX -> 字段/主键 -> 建表 DDL + 链路骨架
 │  ├─ indicator.py       指标开发：规则表 xlsx -> 模块 -> 三件套 -> 装载 -> 校验
+│  ├─ layers.py          数据分层：作业 layer 标注 -> 7 层（接口层 → … → 信息子层）
+│  ├─ lineage.py         元数据：表级血缘 + 指标算法清单
+│  ├─ security.py        安全：字段分级分类（L1~L4）+ 脱敏样例
+│  ├─ interface.py       接口质量校验：源表体检（行数 / 主键 / 时间列 / 空值率）
+│  ├─ scheduler.py       获取层 ETL 调度：cron 定时跑作业（scheduler.db）
 │  ├─ simulator.py       模拟数据
 │  └─ cli.py             命令行
 ├─ jobs/
