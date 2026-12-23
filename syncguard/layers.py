@@ -26,7 +26,7 @@ LAYERS = [
     ("存储层", "明细落地（dwd_*）"),
     ("接口层", "源系统原始数据（源表）"),
 ]
-DEFAULT_LAYER = {"sync": "存储层", "mapping": "存储层", "indicator": "信息子层", "aggregate": "企业模型"}
+DEFAULT_LAYER = {"sync": "存储层", "mapping": "存储层", "indicator": "信息子层", "aggregate": "企业模型", "join": "融合中间层"}
 KNOWN = {name for name, _ in LAYERS}
 
 
@@ -58,10 +58,11 @@ def collect(jobs_dir: str) -> dict:
         name = str(raw.get("name") or os.path.splitext(fn)[0])
         is_ind = str(raw.get("kind") or "") == "indicator"
         is_agg = str(raw.get("kind") or "") == "aggregate"
-        kind = "indicator" if is_ind else ("aggregate" if is_agg else (
-            "mapping" if "fields" in raw else "sync"))
+        is_join = str(raw.get("kind") or "") == "join"
+        kind = ("indicator" if is_ind else "aggregate" if is_agg else
+                ("join" if is_join else ("mapping" if "fields" in raw else "sync")))
         src_tbl = (raw.get("source") or {}).get("table")
-        if src_tbl and not is_agg:
+        if src_tbl and not is_agg and not is_join:
             add_table("接口层", src_tbl)                    # 接口层 = 同步/映射作业的源表（聚合的源是存储层）
 
         layer = str(raw.get("layer") or DEFAULT_LAYER.get(kind, "存储层"))

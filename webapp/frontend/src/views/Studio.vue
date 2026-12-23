@@ -164,9 +164,9 @@ const VGAP = 64
 const PADX = 30
 const PADY = 26
 
-const JOB_TYPES = ['sync', 'mapping', 'indicator', 'aggregate']
-const TYPE_LABEL: Record<string, string> = { sync: '同步作业', mapping: '映射作业', indicator: '指标作业', aggregate: '聚合作业' }
-const TYPE_BADGE: Record<string, string> = { sync: '同步', mapping: '映射', indicator: '指标', aggregate: '聚合' }
+const JOB_TYPES = ['sync', 'mapping', 'join', 'indicator', 'aggregate']
+const TYPE_LABEL: Record<string, string> = { sync: '同步作业', mapping: '映射作业', join: '融合作业', indicator: '指标作业', aggregate: '聚合作业' }
+const TYPE_BADGE: Record<string, string> = { sync: '同步', mapping: '映射', join: '融合', indicator: '指标', aggregate: '聚合' }
 const FLOW_ALIAS: Record<string, string> = { src_visit_diag: '门诊诊断数据流', src_lab_report: '检验指标数据流' }
 
 const router = useRouter()
@@ -186,7 +186,7 @@ const treeRef = ref<any>(null)
 const vp = ref<HTMLElement | null>(null)
 
 const legend = [
-  { k: 'sync', t: '同步' }, { k: 'mapping', t: '映射' },
+  { k: 'sync', t: '同步' }, { k: 'mapping', t: '映射' }, { k: 'join', t: '融合' },
   { k: 'indicator', t: '指标' }, { k: 'aggregate', t: '聚合' }
 ]
 
@@ -249,9 +249,11 @@ const workflows = computed(() => {
   return Object.values(groups).map(js => {
     const srcSet = new Set<string>(); const tgtSet = new Set<string>()
     for (const e of edges.value) if (js.includes(e.name)) { srcSet.add(e.from); tgtSet.add(e.to) }
-    const roots = [...srcSet].filter(t => !tgtSet.has(t))
-    const name = roots[0] || [...srcSet][0] || js[0]
-    return { id: 'wf:' + name, label: FLOW_ALIAS[name] || name, root: name, jobs: js.slice().sort() }
+    const roots = [...srcSet].filter(t => !tgtSet.has(t)).sort()
+    const key = roots.join('+') || [...srcSet][0] || js[0]
+    const label = roots.length ? roots.map(r => FLOW_ALIAS[r] || r).join(' + ')
+      : (FLOW_ALIAS[key] || key)
+    return { id: 'wf:' + key, label, root: roots.join(', ') || key, jobs: js.slice().sort() }
   }).sort((a, b) => b.jobs.length - a.jobs.length || a.label.localeCompare(b.label))
 })
 const flowCount = computed(() => workflows.value.length)
@@ -510,6 +512,7 @@ onMounted(load)
 .lg i { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
 .lg i.sync { background: var(--sg-grad-cyan); }
 .lg i.mapping { background: var(--sg-grad-amber); }
+.lg i.join { background: var(--sg-grad-rose); }
 .lg i.indicator { background: var(--sg-grad-accent); }
 .lg i.aggregate { background: var(--sg-grad-violet); }
 .vsep { width: 1px; height: 14px; background: var(--sg-line-strong); margin: 0 4px; }
@@ -532,6 +535,7 @@ onMounted(load)
 .chip { width: 30px; height: 22px; border-radius: 6px; display: grid; place-items: center; color: #fff; font-size: 10px; font-weight: 700; flex: none; letter-spacing: .5px; }
 .chip.sync { background: var(--sg-grad-cyan); }
 .chip.mapping { background: var(--sg-grad-amber); }
+.chip.join { background: var(--sg-grad-rose); }
 .chip.indicator { background: var(--sg-grad-accent); }
 .chip.aggregate { background: var(--sg-grad-violet); }
 .chip.big { width: 34px; height: 34px; font-size: 11.5px; border-radius: 8px; }

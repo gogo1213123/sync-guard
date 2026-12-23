@@ -43,6 +43,14 @@ def collect(jobs_dir: str) -> dict:
                         "kind": "indicator", "name": name,
                         "label": f"{book.sheet} / {m.form}",
                     })
+            elif str(raw.get("kind") or "") == "join":
+                tgt = (raw.get("target") or {}).get("table")
+                if tgt:
+                    for side in ("left", "right"):
+                        src = (raw.get(side) or {}).get("table")
+                        if src:
+                            edges.append({"from": src, "to": tgt, "kind": "join",
+                                          "name": name, "label": ""})
             else:
                 src = (raw.get("source") or {}).get("table")
                 tgt = (raw.get("target") or {}).get("table")

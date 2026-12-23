@@ -1,5 +1,21 @@
 # Changelog
 
+## v1.5.0 — 2026-12-23
+
+数据层中间层补齐：轻度 / 融合 / 中度各一个真实示例作业（架构对照「数据层」⚠ → ✅）。
+
+- 新增 `syncguard/join.py`：`kind: join` 融合作业 —— `left` / `right` 各一个 DSN+表（可跨库），
+  `on: [左列, 右列]` 等值关联，`how: left|inner`，`columns: [alias.列]` 白名单；内存哈希连接；重跑幂等
+- 新增示例作业：
+  - `jobs/dws_visit_dept_diag.yaml`（轻度中间层）：aggregate 按「科室 × 诊断」汇总 → 410 行
+  - `jobs/dwm_visit_lab.yaml`（融合中间层）：`dwd_visit_diag ⋈ crf_xuechanggui`（patient_key = vid）→ 1179 行
+  - `jobs/dwa_dept_lab.yaml`（中度中间层）：融合宽表按科室汇总 → 41 行
+- `join` 接入：`_job_summary` 的 type、`job_preflight`（放行）、`job_run`、`scheduler.run_due`、
+  `layers.collect`（DEFAULT_LAYER 融合中间层）、`lineage.collect`（左右表两条边）、`cli join` 子命令
+- 前端工作台：节点类型加「融合作业」（玫红色块）、图例、作业类型 tab
+- 坑：PyYAML（YAML 1.1）会把不加引号的 `on:` 解析成布尔键 `True` —— yaml 里写 `"on"`，代码里也兼容
+- 用例 171 → 174（test_join 2 个 + join API 1 个）
+
 ## v1.4.0 — 2026-12-22
 
 使用指南 + 命名统一。

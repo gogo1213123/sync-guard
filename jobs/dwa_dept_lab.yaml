@@ -1,0 +1,20 @@
+name: dwa_dept_lab
+description: 中度中间层：在融合宽表上按科室汇总血常规指标（hgb 均值 / 最高 / 最低）
+kind: aggregate
+layer: 中度中间层
+
+source:
+  dsn: sqlite:///../data/target.db
+  table: dwm_visit_lab
+
+target:
+  dsn: sqlite:///../data/target.db
+  table: dwa_dept_lab
+
+group_by: [dept_code]
+
+metrics:
+  - {name: lab_rows, fn: count, column: "*", dtype: integer}
+  - {name: hgb_avg, fn: avg, column: hgb, dtype: numeric}
+  - {name: hgb_max, fn: max, column: hgb, dtype: numeric}
+  - {name: hgb_min, fn: min, column: hgb, dtype: numeric}

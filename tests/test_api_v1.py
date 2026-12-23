@@ -874,3 +874,48 @@ def test_aggregate_job_api(client, monkeypatch):
     assert r.status_code == 200, r.text
     s = r.json()["stats"]
     assert s["aggregate"] is True and s["written"] == 2
+
+
+def test_join_job_api(client, monkeypatch):
+    """融合作业：/jobs/{name}/run 跑 join；type=join；预检放行。"""
+    import yaml as _yaml
+    from syncguard.db import Db
+    from webapp import api_v1
+
+    d = os.path.join(TMP, uuid.uuid4().hex[:8])
+    jobs_dir = os.path.join(d, "jobs")
+    os.makedirs(jobs_dir, exist_ok=True)
+    la = os.path.join(d, "a.db")
+    rb = os.path.join(d, "b.db")
+    tg = os.path.join(d, "t.db")
+    db = Db(f"sqlite:///{la}")
+    db.execute("CREATE TABLE t_left (id INTEGER, pid TEXT)")
+    db.bulk_write("INSERT INTO t_left (id, pid)", "", 2, [(1, "P1"), (2, "P2")])
+    db.close()
+    db = Db(f"sqlite:///{rb}")
+    db.execute("CREATE TABLE t_right (vid TEXT, hgb REAL)")
+    db.bulk_write("INSERT INTO t_right (vid, hgb)", "", 2, [("P1", 120.0)])
+    db.close()
+    spec = {"name": "join_api", "kind": "join", "layer": "融合中间层",
+            "left": {"dsn": f"sqlite:///{la}", "table": "t_left", "alias": "l"},
+            "right": {"dsn": f"sqlite:///{rb}", "table": "t_right", "alias": "r"},
+            "on": ["pid", "vid"], "how": "inner",
+            "columns": ["l.id", "r.hgb"],
+            "target": {"dsn": f"sqlite:///{tg}", "table": "t_join"}}
+    with open(os.path.join(jobs_dir, "join_api.yaml"), "w", encoding="utf-8") as f:
+        _yaml.safe_dump(spec, f, allow_unicode=True, sort_keys=False)
+    monkeypatch.setattr(api_v1, "JOBS_DIR", jobs_dir)
+
+    _login(client, "op_join", "secret123", "operator")
+    h = {"X-CSRF-Token": _csrf(client)}
+
+    r = client.get("/api/v1/jobs")
+    assert any(j["id"] == "join_api" and j["type"] == "join" for j in r.json()["items"])
+
+    r = client.post("/api/v1/jobs/join_api/preflight", headers=h)
+    assert r.status_code == 200 and r.json()["passed"] is True
+
+    r = client.post("/api/v1/jobs/join_api/run", headers=h)
+    assert r.status_code == 200, r.text
+    s = r.json()["stats"]
+    assert s["join"] is True and s["written"] == 1

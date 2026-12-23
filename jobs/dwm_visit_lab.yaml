@@ -1,0 +1,34 @@
+name: dwm_visit_lab
+description: 融合中间层：就诊诊断 × 血常规（按患者 patient_key = vid 关联的跨域宽表；一对多，保留血常规明细行）
+kind: join
+layer: 融合中间层
+
+left:
+  dsn: sqlite:///../data/target.db
+  table: dwd_visit_diag
+  alias: v
+right:
+  dsn: sqlite:///../data/indicator_target.db
+  table: crf_xuechanggui
+  alias: l
+
+"on": [patient_key, vid]
+how: inner
+
+columns:
+  - v.visit_id
+  - v.diag_seq
+  - v.patient_key
+  - v.dept_code
+  - v.diag_code
+  - v.diag_name
+  - v.visit_time
+  - v.amount
+  - l.jcsj
+  - l.hgb
+  - l.wbc
+  - l.plt
+
+target:
+  dsn: sqlite:///../data/target.db
+  table: dwm_visit_lab

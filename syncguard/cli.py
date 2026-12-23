@@ -443,6 +443,15 @@ def cmd_aggregate(a):
     return 0
 
 
+def cmd_join(a):
+    from syncguard import join as jn
+    job = jn.load_join_job(a.job)
+    r = jn.run(job)
+    print(f"融合完成：{r['table']} <- {job.left.table} ⋈ {job.right.table}"
+          f"（{r['rows']} 行，how={r['how']}，层：{r['layer']}）")
+    return 0
+
+
 def cmd_dialect(a):
     if a.list or not a.dsn:
         print(f"支持的 SQL 方言（{len(dg.ALL)} 种）：")
@@ -686,6 +695,9 @@ def build_parser():
 
     sp = sub.add_parser("aggregate", help="企业模型：主题聚合（group_by + count/sum/avg/min/max）")
     common(sp); sp.set_defaults(func=cmd_aggregate)
+
+    sp = sub.add_parser("join", help="融合中间层：两表等值关联成宽表（left/right + on + columns）")
+    common(sp); sp.set_defaults(func=cmd_join)
 
     sp = sub.add_parser("dialect", help="SQL 方言判定与连通性探测")
     sp.add_argument("--dsn", help="要探测的连接串；不传则只列出支持的方言")

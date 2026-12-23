@@ -213,6 +213,10 @@ def run_due(jobs_dir: str, now=None) -> list[dict]:
                 from syncguard import aggregate as agg
                 r = agg.run(agg.load_aggregate_job(path))
                 msg = f"聚合 {r['rows']} 行 -> {r['table']}"
+            elif str(_raw.get("kind") or "") == "join":
+                from syncguard import join as jn
+                r = jn.run(jn.load_join_job(path))
+                msg = f"融合 {r['rows']} 行 -> {r['table']}"
             else:
                 cfg = load_job(path)
                 stats = engine.run(cfg, log=lambda *a, **k: None)

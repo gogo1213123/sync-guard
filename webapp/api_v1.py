@@ -88,7 +88,7 @@ def _job_summary(path: str) -> dict:
         raw = json.loads(json.dumps(__import__("yaml").safe_load(f) or {}, default=str))
     is_mapping = "fields" in raw
     kind = str(raw.get("kind") or "")
-    src = raw.get("source") or {}
+    src = (raw.get("left") if kind == "join" else raw.get("source")) or {}
     tgt = raw.get("target") or {}
     return {
         "id": os.path.splitext(os.path.basename(path))[0],
@@ -96,6 +96,7 @@ def _job_summary(path: str) -> dict:
         "description": raw.get("description") or "",
         "type": ("indicator" if kind == "indicator" else
                  "aggregate" if kind == "aggregate" else
+                 "join" if kind == "join" else
                  ("mapping" if is_mapping else "sync")),
         "source_table": src.get("table"),
         "target_table": tgt.get("table"),
@@ -506,6 +507,9 @@ async def job_preflight(request: Request, name: str):
     if _raw.get("kind") == "aggregate":
         return {"job": name, "passed": True, "checks": [
             {"level": "PASS", "code": "AGG", "message": "聚合作业：无需预检，直接点「运行」"}]}
+    if _raw.get("kind") == "join":
+        return {"job": name, "passed": True, "checks": [
+            {"level": "PASS", "code": "JOIN", "message": "融合作业：无需预检，直接点「运行」"}]}
     try:
         cfg = load_job(path)
         checks = pf.preflight(cfg)
@@ -540,6 +544,15 @@ async def job_run(request: Request, name: str):
             return err(502, f"{type(e).__name__}: {e}")
         return {"job": name, "operator": sess["username"],
                 "stats": {"aggregate": True, "table": r["table"], "layer": r["layer"],
+                          "read": r["rows"], "written": r["rows"], "batch_id": ""}}
+    if raw.get("kind") == "join":
+        try:
+            from syncguard import join as jn
+            r = jn.run(jn.load_join_job(path))
+        except Exception as e:
+            return err(502, f"{type(e).__name__}: {e}")
+        return {"job": name, "operator": sess["username"],
+                "stats": {"join": True, "table": r["table"], "layer": r["layer"],
                           "read": r["rows"], "written": r["rows"], "batch_id": ""}}
     if "fields" in raw:
         return err(422, "这是映射规格，请用 map 命令执行（映射页在 v0.8 提供）")

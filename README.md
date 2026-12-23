@@ -21,7 +21,7 @@ git clone https://github.com/gogo1213123/sync-guard.git
 cd sync-guard
 pip install -r requirements.txt
 
-python -m pytest                                          # 171 个用例；未配 PG 时 10 个自动跳过
+python -m pytest                                          # 174 个用例；未配 PG 时 10 个自动跳过
 python -m syncguard demo --job jobs/outpatient_diag.yaml --rows 5000
 
 # 指标开发演示：规则表 xlsx → 三件套 → 装载 → 校验
@@ -68,6 +68,7 @@ python -m syncguard indicator --job jobs/indicator_demo.yaml --do verify --form 
 | v1.3.0 | 数据开发工作台 | 参照 DataWorks：8 个顶层模块 + `/app/studio` 工作流 DAG（资源树 / 作业节点 / 依赖 / 属性面板） |
 | v1.3.1 | 树错位修复 | 工作流图标被 `.flow` 类冲突绝对定位 → 画布容器改名 `.canvas-flow`；点工作流不再折叠树 |
 | v1.4.0 | 使用指南 + 命名统一 | 新增 `/app/guide`（上手 6 步 / 模块地图 / 名词解释 / 常见任务）；节点→作业、中文工作流名、色块两字、单页模块不画侧栏 |
+| v1.5.0 | 数据层中间层 | 轻度 `dws_visit_dept_diag` · 融合 `dwm_visit_lab`（新增 `kind: join`）· 中度 `dwa_dept_lab` 三个示例作业 |
 
 ---
 
@@ -525,6 +526,7 @@ PG 对账把整表读进内存（→ 服务端游标 + 按主键归并）。
 │  ├─ spec.py            采集目录 DOCX -> 字段/主键 -> 建表 DDL + 链路骨架
 │  ├─ indicator.py       指标开发：规则表 xlsx -> 模块 -> 三件套 -> 装载 -> 校验
 │  ├─ aggregate.py       企业模型：主题聚合（group_by + count/sum/avg/min/max）
+│  ├─ join.py            融合中间层：两表等值关联成宽表（left/right + on + columns）
 │  ├─ layers.py          数据分层：作业 layer 标注 -> 7 层（接口层 → … → 信息子层）
 │  ├─ lineage.py         元数据：表级血缘 + 指标算法清单
 │  ├─ security.py        安全：字段分级分类（L1~L4）+ 脱敏样例
@@ -535,6 +537,9 @@ PG 对账把整表读进内存（→ 服务端游标 + 按主键归并）。
 ├─ jobs/
 │  ├─ outpatient_diag.yaml       SQLite 版作业配置
 │  ├─ outpatient_diag_pg.yaml    PostgreSQL 版作业配置
+│  ├─ dws_visit_dept_diag.yaml   轻度中间层（aggregate：科室 × 诊断）
+│  ├─ dwm_visit_lab.yaml         融合中间层（join：就诊诊断 ⋈ 血常规）
+│  ├─ dwa_dept_lab.yaml          中度中间层（aggregate：融合宽表按科室汇总）
 │  └─ indicator_demo.yaml        指标开发演示作业（kind: indicator）
 ├─ rules/
 │  └─ demo_gcp_rules.xlsx        自造演示规则表（演示病种：血常规 / 血糖）
@@ -542,7 +547,7 @@ PG 对账把整表读进内存（→ 服务端游标 + 按主键归并）。
 │  ├─ import_standard.py 标准码值导入器（CSV/XLSX → std_code_item，支持 dry-run）
 │  ├─ gen_warehouse.py   采集目录建仓器（DOCX → DDL / lineages.yaml）
 │  └─ make_demo_rules.py 生成演示规则表（标准库 xlsx 写入）
-├─ tests/                171 个测试（未配 PG 环境变量时 10 个自动跳过）
+├─ tests/                174 个测试（未配 PG 环境变量时 10 个自动跳过）
 ├─ experiments/          对照实验矩阵（SQLite / PG 两套结果）
 ├─ local_env.ps1         PG 环境变量（gitignored）
 ├─ docs/design.md        设计说明与面试讲解
