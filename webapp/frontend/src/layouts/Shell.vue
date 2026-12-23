@@ -52,7 +52,7 @@
 import { computed, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
-  ArrowDown, CircleCheck, Collection, Connection, DataAnalysis, DataBoard, Grid,
+  ArrowDown, CircleCheck, Clock, Collection, Connection, DataAnalysis, DataBoard, Grid,
   List, Lock, Moon, Notebook, Odometer, QuestionFilled, Search, Share, Sunny, Tickets, Timer, TrendCharts, User
 } from '@element-plus/icons-vue'
 import { useAuth } from '@/stores/auth'
@@ -78,7 +78,8 @@ const modules: ModuleDef[] = [
   ] },
   { key: 'ops', label: '运维中心', items: [
     { label: '运行记录', path: '/runs', icon: List },
-    { label: '作业调度', path: '/schedule', icon: Timer }
+    { label: '作业调度', path: '/schedule', icon: Timer },
+    { label: '任务队列', path: '/tasks', icon: Clock }
   ] },
   { key: 'map', label: '数据地图', items: [
     { label: '数仓目录', path: '/catalog', icon: Notebook },

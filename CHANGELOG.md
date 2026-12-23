@@ -1,5 +1,17 @@
 # Changelog
 
+## v1.7.0 — 2026-12-23
+
+异步任务队列 + 实时日志：长作业不再卡住请求线程（运维中心）。
+
+- 新增 `syncguard/taskq.py`：SYNCGUARD_HOME/task.db 的 `task` 表 + 单 daemon worker（首次 submit 懒启动，队列空即退出）；
+  作业按 kind 分派（aggregate / join / load_job + engine.run），日志逐行落库；`submit / list_tasks / get_task`
+- 新增 `webapp/api_tasks.py`：GET /api/v1/tasks、GET /api/v1/tasks/{id}（含 log）、
+  POST /api/v1/jobs/{name}/run-async（operator+ / CSRF）→ 202 {task_id}
+- 新增页面 `/app/tasks`「任务队列」（运维中心 → 任务队列）：任务列表 + 状态 + 日志弹窗（1.5s 轮询）
+- 作业页「运行」改为异步：调用 run-async → 弹窗轮询状态与日志，done 后刷新
+- 用例 +4（tests/test_taskq.py）
+
 ## v1.6.0 — 2026-12-23
 
 用户管理页：账号管理从 CLI 搬到界面（应用层 · 权限管理闭环）。

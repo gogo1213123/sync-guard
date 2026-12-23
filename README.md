@@ -70,6 +70,7 @@ python -m syncguard indicator --job jobs/indicator_demo.yaml --do verify --form 
 | v1.4.0 | 使用指南 + 命名统一 | 新增 `/app/guide`（上手 6 步 / 模块地图 / 名词解释 / 常见任务）；节点→作业、中文工作流名、色块两字、单页模块不画侧栏 |
 | v1.5.0 | 数据层中间层 | 轻度 `dws_visit_dept_diag` · 融合 `dwm_visit_lab`（新增 `kind: join`）· 中度 `dwa_dept_lab` 三个示例作业 |
 | v1.6.0 | 用户管理页 | 账号从 CLI 搬到界面：建用户 / 改角色 / 重置密码 / 启停（admin 专用；最后一个 admin 不可停用或降级） |
+| v1.7.0 | 异步任务队列 | `taskq.py` + `/api/v1/tasks` + `/app/tasks`：作业异步执行、状态/日志轮询（任务队列页 + 作业页弹窗） |
 
 ---
 
@@ -269,6 +270,7 @@ python run_web.py            # http://127.0.0.1:5000/app
 | 安全管理 | `/app/security` | 字段分级分类（L1~L4）+ 脱敏样例 |
 | 用户管理 | `/app/users` | 账号 / 角色 / 启停 / 重置密码（admin 专用） |
 | 作业调度 | `/app/schedule` | 获取层 ETL 调度：cron 定时跑同步作业 + 调度记录 |
+| 任务队列 | `/app/tasks` | 异步作业列表 / 状态 / 实时日志（任务队列页）；作业页「运行」走异步 |
 | 映射 | `/app/mapping` | 映射规格字段表 + 校验 / DDL / 同步 |
 
 | 登录 | 总览 |
