@@ -57,12 +57,27 @@ def test_disable_blocks_login(home):
 
 
 def test_session_tamper_and_expiry(home):
+    auth.create_user("alice", "secret123", "viewer")     # v1.9.0 起 verify_session 回查 app.db
     tok = auth.sign_session("alice", "viewer", ttl=60)
     assert auth.verify_session(tok)["username"] == "alice"
     body, sig = tok.rsplit(".", 1)
     assert auth.verify_session(body + ".AAAA") is None
     assert auth.verify_session(auth.sign_session("alice", "viewer", ttl=-1)) is None
     assert auth.verify_session(None) is None
+
+
+def test_session_follows_db_active_and_role(home):
+    """停用 → 会话立即失效；改角色 → 以库里为准（v1.9.0）。"""
+    auth.create_user("alice", "secret123", "viewer")
+    tok = auth.sign_session("alice", "viewer", ttl=60)
+    assert auth.verify_session(tok)["role"] == "viewer"
+    auth.set_role("alice", "operator")
+    assert auth.verify_session(tok)["role"] == "operator"
+    auth.set_active("alice", False)
+    assert auth.verify_session(tok) is None
+    auth.set_active("alice", True)
+    assert auth.verify_session(tok)["role"] == "operator"
+    assert auth.verify_session(auth.sign_session("nobody", "admin", ttl=60)) is None
 
 
 def test_role_ranking(home):

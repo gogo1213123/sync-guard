@@ -21,7 +21,7 @@ git clone https://github.com/gogo1213123/sync-guard.git
 cd sync-guard
 pip install -r requirements.txt
 
-python -m pytest                                          # 199 个用例；未配 PG 时 10 个自动跳过
+python -m pytest                                          # 200 个用例；未配 PG 时 10 个自动跳过
 python -m syncguard demo --job jobs/outpatient_diag.yaml --rows 5000
 
 # 指标开发演示：规则表 xlsx → 三件套 → 装载 → 校验
@@ -72,6 +72,7 @@ python -m syncguard indicator --job jobs/indicator_demo.yaml --do verify --form 
 | v1.6.0 | 用户管理页 | 账号从 CLI 搬到界面：建用户 / 改角色 / 重置密码 / 启停（admin 专用；最后一个 admin 不可停用或降级） |
 | v1.7.0 | 异步任务队列 | `taskq.py` + `/api/v1/tasks` + `/app/tasks`：作业异步执行、状态/日志轮询（任务队列页 + 作业页弹窗） |
 | v1.8.0 | BI 报表雏形 | `report.py` + `reports/*.yaml` + `/api/v1/reports` + `/app/report`（纯 CSS 条形图 + 明细表） |
+| v1.9.0 | 权限即时生效 | `verify_session` 回查 app.db（停用/降级立即生效）；导航「用户管理」仅 admin 可见 |
 
 ---
 
@@ -559,7 +560,7 @@ PG 对账把整表读进内存（→ 服务端游标 + 按主键归并）。
 │  ├─ import_standard.py 标准码值导入器（CSV/XLSX → std_code_item，支持 dry-run）
 │  ├─ gen_warehouse.py   采集目录建仓器（DOCX → DDL / lineages.yaml）
 │  └─ make_demo_rules.py 生成演示规则表（标准库 xlsx 写入）
-├─ tests/                199 个测试（未配 PG 环境变量时 10 个自动跳过）
+├─ tests/                200 个测试（未配 PG 环境变量时 10 个自动跳过）
 ├─ experiments/          对照实验矩阵（SQLite / PG 两套结果）
 ├─ local_env.ps1         PG 环境变量（gitignored）
 ├─ docs/design.md        设计说明与面试讲解

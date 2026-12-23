@@ -6,7 +6,7 @@
         <span class="bname">sync-guard</span>
       </div>
       <nav class="mtabs">
-        <button v-for="m in modules" :key="m.key" class="mtab" :class="{ on: curModule.key === m.key }"
+        <button v-for="m in visibleModules" :key="m.key" class="mtab" :class="{ on: curModule.key === m.key }"
                 @click="goModule(m)">{{ m.label }}</button>
       </nav>
       <div class="spacer" />
@@ -57,7 +57,7 @@ import {
 } from '@element-plus/icons-vue'
 import { useAuth } from '@/stores/auth'
 
-interface NavItem { label: string; path: string; icon: any }
+interface NavItem { label: string; path: string; icon: any; admin?: boolean }
 interface ModuleDef { key: string; label: string; items: NavItem[] }
 
 const router = useRouter()
@@ -92,7 +92,7 @@ const modules: ModuleDef[] = [
   ] },
   { key: 'sec', label: '安全中心', items: [
     { label: '安全管理', path: '/security', icon: Lock },
-    { label: '用户管理', path: '/users', icon: User }
+    { label: '用户管理', path: '/users', icon: User, admin: true }
   ] },
   { key: 'svc', label: '数据服务', items: [
     { label: '数据查询', path: '/query', icon: Search },
@@ -100,10 +100,15 @@ const modules: ModuleDef[] = [
   ] }
 ]
 
+const visibleModules = computed<ModuleDef[]>(() =>
+  modules
+    .map(m => ({ ...m, items: m.items.filter(it => !it.admin || auth.isAdmin) }))
+    .filter(m => m.items.length > 0))
+
 const curModule = computed<ModuleDef>(() =>
   route.path === '/guide'
     ? { key: 'guide', label: '使用指南', items: [] }
-    : (modules.find(m => m.items.some(i => i.path === route.path)) || modules[0]))
+    : (visibleModules.value.find(m => m.items.some(i => i.path === route.path)) || visibleModules.value[0]))
 const initial = computed(() => (auth.user?.username || '?').slice(0, 1).toUpperCase())
 
 function goModule(m: ModuleDef) {

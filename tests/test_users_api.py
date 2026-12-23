@@ -174,25 +174,18 @@ def test_cannot_disable_or_demote_self(client):
     assert "自己" in r.json()["error"]
 
 
-def test_last_enabled_admin_cannot_be_disabled_or_demoted(client):
+def test_disabled_admin_session_revoked_immediately(client):
+    """v1.9.0：被停用后旧会话立即 401（不再等 token 过期）。"""
     _login(client, "admin", "secret123", "admin")
     _user("admin2", "secret123", "admin")
     h = _headers(client)
 
-    # 模拟并发下当前会话已失效但签名令牌仍在有效期内的情形：
-    # 此时 admin2 是唯一启用的 admin，接口仍必须拦截最后一个 admin 被移除。
     auth.set_active("admin", False)
     r = client.post("/api/v1/users/admin2/active", json={"active": False}, headers=h)
-    assert r.status_code == 400, r.text
-    assert "最后一个" in r.json()["error"]
-
-    r = client.post("/api/v1/users/admin2/role", json={"role": "viewer"}, headers=h)
-    assert r.status_code == 400, r.text
-    assert "最后一个" in r.json()["error"]
-
+    assert r.status_code == 401, r.text
+    # 被吊销会话的请求没有改到库里的 admin2
     row = next(u for u in auth.list_users() if u["username"] == "admin2")
     assert row["active"] == 1 and row["role"] == "admin"
-
 
 def test_duplicate_username_and_short_password(client):
     _login(client, "admin", "secret123", "admin")

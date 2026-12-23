@@ -5,6 +5,7 @@ r"""账号与登录（v0.6.0，L2 小型团队版）。
 - 账号存 SYNCGUARD_HOME/app.db（SQLite），与目标库解耦；不塞进被同步的库。
 - 密码用 PBKDF2-HMAC-SHA256（20 万轮 + 每用户随机盐），不引第三方库。
 - 会话是 HMAC 签名的 cookie，服务端不存 session 表；密钥在 SYNCGUARD_HOME/session.key。
+  v1.9.0 起 verify_session 每次回查 app.db：被停用 → 会话立即失效；角色被改 → 以库里为准。
 - 不开放注册：只能由管理员用 `syncguard user add` 建号，符合"由我给出账号"的约定。
 - CSRF 目前只靠 SameSite=Lax（跨站 POST 不带 cookie）；更强的一次性 token 留到后续版本。
 """
@@ -192,6 +193,20 @@ def sign_session(username: str, role: str, ttl: int = 8 * 3600) -> str:
     return f"{body}.{sig}"
 
 
+def get_user_state(username: str | None) -> dict | None:
+    """按用户名取 {username, role, active}；不存在返回 None。"""
+    if not username:
+        return None
+    conn = _conn()
+    try:
+        row = conn.execute(
+            "SELECT username, role, active FROM app_user WHERE username=?", (username,)
+        ).fetchone()
+    finally:
+        conn.close()
+    return dict(row) if row else None
+
+
 def verify_session(token: str | None) -> dict | None:
     if not token or "." not in token:
         return None
@@ -205,7 +220,11 @@ def verify_session(token: str | None) -> dict | None:
         return None
     if int(data.get("exp", 0)) < time.time():
         return None
-    return {"username": data.get("u"), "role": data.get("r")}
+    # v1.9.0：回查 app.db —— 停用 / 改角色立即生效，不用等 token 过期
+    row = get_user_state(data.get("u"))
+    if not row or not row["active"]:
+        return None
+    return {"username": row["username"], "role": row["role"]}
 
 
 def can(role: str, need: str) -> bool:
