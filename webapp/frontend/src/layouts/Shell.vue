@@ -53,7 +53,7 @@ import { computed, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   ArrowDown, CircleCheck, Collection, Connection, DataAnalysis, DataBoard, Grid,
-  List, Lock, Moon, Notebook, Odometer, QuestionFilled, Search, Share, Sunny, Tickets, Timer, TrendCharts
+  List, Lock, Moon, Notebook, Odometer, QuestionFilled, Search, Share, Sunny, Tickets, Timer, TrendCharts, User
 } from '@element-plus/icons-vue'
 import { useAuth } from '@/stores/auth'
 
@@ -90,7 +90,8 @@ const modules: ModuleDef[] = [
     { label: '数据标准', path: '/std', icon: Collection }
   ] },
   { key: 'sec', label: '安全中心', items: [
-    { label: '安全管理', path: '/security', icon: Lock }
+    { label: '安全管理', path: '/security', icon: Lock },
+    { label: '用户管理', path: '/users', icon: User }
   ] },
   { key: 'svc', label: '数据服务', items: [
     { label: '数据查询', path: '/query', icon: Search }

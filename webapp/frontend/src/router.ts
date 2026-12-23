@@ -13,6 +13,7 @@ export const router = createRouter({
         { path: '', name: 'dashboard', meta: { title: '总览' }, component: () => import('@/views/Dashboard.vue') },
         { path: 'studio', name: 'studio', meta: { title: '数据开发' }, component: () => import('@/views/Studio.vue') },
         { path: 'guide', name: 'guide', meta: { title: '使用指南' }, component: () => import('@/views/Guide.vue') },
+        { path: 'users', name: 'users', meta: { title: '用户管理' }, component: () => import('@/views/Users.vue') },
         { path: 'connections', name: 'connections', meta: { title: '连接' }, component: () => import('@/views/Connections.vue') },
         { path: 'jobs', name: 'jobs', meta: { title: '作业' }, component: () => import('@/views/Jobs.vue') },
         { path: 'runs', name: 'runs', meta: { title: '运行记录' }, component: () => import('@/views/Runs.vue') },

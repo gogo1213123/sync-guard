@@ -1,5 +1,16 @@
 # Changelog
 
+## v1.6.0 — 2026-12-23
+
+用户管理页：账号管理从 CLI 搬到界面（应用层 · 权限管理闭环）。
+
+- 新增 `webapp/api_users.py`：GET /api/v1/users、POST /api/v1/users、POST /api/v1/users/{name}/password、
+  POST /api/v1/users/{name}/active、POST /api/v1/users/{name}/role（admin 专用，写操作要 CSRF）
+- `syncguard/auth.py` 新增 `set_role()`（校验角色 / 用户存在）
+- 防呆：不能停用或降级自己；不能停用或降级最后一个启用的 admin；密码 ≥ 8 位；重名 409
+- 新增页面 `/app/users`「用户管理」（安全中心 → 用户管理）：列表 / 新建弹窗 / 改角色 / 重置密码 / 启停
+- 用例 +8（tests/test_users_api.py）
+
 ## v1.5.0 — 2026-12-23
 
 数据层中间层补齐：轻度 / 融合 / 中度各一个真实示例作业（架构对照「数据层」⚠ → ✅）。

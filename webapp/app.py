@@ -35,6 +35,7 @@ from fastapi.staticfiles import StaticFiles
 import syncguard
 from syncguard import auth
 from webapp.api_v1 import router as api_v1_router
+from webapp.api_users import router as api_users_router
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 SPA_DIR = os.path.join(BASE, "static", "app")
@@ -62,6 +63,7 @@ class NoCacheStaticFiles(StaticFiles):
 app.mount("/static", StaticFiles(directory=os.path.join(BASE, "static")), name="static")
 app.mount("/app/assets", NoCacheStaticFiles(directory=os.path.join(SPA_DIR, "assets")), name="spa-assets")
 app.include_router(api_v1_router)
+app.include_router(api_users_router)
 
 # ---------------- 登录守卫 ----------------
 PUBLIC_PATHS = ("/", "/healthz", "/api/v1/auth/login", "/favicon.ico")

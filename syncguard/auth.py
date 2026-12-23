@@ -123,6 +123,19 @@ def set_active(username: str, active: bool) -> None:
         conn.close()
 
 
+def set_role(username: str, role: str) -> None:
+    if role not in ROLES:
+        raise AuthError(f"角色只能是 {'/'.join(ROLES)}")
+    conn = _conn()
+    try:
+        cur = conn.execute("UPDATE app_user SET role=? WHERE username=?", (role, username))
+        conn.commit()
+        if cur.rowcount == 0:
+            raise AuthError(f"用户不存在：{username}")
+    finally:
+        conn.close()
+
+
 def verify_login(username: str, password: str) -> dict | None:
     conn = _conn()
     try:
