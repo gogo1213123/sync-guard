@@ -21,7 +21,7 @@ git clone https://github.com/gogo1213123/sync-guard.git
 cd sync-guard
 pip install -r requirements.txt
 
-python -m pytest                                          # 216 个用例；未配 PG 时 10 个自动跳过
+python -m pytest                                          # 223 个用例；未配 PG 时 10 个自动跳过
 python -m syncguard demo --job jobs/outpatient_diag_pg.yaml --rows 5000
 
 # 指标开发演示：规则表 xlsx → 三件套 → 装载 → 校验
@@ -75,6 +75,7 @@ python -m syncguard indicator --job jobs/indicator_demo.yaml --do verify --form 
 | v1.9.0 | 权限即时生效 | `verify_session` 回查 app.db（停用/降级立即生效）；导航「用户管理」仅 admin 可见 |
 | v1.10.0 | 去 SQLite 演示 | 演示作业全部改 PostgreSQL；删 `data/*.db`、`outpatient_diag.yaml`、`demo_sqlite` |
 | v1.11.0 | 收尾修复 | 内置报表改 PG 数据源；`aggregate` 支持 `null_label`（NULL 归入「未知」）；用户创建 201 / 校验错误统一 JSON；`/users` 路由守卫 |
+| v1.12.0 | 导航与首页改版 | 8 顶栏 → 5 工作域 + 管理员「系统管理」；常驻左栏 + 页内子标签；任务优先首页；`Ctrl+K` 页面搜索 + 最近访问；作业/运行/质量/调度/血缘中文化；目录与数据标准非属主 `42501` 权限修复 |
 
 ---
 
@@ -240,7 +241,7 @@ L4 刻意**不信任** `_row_hash` 列本身：它用业务列重算，再顺带
 
 ## 新版界面（`/app`）
 
-Vue 3 + Element Plus 的单页应用，旧界面保留在 `/`。
+Vue 3 + Element Plus 的单页应用，`/` 自动跳转到 `/app/`。信息架构的官方参考与取舍见 [docs/ux-direction.md](docs/ux-direction.md)。
 
 ```powershell
 # 首次构建前端（需要 Node）
@@ -253,30 +254,30 @@ python run_web.py            # http://127.0.0.1:5000/app
 | 功能 | 路径 | 说明 |
 |---|---|---|
 | 登录 | `/app/login` | 账号由管理员创建 |
-| 总览 | `/app/` | 连接数/作业数/最近批次 + 空状态引导 |
-| 使用指南 | `/app/guide` | 三分钟上手 / 模块地图 / 名词解释 / 常见任务 |
-| 数据开发 | `/app/studio` | 参照 DataWorks：工作流资源树 + 作业节点 DAG 画布 + 属性面板 |
-| 连接 | `/app/connections` | 测试连接（密码只进内存）、admin 可增删 |
-| 作业 | `/app/jobs` | 预检 / 运行，viewer 按钮禁用 |
+| 首页 | `/app/` | 数据连接 / 作业配置 / 最近运行 / 最近写入 + 3 个下一步任务 + 最近使用 |
+| 使用指南 | `/app/guide` | 三分钟上手 / 入口与页面（由导航自动生成）/ 名词解释 / 常见任务 |
+| 作业 | `/app/jobs` | 中文类型 + 搜索/筛选；预检 / 异步运行，viewer 按钮禁用 |
+| 数据连接 | `/app/connections` | 测试连接（密码只进内存）、admin 可增删 |
 | 运行记录 | `/app/runs` | 批次列表 + 详情（指标 / 分片 / 四层对账 / 立即对账） |
+| 作业调度 | `/app/schedule` | 获取层 ETL 调度：cron 定时跑同步作业 + 调度记录 |
+| 任务队列 | `/app/tasks` | 异步作业列表 / 状态 / 实时日志；作业页「运行」走异步 |
+| 开发工作台 | `/app/studio` | 工作流资源树 + 作业节点 DAG 画布 + 属性面板 |
 | 指标开发 | `/app/indicators` | 规则表 → 三件套 → 装载 → 校验，看模块状态 |
-| 数据查询 | `/app/query` | 登录连接后选表 + 字段，只读取数（最多 1000 行） |
-| 数据报表 | `/app/report` | 只读 BI 报表：reports/*.yaml 定义 + 条形图 + 明细表 |
-| 数据标准 | `/app/std` | 国标码表 / 字段标准覆盖 / 码表校验 |
-| 数据质量 | `/app/quality` | 质量规则 + 校验结果（PASS / WARN / FAIL） |
+| 字段映射 | `/app/mapping` | 映射规格字段表 + 校验 / DDL / 同步 |
 | 数仓目录 | `/app/catalog` | 表 / 字段 / 注释覆盖 / 快照 / 结构漂移（仅 PostgreSQL） |
+| 数据质量 | `/app/quality` | 质量规则 + 校验结果（通过 / 警告 / 未通过） |
 | 元数据 | `/app/metadata` | 血缘关系分析 / 指标算法分析 / 数据存储周期分析 |
 | 数据分层 | `/app/layers` | 接口层 → 存储层 → 轻度 → 融合 → 中度 → 企业模型 → 信息子层 |
+| 数据标准 | `/app/std` | 国标码表 / 字段标准覆盖 / 码表校验 |
 | 安全管理 | `/app/security` | 字段分级分类（L1~L4）+ 脱敏样例 |
-| 用户管理 | `/app/users` | 账号 / 角色 / 启停 / 重置密码（admin 专用） |
-| 作业调度 | `/app/schedule` | 获取层 ETL 调度：cron 定时跑同步作业 + 调度记录 |
-| 任务队列 | `/app/tasks` | 异步作业列表 / 状态 / 实时日志（任务队列页）；作业页「运行」走异步 |
-| 映射 | `/app/mapping` | 映射规格字段表 + 校验 / DDL / 同步 |
+| 用户管理 | `/app/users` | 账号 / 角色 / 启停 / 重置密码（admin 专用，入口在「系统管理」） |
+| 数据查询 | `/app/query` | 登录连接后选表 + 字段，只读取数（最多 1000 行） |
+| 数据报表 | `/app/report` | 只读 BI 报表：reports/*.yaml 定义 + 条形图 + 明细表 |
 
-| 登录 | 总览 |
+| 登录 | 首页 |
 |---|---|
 | ![](docs/screenshots/login.png) | ![](docs/screenshots/overview.png) |
-| **连接** | **作业** |
+| **数据连接** | **作业** |
 | ![](docs/screenshots/connections.png) | ![](docs/screenshots/jobs.png) |
 | **运行记录** | **指标开发** |
 | ![](docs/screenshots/runs.png) | ![](docs/screenshots/indicators.png) |
@@ -286,9 +287,9 @@ python run_web.py            # http://127.0.0.1:5000/app
 | ![](docs/screenshots/std.png) | ![](docs/screenshots/catalog.png) |
 | **元数据** | **数据分层** |
 | ![](docs/screenshots/metadata.png) | ![](docs/screenshots/layers.png) |
-| **安全管理** | **映射** |
+| **安全管理** | **字段映射** |
 | ![](docs/screenshots/security.png) | ![](docs/screenshots/mapping.png) |
-| **数据开发** | **作业调度** |
+| **开发工作台** | **作业调度** |
 | ![](docs/screenshots/studio.png) | ![](docs/screenshots/schedule.png) |
 | **使用指南** | |
 | ![](docs/screenshots/guide.png) | |

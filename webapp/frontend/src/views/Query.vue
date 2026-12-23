@@ -10,7 +10,7 @@
     <!-- 未连接：只显示登录入口 -->
     <el-card v-if="!session" shadow="never">
       <div class="login-tip">
-        <p class="big">还没有连接数据库</p>
+        <p class="big">还没有登录数据库</p>
         <p class="hint">选择一个连接并登录，才能查看表清单和数据。密码只在内存里，不落盘。</p>
         <el-button type="primary" @click="openLogin">登录数据库</el-button>
       </div>

@@ -29,15 +29,15 @@
           </template>
         </el-table-column>
         <el-table-column label="下次运行" min-width="170">
-          <template #default="{ row }">{{ row.schedule?.next_run_at || '—' }}</template>
+          <template #default="{ row }"><span :title="row.schedule?.next_run_at">{{ formatDateTime(row.schedule?.next_run_at) }}</span></template>
         </el-table-column>
         <el-table-column label="最近运行" min-width="170">
-          <template #default="{ row }">{{ row.schedule?.last_run_at || '—' }}</template>
+          <template #default="{ row }"><span :title="row.schedule?.last_run_at">{{ formatDateTime(row.schedule?.last_run_at) }}</span></template>
         </el-table-column>
         <el-table-column label="状态" width="90">
           <template #default="{ row }">
             <el-tag v-if="row.schedule?.last_status" size="small"
-                    :type="row.schedule.last_status === 'ok' ? 'success' : 'danger'">{{ row.schedule.last_status }}</el-tag>
+                    :type="row.schedule.last_status === 'ok' ? 'success' : 'danger'">{{ scheduleStatusLabel(row.schedule.last_status) }}</el-tag>
             <span v-else class="muted">—</span>
           </template>
         </el-table-column>
@@ -59,11 +59,11 @@
       <template #header><b>调度运行记录</b></template>
       <el-table v-if="runs.length" :data="runs" size="small">
         <el-table-column prop="name" label="作业" width="170" />
-        <el-table-column prop="started_at" label="开始" min-width="160" />
-        <el-table-column prop="finished_at" label="结束" min-width="160" />
+        <el-table-column label="开始" min-width="160"><template #default="{ row }"><span :title="row.started_at">{{ formatDateTime(row.started_at) }}</span></template></el-table-column>
+        <el-table-column label="结束" min-width="160"><template #default="{ row }"><span :title="row.finished_at">{{ formatDateTime(row.finished_at) }}</span></template></el-table-column>
         <el-table-column label="状态" width="80">
           <template #default="{ row }">
-            <el-tag size="small" :type="row.status === 'ok' ? 'success' : 'danger'">{{ row.status }}</el-tag>
+            <el-tag size="small" :type="row.status === 'ok' ? 'success' : 'danger'">{{ scheduleStatusLabel(row.status) }}</el-tag>
           </template>
         </el-table-column>
         <el-table-column prop="batch_id" label="批次" min-width="190">
@@ -83,6 +83,7 @@ import { onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { api } from '@/api'
 import { useAuth } from '@/stores/auth'
+import { formatDateTime, scheduleStatusLabel } from '@/labels'
 
 const auth = useAuth()
 const jobs = ref<any[]>([])
@@ -114,7 +115,7 @@ async function save(row: any) {
     const r = await api<any>(`/schedules/${encodeURIComponent(row.name)}`, {
       method: 'POST', json: { cron: row._cron.trim() }
     })
-    ElMessage.success(`${row.name}：已设置，下次 ${r.next_run_at}`)
+    ElMessage.success(`${row.name}：已设置，下次 ${formatDateTime(r.next_run_at)}`)
     await load()
   } catch (e: any) {
     ElMessage.error(e.message)

@@ -99,3 +99,52 @@ def test_check_report_on_missing_table_does_not_raise(make_job):
     rep = standards.check_report(db, "no_such_table")
     assert rep["fail"] == 0
     assert all(f["status"] in ("INFO", "-") for f in rep["fields"])
+
+class _FakePGDb:
+    """只模拟 ensure_standards 用到的 PG 元数据查询与执行行为。"""
+    kind = "postgres"
+
+    def __init__(self, existing: bool = True, fail_comment: bool = False, fail_alter: bool = False):
+        self.existing = existing
+        self.fail_comment = fail_comment
+        self.fail_alter = fail_alter
+        self.executed: list[str] = []
+
+    def scalar(self, sql, params=()):
+        if "to_regclass" in sql:
+            return 1 if self.existing else None
+        return None
+
+    def execute(self, sql, params=()):
+        self.executed.append(sql)
+        if self.fail_comment and sql.startswith("COMMENT"):
+            exc = RuntimeError("must be owner")
+            exc.pgcode = "42501"
+            raise exc
+        if self.fail_alter and sql.startswith("ALTER TABLE"):
+            exc = RuntimeError("must be owner")
+            exc.pgcode = "42501"
+            raise exc
+        return None
+
+
+def test_ensure_standards_non_owner_skips_existing_ddl_and_comments():
+    db = _FakePGDb(existing=True, fail_comment=True)
+    standards.ensure_standards(db)  # 控制表由 DBA 预建时，读取不应被 42501 阻断
+    assert not any(sql.startswith("CREATE INDEX") for sql in db.executed)
+    assert not any(sql.startswith("ALTER TABLE") for sql in db.executed)
+    assert any(sql.startswith("COMMENT ON TABLE std_code_set") for sql in db.executed)
+
+
+def test_ensure_standards_missing_objects_still_created():
+    db = _FakePGDb(existing=False)
+    standards.ensure_standards(db)
+    assert any(sql.startswith("CREATE INDEX IF NOT EXISTS ix_std_item_set") for sql in db.executed)
+    assert any(sql.startswith("ALTER TABLE std_code_set ADD COLUMN IF NOT EXISTS standard_kind")
+               for sql in db.executed)
+
+
+def test_ensure_standards_missing_column_without_privilege_raises():
+    db = _FakePGDb(existing=False, fail_alter=True)
+    with pytest.raises(RuntimeError, match="must be owner"):
+        standards.ensure_standards(db)

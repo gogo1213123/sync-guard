@@ -26,7 +26,7 @@
               <template #default="{ row }"><span class="mono">{{ row.to }}</span></template>
             </el-table-column>
             <el-table-column label="类型" width="110">
-              <template #default="{ row }"><el-tag size="small" :type="kindType(row.kind)">{{ row.kind }}</el-tag></template>
+              <template #default="{ row }"><el-tag size="small" :type="kindType(row.kind)">{{ jobTypeLabel(row.kind) }}</el-tag></template>
             </el-table-column>
             <el-table-column label="作业 / 表单" min-width="180">
               <template #default="{ row }">{{ row.name }}<span v-if="row.label" class="muted"> · {{ row.label }}</span></template>
@@ -117,6 +117,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { api } from '@/api'
+import { jobTypeLabel } from '@/labels'
 
 const tab = ref('lineage')
 const loading = ref(false)

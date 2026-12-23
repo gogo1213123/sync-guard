@@ -24,7 +24,7 @@
     <div class="grid-cards">
       <el-card shadow="never"><div class="k">码表</div><div class="v">{{ sets.length }}</div><div class="muted">{{ itemCount }} 条码值</div></el-card>
       <el-card shadow="never"><div class="k">字段标准覆盖</div><div class="v">{{ coverage.pct }}%</div><div class="muted">{{ coverage.with_standard }} / {{ coverage.total }} 有标准</div></el-card>
-      <el-card shadow="never"><div class="k">码表校验</div><div class="v">{{ report.pass }} / {{ report.warn }} / {{ report.fail }}</div><div class="muted">PASS / WARN / FAIL</div></el-card>
+      <el-card shadow="never"><div class="k">码表校验</div><div class="v">{{ report.pass }} / {{ report.warn }} / {{ report.fail }}</div><div class="muted">通过 / 警告 / 未通过</div></el-card>
       <el-card shadow="never"><div class="k">未命中率</div><div class="v">{{ report.unmatched_pct == null ? '—' : report.unmatched_pct + '%' }}</div><div class="muted">{{ report.unmatched_rows }} / {{ report.judged_rows }} 行</div></el-card>
     </div>
 
@@ -47,7 +47,7 @@
           <template #default="{ row }"><el-button size="small" text @click="showItems(row.set_code)">查看</el-button></template>
         </el-table-column>
       </el-table>
-      <div v-else class="empty-tip">码表还没写入目标库 —— 点「写入码表」。</div>
+      <div v-else-if="warning" class="empty-tip">数据标准读取失败，请查看上方提示并点击「刷新」重试。</div><div v-else class="empty-tip">码表还没写入目标库 —— 点「写入码表」。</div>
     </el-card>
 
     <el-card shadow="never" style="margin-top: 14px">
@@ -59,7 +59,7 @@
         <el-table-column prop="label" label="名称" width="110" />
         <el-table-column prop="standard_no" label="标准号" min-width="150" />
         <el-table-column label="结果" width="80">
-          <template #default="{ row }"><el-tag size="small" :type="ltype(row.status)">{{ row.status }}</el-tag></template>
+          <template #default="{ row }"><el-tag size="small" :type="ltype(row.status)">{{ checkStatusLabel(row.status) }}</el-tag></template>
         </el-table-column>
         <el-table-column label="命中率" width="90">
           <template #default="{ row }">{{ row.rate != null ? row.rate + '%' : '—' }}</template>
@@ -86,6 +86,7 @@ import { computed, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { api } from '@/api'
 import { useAuth } from '@/stores/auth'
+import { checkStatusLabel } from '@/labels'
 
 const auth = useAuth()
 const jobs = ref<any[]>([])
@@ -145,7 +146,7 @@ async function load() {
     coverage.value = r.coverage || coverage.value
     report.value = r.report || report.value
   } catch (e: any) {
-    sets.value = []
+    // 刷新失败时保留上次成功的数据，错误用持久提示承接
     warning.value = e.message
   } finally {
     loading.value = false

@@ -2,7 +2,7 @@
   <div class="page">
     <div class="page-head">
       <div>
-        <h2>连接</h2>
+        <h2>数据连接</h2>
         <div class="desc">连接档案只存非密码字段；密码在测试/执行时输入，不落盘</div>
       </div>
       <div>
@@ -12,6 +12,8 @@
         </el-tooltip>
       </div>
     </div>
+
+    <el-alert v-if="warning" :title="warning" type="error" :closable="false" show-icon style="margin-bottom: 12px" />
 
     <el-card shadow="never">
       <el-table v-if="items.length" :data="items" size="small">
@@ -46,7 +48,7 @@
           </template>
         </el-table-column>
       </el-table>
-      <div v-else class="empty-tip">
+      <div v-else-if="warning" class="empty-tip">数据连接加载失败，请点击「刷新」重试。</div><div v-else class="empty-tip">
         还没有连接档案。点右上角「新建连接」，或命令行：<code>syncguard conn add --name xxx --dsn ...</code>
       </div>
     </el-card>
@@ -133,6 +135,7 @@ import { useAuth } from '@/stores/auth'
 
 const auth = useAuth()
 const loading = ref(false)
+const warning = ref('')
 const items = ref<any[]>([])
 const types = ref<any[]>([])
 
@@ -158,12 +161,14 @@ function displayType(t: string) {
 
 async function load() {
   loading.value = true
+  warning.value = ''
   try {
     const [c, t] = await Promise.all([api<any>('/connections'), api<any>('/connection-types')])
     items.value = c.items || []
     types.value = t.items || []
   } catch (e: any) {
-    ElMessage.error(e.message)
+    // 刷新失败保留旧列表，错误用持久提示承接
+    warning.value = e?.message || '数据连接加载失败'
   } finally {
     loading.value = false
   }

@@ -25,7 +25,7 @@
       <el-card shadow="never"><div class="k">表</div><div class="v">{{ tables.length }}</div></el-card>
       <el-card shadow="never"><div class="k">字段</div><div class="v">{{ coverage.total_cols }}</div></el-card>
       <el-card shadow="never"><div class="k">注释覆盖</div><div class="v">{{ coverage.pct }}%</div><div class="muted">{{ coverage.commented }} / {{ coverage.total_cols }} 字段有注释</div></el-card>
-      <el-card shadow="never"><div class="k">最近快照</div><div class="v small-v mono">{{ latest ? latest.snap_id : '—' }}</div><div class="muted">{{ latest ? latest.taken_at : '还没拍过快照' }}</div></el-card>
+      <el-card shadow="never"><div class="k">最近快照</div><div class="v small-v mono" :title="latest?.snap_id">{{ shortSnapId(latest?.snap_id) }}</div><div class="muted">{{ latest ? formatDateTime(latest.taken_at) : '还没拍过快照' }}</div></el-card>
     </div>
 
     <el-card shadow="never">
@@ -49,7 +49,7 @@
           <template #default="{ row }"><el-button size="small" text @click="openTable(row)">详情</el-button></template>
         </el-table-column>
       </el-table>
-      <div v-else class="empty-tip">没有扫描到表（先确认目标库是 PostgreSQL 且有表）</div>
+      <div v-else-if="warning" class="empty-tip">目录读取失败，请查看上方提示并点击「刷新」重试。</div><div v-else class="empty-tip">没有扫描到表（先确认目标库是 PostgreSQL 且有表）</div>
     </el-card>
 
     <el-card shadow="never" style="margin-top: 14px">
@@ -104,6 +104,7 @@ import { onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { api } from '@/api'
 import { useAuth } from '@/stores/auth'
+import { formatDateTime } from '@/labels'
 
 const auth = useAuth()
 const jobs = ref<any[]>([])
@@ -121,6 +122,11 @@ const detailLoading = ref(false)
 const detail = ref<any>(null)
 
 function jobQuery() { return job.value ? `?job=${encodeURIComponent(job.value)}` : '' }
+
+function shortSnapId(id?: string | null): string {
+  if (!id) return '—'
+  return id.length > 20 ? `${id.slice(0, 11)}…${id.slice(-4)}` : id
+}
 
 async function loadJobs() {
   try {
@@ -152,9 +158,7 @@ async function load() {
     latest.value = r.latest || null
     coverage.value = r.coverage || { total_cols: 0, commented: 0, pct: 0 }
   } catch (e: any) {
-    tables.value = []
-    drift.value = []
-    latest.value = null
+    // 刷新失败时保留上次成功的数据，错误用持久提示承接
     warning.value = e.message
   } finally {
     loading.value = false

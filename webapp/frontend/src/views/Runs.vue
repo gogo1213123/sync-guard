@@ -22,11 +22,11 @@
         </el-table-column>
         <el-table-column prop="job" label="作业" min-width="140" />
         <el-table-column label="状态" width="120">
-          <template #default="{ row }"><el-tag size="small" :type="statusType(row.status)">{{ row.status }}</el-tag></template>
+          <template #default="{ row }"><el-tag size="small" :type="runStatusType(row.status)">{{ runStatusLabel(row.status) }}</el-tag></template>
         </el-table-column>
         <el-table-column prop="rows_written" label="行数" width="100" />
         <el-table-column label="耗时" width="100">
-          <template #default="{ row }">{{ row.wall_seconds != null ? row.wall_seconds + ' s' : '—' }}</template>
+          <template #default="{ row }">{{ row.wall_seconds != null ? row.wall_seconds + ' 秒' : '—' }}</template>
         </el-table-column>
         <el-table-column label="吞吐" width="120">
           <template #default="{ row }">{{ row.rows_per_sec != null ? row.rows_per_sec + ' 行/秒' : '—' }}</template>
@@ -34,7 +34,9 @@
         <el-table-column label="分片" width="90">
           <template #default="{ row }">{{ row.shards_committed }}/{{ row.shards }}</template>
         </el-table-column>
-        <el-table-column prop="started_at" label="开始时间" min-width="190" />
+        <el-table-column label="开始时间" min-width="180">
+          <template #default="{ row }"><span :title="row.started_at">{{ formatDateTime(row.started_at) }}</span></template>
+        </el-table-column>
         <el-table-column label="操作" width="90" fixed="right">
           <template #default="{ row }">
             <el-button size="small" @click="openDetail(row)">详情</el-button>
@@ -52,14 +54,14 @@
           <el-descriptions :column="3" border size="small">
             <el-descriptions-item label="作业">{{ detail.batch.job }}</el-descriptions-item>
             <el-descriptions-item label="状态">
-              <el-tag size="small" :type="statusType(detail.batch.status)">{{ detail.batch.status }}</el-tag>
+              <el-tag size="small" :type="runStatusType(detail.batch.status)">{{ runStatusLabel(detail.batch.status) }}</el-tag>
             </el-descriptions-item>
             <el-descriptions-item label="分片">{{ detail.metrics.shards_committed }} / {{ detail.metrics.shards }}</el-descriptions-item>
             <el-descriptions-item label="写入行数">{{ detail.metrics.rows_written }}</el-descriptions-item>
-            <el-descriptions-item label="墙钟耗时">{{ detail.metrics.wall_seconds ?? '—' }} s</el-descriptions-item>
+            <el-descriptions-item label="墙钟耗时">{{ detail.metrics.wall_seconds ?? '—' }} 秒</el-descriptions-item>
             <el-descriptions-item label="吞吐">{{ detail.metrics.rows_per_sec ?? '—' }} 行/秒</el-descriptions-item>
-            <el-descriptions-item label="开始时间">{{ detail.batch.started_at }}</el-descriptions-item>
-            <el-descriptions-item label="结束时间">{{ detail.batch.finished_at || '—' }}</el-descriptions-item>
+            <el-descriptions-item label="开始时间">{{ formatDateTime(detail.batch.started_at) }}</el-descriptions-item>
+            <el-descriptions-item label="结束时间">{{ formatDateTime(detail.batch.finished_at) }}</el-descriptions-item>
             <el-descriptions-item label="最慢分片">
               <template v-if="detail.metrics.slowest_shard">#{{ detail.metrics.slowest_shard.shard_no }} · {{ detail.metrics.slowest_shard.elapsed_ms }} ms</template>
               <template v-else>—</template>
@@ -80,7 +82,7 @@
             <el-table-column prop="layer" label="层" width="140" />
             <el-table-column label="结果" width="90">
               <template #default="{ row }">
-                <el-tag size="small" :type="row.status === 'PASS' ? 'success' : 'danger'">{{ row.status }}</el-tag>
+                <el-tag size="small" :type="reconStatusType(row.status)">{{ reconStatusLabel(row.status) }}</el-tag>
               </template>
             </el-table-column>
             <el-table-column label="说明">
@@ -98,14 +100,14 @@
               <template #default="{ row }"><span class="mono">{{ row.lo }}–{{ row.hi }}</span></template>
             </el-table-column>
             <el-table-column label="状态" width="130">
-              <template #default="{ row }"><el-tag size="small" :type="shardType(row.status)">{{ row.status }}</el-tag></template>
+              <template #default="{ row }"><el-tag size="small" :type="runStatusType(row.status)">{{ runStatusLabel(row.status) }}</el-tag></template>
             </el-table-column>
             <el-table-column prop="rows_read" label="读" width="80" />
             <el-table-column prop="rows_written" label="写" width="80" />
             <el-table-column label="耗时 ms" width="90">
               <template #default="{ row }">{{ row.elapsed_ms ?? '—' }}</template>
             </el-table-column>
-            <el-table-column prop="worker" label="worker" width="90" />
+            <el-table-column prop="worker" label="执行进程" width="90" />
             <el-table-column label="错误" min-width="140">
               <template #default="{ row }"><span class="mono err">{{ row.error || '' }}</span></template>
             </el-table-column>
@@ -121,6 +123,7 @@ import { onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { api } from '@/api'
 import { useAuth } from '@/stores/auth'
+import { checkStatusLabel, formatDateTime, runStatusLabel, runStatusType } from '@/labels'
 
 const auth = useAuth()
 const jobs = ref<any[]>([])
@@ -134,28 +137,22 @@ const detail = ref<any>(null)
 const detailLoading = ref(false)
 const reconciling = ref(false)
 
-function statusType(s: string) {
-  if (s === 'committed') return 'success'
-  if (s === 'failed') return 'danger'
-  if (s === 'rolled_back') return 'warning'
-  return 'info'
+function reconStatusLabel(s: string): string {
+  return checkStatusLabel(s)
 }
 
-function shardType(s: string) {
-  if (s === 'committed') return 'success'
-  if (s === 'failed') return 'danger'
-  if (s === 'running' || s === 'data_committed') return 'warning'
-  return 'info'
+function reconStatusType(s: string): 'success' | 'danger' {
+  return s === 'PASS' ? 'success' : 'danger'
 }
 
 function fmtRecon(row: any): string {
   try {
     const d = JSON.parse(row.detail || '{}')
     if (row.layer === 'L1_commit') {
-      let s = `批次 ${d.batch_status} · 分片 ${d.shards_committed}/${d.shards_total} committed`
+      let s = `批次 ${runStatusLabel(d.batch_status)} · 分片 ${d.shards_committed}/${d.shards_total} 已提交`
       const stuck = d.non_committed || {}
       const keys = Object.keys(stuck).filter((k) => stuck[k])
-      if (keys.length) s += ' · 未完成 ' + keys.map((k) => `${k}=${stuck[k]}`).join(' ')
+      if (keys.length) s += ' · 未完成 ' + keys.map((k) => `${runStatusLabel(k)}=${stuck[k]}`).join(' ')
       return s
     }
     if (row.layer === 'L2_rowcount') {

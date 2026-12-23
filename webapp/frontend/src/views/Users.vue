@@ -184,9 +184,9 @@ const togglingUser = ref('')
 const items = ref<UserRow[]>([])
 
 const roleOptions: { value: Role; label: string }[] = [
-  { value: 'viewer', label: '只读（viewer）' },
-  { value: 'operator', label: '操作员（operator）' },
-  { value: 'admin', label: '管理员（admin）' }
+  { value: 'viewer', label: '只读' },
+  { value: 'operator', label: '操作员' },
+  { value: 'admin', label: '管理员' }
 ]
 
 const createVisible = ref(false)

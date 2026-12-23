@@ -18,14 +18,14 @@
         <el-table-column prop="job" label="作业" min-width="160" />
         <el-table-column label="状态" width="100">
           <template #default="{ row }">
-            <el-tag size="small" :type="statusType(row.status)">{{ row.status }}</el-tag>
+            <el-tag size="small" :type="taskStatusType(row.status)">{{ taskStatusLabel(row.status) }}</el-tag>
           </template>
         </el-table-column>
         <el-table-column label="创建" min-width="160">
-          <template #default="{ row }">{{ row.created_at || '—' }}</template>
+          <template #default="{ row }"><span :title="row.created_at">{{ formatDateTime(row.created_at) }}</span></template>
         </el-table-column>
         <el-table-column label="结束" min-width="160">
-          <template #default="{ row }">{{ row.finished_at || '—' }}</template>
+          <template #default="{ row }"><span :title="row.finished_at">{{ formatDateTime(row.finished_at) }}</span></template>
         </el-table-column>
         <el-table-column label="耗时" width="100">
           <template #default="{ row }">{{ fmtElapsed(row) }}</template>
@@ -42,7 +42,7 @@
     <el-dialog v-model="logVisible" :title="`任务 ${logTask?.id || ''}`" width="760px">
       <div v-if="logTask" class="log-meta">
         <span>作业：<b class="mono">{{ logTask.job }}</b></span>
-        <el-tag size="small" :type="statusType(logTask.status)">{{ logTask.status }}</el-tag>
+        <el-tag size="small" :type="taskStatusType(logTask.status)">{{ taskStatusLabel(logTask.status) }}</el-tag>
         <span v-if="logTask.message" class="log-msg">{{ logTask.message }}</span>
       </div>
       <pre class="log-box">{{ logTask?.log || '（暂无日志，任务排队中…）' }}</pre>
@@ -57,6 +57,7 @@
 import { onMounted, onUnmounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { api } from '@/api'
+import { formatDateTime, taskStatusLabel, taskStatusType } from '@/labels'
 
 interface TaskRow {
   id: string
@@ -77,13 +78,6 @@ const logTask = ref<TaskRow | null>(null)
 let timer: number | undefined
 let inflight = false
 let loadedOnce = false
-
-function statusType(s: string): 'primary' | 'success' | 'info' | 'warning' | 'danger' {
-  if (s === 'done') return 'success'
-  if (s === 'failed') return 'danger'
-  if (s === 'running') return 'primary'
-  return 'info'
-}
 
 function parseTime(s?: string | null): number | null {
   if (!s) return null

@@ -42,7 +42,12 @@ DDL = [
         note       TEXT,
         PRIMARY KEY (set_code, code)
     )""",
-    "CREATE INDEX IF NOT EXISTS ix_std_item_set ON std_code_item(set_code, sort_no)",
+]
+
+# 索引单独处理：PG 的 CREATE INDEX IF NOT EXISTS 在索引已存在时仍会检查表属主，
+# 非属主账号会收到 42501；已存在就跳过，不存在时才真正创建。
+INDEXES = [
+    ("ix_std_item_set", "CREATE INDEX IF NOT EXISTS ix_std_item_set ON std_code_item(set_code, sort_no)"),
 ]
 
 SET_COMMENTS = {
@@ -223,8 +228,20 @@ COLUMN_MIGRATIONS = {
 }
 
 
+def _column_exists_pg(db: Db, table: str, column: str) -> bool:
+    return bool(db.scalar(
+        "SELECT 1 FROM pg_attribute "
+        "WHERE attrelid = to_regclass(?) AND attname = ? "
+        "AND attnum > 0 AND NOT attisdropped LIMIT 1",
+        (table, column)))
+
+
 def _ensure_column(db: Db, table: str, column: str, decl: str) -> bool:
     if db.kind == "postgres":
+        # 先查列是否存在：控制表可能由 DBA 预建，属主不是应用账号；
+        # 此时对已存在的列执行 ALTER TABLE 仍会被 PG 拒绝（42501）。
+        if _column_exists_pg(db, table, column):
+            return False
         db.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {column} {decl}")
         return True
     have = [r["name"] for r in db.rows(f"PRAGMA table_info({table})")]
@@ -234,8 +251,16 @@ def _ensure_column(db: Db, table: str, column: str, decl: str) -> bool:
     return True
 
 
+def _relation_exists_pg(db: Db, name: str) -> bool:
+    return bool(db.scalar("SELECT 1 FROM pg_class WHERE oid = to_regclass(?)", (name,)))
+
+
 def ensure_standards(db: Db) -> None:
     for stmt in DDL:
+        db.execute(stmt)
+    for index_name, stmt in INDEXES:
+        if db.kind == "postgres" and _relation_exists_pg(db, index_name):
+            continue
         db.execute(stmt)
     for table, cols in COLUMN_MIGRATIONS.items():
         for column, decl in cols:
@@ -248,12 +273,22 @@ def _lit(s: str) -> str:
     return "'" + str(s).replace("'", "''") + "'"
 
 
+def _comment_or_skip(db: Db, sql: str) -> None:
+    try:
+        db.execute(sql)
+    except Exception as e:
+        # 非属主无权 COMMENT（42501）不应阻断码表读取/校验；
+        # 注释是增强元数据，真正的读写权限由后续 SQL 自己校验。
+        if getattr(e, "pgcode", None) != "42501":
+            raise
+
+
 def _apply_comments(db: Db) -> None:
     for table, text in SET_COMMENTS.items():
-        db.execute(f"COMMENT ON TABLE {table} IS {_lit(text)}")
+        _comment_or_skip(db, f"COMMENT ON TABLE {table} IS {_lit(text)}")
     for table, cols in COL_COMMENTS.items():
         for col, text in cols.items():
-            db.execute(f"COMMENT ON COLUMN {table}.{col} IS {_lit(text)}")
+            _comment_or_skip(db, f"COMMENT ON COLUMN {table}.{col} IS {_lit(text)}")
 
 
 def seed_standards(db: Db) -> int:
@@ -460,13 +495,25 @@ LEFT JOIN std_code_item vt ON vt.set_code = 'VISIT_TYPE' AND vt.code = d.visit_t
 LEFT JOIN std_code_item rg ON rg.set_code = 'REGION'     AND rg.code = d.region_code"""
 
 
+def _relation_owned_by_current_user(db: Db, name: str) -> bool:
+    return bool(db.scalar(
+        "SELECT 1 FROM pg_class WHERE oid = to_regclass(?) "
+        "AND pg_get_userbyid(relowner) = current_user", (name,)))
+
+
 def ensure_std_view(db: Db, table: str, tech_columns: bool = True) -> bool:
     """建/刷新标准化视图。SQLite 不支持 CREATE OR REPLACE VIEW，返回 False。"""
     if db.kind != "postgres":
         return False
     ensure_standards(db)
+    # 视图可能由 DBA 预先创建；非属主无法 CREATE OR REPLACE VIEW，已有就保留。
+    if _relation_exists_pg(db, STD_VIEW) and not _relation_owned_by_current_user(db, STD_VIEW):
+        _comment_or_skip(db, f"COMMENT ON VIEW {STD_VIEW} IS {_lit(VIEW_TABLE_COMMENT)}")
+        for col, text in VIEW_COL_COMMENTS.items():
+            _comment_or_skip(db, f"COMMENT ON COLUMN {STD_VIEW}.{col} IS {_lit(text)}")
+        return True
     db.execute(view_sql(table, tech_columns))
-    db.execute(f"COMMENT ON VIEW {STD_VIEW} IS {_lit(VIEW_TABLE_COMMENT)}")
+    _comment_or_skip(db, f"COMMENT ON VIEW {STD_VIEW} IS {_lit(VIEW_TABLE_COMMENT)}")
     for col, text in VIEW_COL_COMMENTS.items():
-        db.execute(f"COMMENT ON COLUMN {STD_VIEW}.{col} IS {_lit(text)}")
+        _comment_or_skip(db, f"COMMENT ON COLUMN {STD_VIEW}.{col} IS {_lit(text)}")
     return True

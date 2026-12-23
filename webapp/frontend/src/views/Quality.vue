@@ -26,7 +26,7 @@
         <div class="card-head">
           <span>目标表 <b class="mono">{{ table }}</b></span>
           <span class="hint">{{ rules.length }} 条规则</span>
-          <span v-if="lastChecked" class="hint">最近检查 {{ lastChecked }}</span>
+          <span v-if="lastChecked" class="hint">最近检查 {{ formatDateTime(lastChecked) }}</span>
         </div>
       </template>
 
@@ -40,14 +40,14 @@
         </el-table-column>
         <el-table-column prop="desc" label="说明" min-width="200" />
         <el-table-column label="类型" width="100">
-          <template #default="{ row }"><el-tag size="small" type="info">{{ row.type }}</el-tag></template>
+          <template #default="{ row }"><el-tag size="small" type="info">{{ qualityTypeLabel(row.type) }}</el-tag></template>
         </el-table-column>
         <el-table-column label="级别" width="80">
-          <template #default="{ row }"><span :class="{ warn: row.severity === 'warn' }">{{ row.severity }}</span></template>
+          <template #default="{ row }"><span :class="{ warn: row.severity === 'warn' }">{{ qualitySeverityLabel(row.severity) }}</span></template>
         </el-table-column>
         <el-table-column label="结果" width="90">
           <template #default="{ row }">
-            <el-tag v-if="row.status" size="small" :type="stype(row.status)">{{ row.status }}</el-tag>
+            <el-tag v-if="row.status" size="small" :type="stype(row.status)">{{ checkStatusLabel(row.status) }}</el-tag>
             <span v-else class="muted">未运行</span>
           </template>
         </el-table-column>
@@ -78,7 +78,7 @@
           <el-table-column prop="name" label="检查项" width="200" />
           <el-table-column label="结果" width="80">
             <template #default="{ row }">
-              <el-tag size="small" :type="stype(row.status)">{{ row.status }}</el-tag>
+              <el-tag size="small" :type="stype(row.status)">{{ checkStatusLabel(row.status) }}</el-tag>
             </template>
           </el-table-column>
           <el-table-column prop="detail" label="说明" min-width="240" />
@@ -97,6 +97,7 @@ import { computed, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { api } from '@/api'
 import { useAuth } from '@/stores/auth'
+import { checkStatusLabel, formatDateTime, qualitySeverityLabel, qualityTypeLabel } from '@/labels'
 
 const auth = useAuth()
 const jobs = ref<any[]>([])
@@ -199,8 +200,8 @@ async function runCheck() {
   try {
     const r = await api<any>('/quality/run' + jobQuery(), { method: 'POST', json: {} })
     if (r.passed === null || r.passed === undefined) ElMessage.info(r.message || '未配置质量规则')
-    else if (r.passed) ElMessage.success(`质量检查通过（PASS ${r.summary.pass} / WARN ${r.summary.warn} / FAIL ${r.summary.fail}）`)
-    else ElMessage.warning(`质量检查不通过：FAIL ${r.summary.fail} 条`)
+    else if (r.passed) ElMessage.success(`质量检查通过（通过 ${r.summary.pass} / 警告 ${r.summary.warn} / 未通过 ${r.summary.fail}）`)
+    else ElMessage.warning(`质量检查不通过：未通过 ${r.summary.fail} 条`)
     await load()
   } catch (e: any) {
     ElMessage.error(e.message)

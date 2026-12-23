@@ -118,9 +118,15 @@ def ensure_catalog(db: Db) -> None:
     for stmt in DDL:
         db.execute(stmt)
     for table, (tcomment, cols) in COMMENTS.items():
-        db.execute(f"COMMENT ON TABLE {table} IS {_lit(tcomment)}")
-        for col, text in cols.items():
-            db.execute(f"COMMENT ON COLUMN {table}.{col} IS {_lit(text)}")
+        try:
+            db.execute(f"COMMENT ON TABLE {table} IS {_lit(tcomment)}")
+            for col, text in cols.items():
+                db.execute(f"COMMENT ON COLUMN {table}.{col} IS {_lit(text)}")
+        except Exception as e:
+            # 控制表可能由 DBA 预先创建；应用账号即使有读写权限也可能不是属主，
+            # 此时 COMMENT 会报 42501。注释只是元数据增强，不能阻断目录读取/快照。
+            if getattr(e, "pgcode", None) != "42501":
+                raise
 
 
 def scan(db: Db, schemas=("public",)) -> list[dict]:
