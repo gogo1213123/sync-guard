@@ -4,11 +4,11 @@ kind: join
 layer: 融合中间层
 
 left:
-  dsn: sqlite:///../data/target.db
+  dsn: postgresql://syncguard@127.0.0.1:5432/syncguard_dst
   table: dwd_visit_diag
   alias: v
 right:
-  dsn: sqlite:///../data/indicator_target.db
+  dsn: postgresql://syncguard@127.0.0.1:5432/syncguard_dst
   table: crf_xuechanggui
   alias: l
 
@@ -30,5 +30,5 @@ columns:
   - l.plt
 
 target:
-  dsn: sqlite:///../data/target.db
+  dsn: postgresql://syncguard@127.0.0.1:5432/syncguard_dst
   table: dwm_visit_lab

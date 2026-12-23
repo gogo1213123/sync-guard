@@ -18,7 +18,7 @@ def client(monkeypatch):
     d = os.path.join(TMP, uuid.uuid4().hex[:8])
     os.makedirs(d, exist_ok=True)
     monkeypatch.setenv("SYNCGUARD_HOME", d)
-    monkeypatch.setenv("SYNCGUARD_JOB", os.path.join(PROJECT, "jobs", "outpatient_diag.yaml"))
+    monkeypatch.setenv("SYNCGUARD_JOB", os.path.join(PROJECT, "jobs", "outpatient_diag_pg.yaml"))
     from fastapi.testclient import TestClient
     from webapp.app import app
     yield TestClient(app, follow_redirects=False)
@@ -116,13 +116,27 @@ def test_jobs_list(client):
     r = client.get("/api/v1/jobs")
     assert r.status_code == 200
     ids = {it["id"] for it in r.json()["items"]}
-    assert "outpatient_diag" in ids
+    assert "outpatient_diag_pg" in ids
     assert any(it["type"] == "mapping" for it in r.json()["items"])
 
 
-def test_preflight_as_operator(client):
+def test_preflight_as_operator(client, monkeypatch, make_job):
+    from syncguard import engine
+    from syncguard.db import Db
+    from syncguard.simulator import generate
+    from webapp import api_v1
+
+    cfg = make_job(name="pf_api", rows=50, shard_size=50, page_size=50)
+    engine.init_all(cfg, force=True)
+    db = Db(cfg.source_dsn)
+    generate(db, cfg.source_table, 50)
+    db.close()
+    jobs_dir = os.path.dirname(cfg.run_dir)
+    shutil.copy(cfg.path, os.path.join(jobs_dir, "pf_api.yaml"))
+    monkeypatch.setattr(api_v1, "JOBS_DIR", jobs_dir)
+
     _login(client, "op2", "secret123", "operator")
-    r = client.post("/api/v1/jobs/outpatient_diag/preflight",
+    r = client.post("/api/v1/jobs/pf_api/preflight",
                     headers={"X-CSRF-Token": _csrf(client)})
     assert r.status_code == 200
     assert "checks" in r.json()
@@ -130,7 +144,7 @@ def test_preflight_as_operator(client):
 
 def test_run_forbidden_for_viewer(client):
     _login(client, "vw1", "secret123", "viewer")
-    r = client.post("/api/v1/jobs/outpatient_diag/run",
+    r = client.post("/api/v1/jobs/outpatient_diag_pg/run",
                     headers={"X-CSRF-Token": _csrf(client)})
     assert r.status_code == 403
 
@@ -210,12 +224,12 @@ def test_create_connection_from_fields_rejects_unknown_type(client):
 def test_delete_repo_connection_forbidden(client):
     """仓库内 demo 连接不能通过界面删除（v0.7.2 事故回归）。"""
     _login(client)
-    r = client.delete("/api/v1/connections/demo_sqlite?store=repo",
+    r = client.delete("/api/v1/connections/demo_pg_src?store=repo",
                       headers={"X-CSRF-Token": _csrf(client)})
     assert r.status_code == 403, r.text
     assert "文件" in r.json()["error"]
     from syncguard import connstore as cs
-    assert cs.find("demo_sqlite").store == "repo"
+    assert cs.find("demo_pg_src").store == "repo"
 
 
 def test_delete_local_connection_ok(client):
@@ -253,13 +267,13 @@ def _make_sqlite_conn(client, name="q_sqlite"):
 
 
 def test_query_requires_login(client):
-    r = client.post("/api/v1/query/tables", json={"connection": "demo_sqlite"})
+    r = client.post("/api/v1/query/tables", json={"connection": "demo_pg_src"})
     assert r.status_code == 401
 
 
 def test_query_requires_csrf(client):
     _login(client)
-    r = client.post("/api/v1/query/tables", json={"connection": "demo_sqlite"})
+    r = client.post("/api/v1/query/tables", json={"connection": "demo_pg_src"})
     assert r.status_code == 403
 
 
@@ -684,10 +698,17 @@ def _make_mapping_job():
     return "map_api", jobs_dir
 
 
-def test_catalog_api_sqlite_rejected(client):
+def test_catalog_api_sqlite_rejected(client, monkeypatch, make_job):
     """数仓目录只支持 PostgreSQL：SQLite 作业明确报 422，而不是 500。"""
+    from webapp import api_v1
+
+    cfg = make_job(name="cat_sqlite")
+    jobs_dir = os.path.dirname(cfg.run_dir)
+    shutil.copy(cfg.path, os.path.join(jobs_dir, "cat_sqlite.yaml"))
+    monkeypatch.setattr(api_v1, "JOBS_DIR", jobs_dir)
+
     _login(client)
-    r = client.get("/api/v1/catalog?job=outpatient_diag")
+    r = client.get("/api/v1/catalog?job=cat_sqlite")
     assert r.status_code == 422, r.text
     assert "PostgreSQL" in r.json()["error"]
 
@@ -744,9 +765,16 @@ def test_metadata_lineage_and_algorithms(client):
     assert any(x["code"] == "note" and x["enabled"] is False for x in items)
 
 
-def test_metadata_storage_sqlite_rejected(client):
+def test_metadata_storage_sqlite_rejected(client, monkeypatch, make_job):
+    from webapp import api_v1
+
+    cfg = make_job(name="sto_sqlite")
+    jobs_dir = os.path.dirname(cfg.run_dir)
+    shutil.copy(cfg.path, os.path.join(jobs_dir, "sto_sqlite.yaml"))
+    monkeypatch.setattr(api_v1, "JOBS_DIR", jobs_dir)
+
     _login(client)
-    r = client.get("/api/v1/metadata/storage?job=outpatient_diag")
+    r = client.get("/api/v1/metadata/storage?job=sto_sqlite")
     assert r.status_code == 422, r.text
     assert "PostgreSQL" in r.json()["error"]
 
@@ -765,7 +793,7 @@ def test_layers_api(client):
     assert "dwd_visit_diag" in by["存储层"]["tables"]
     assert "dwd_visit_diag_map" in by["存储层"]["tables"]
     assert "src_visit_diag" in by["接口层"]["tables"]
-    assert "outpatient_diag" in by["存储层"]["jobs"]
+    assert "outpatient_diag_pg" in by["存储层"]["jobs"]
     assert "dm_visit_dept" in by["企业模型"]["tables"]
 
 
@@ -815,23 +843,23 @@ def test_schedules_api(client):
     r = client.get("/api/v1/schedules")
     assert r.status_code == 200, r.text
     names = [j["name"] for j in r.json()["jobs"]]
-    assert "outpatient_diag" in names and "indicator_demo" not in names
+    assert "outpatient_diag_pg" in names and "indicator_demo" not in names
 
-    r = client.post("/api/v1/schedules/outpatient_diag", json={"cron": "0 2 * * *"}, headers=h)
+    r = client.post("/api/v1/schedules/outpatient_diag_pg", json={"cron": "0 2 * * *"}, headers=h)
     assert r.status_code == 200, r.text
     assert r.json()["cron"] == "0 2 * * *" and r.json()["next_run_at"]
 
     r = client.get("/api/v1/schedules")
-    it = [j for j in r.json()["jobs"] if j["name"] == "outpatient_diag"][0]
+    it = [j for j in r.json()["jobs"] if j["name"] == "outpatient_diag_pg"][0]
     assert it["schedule"]["cron"] == "0 2 * * *"
 
-    r = client.post("/api/v1/schedules/outpatient_diag", json={"cron": "bad"}, headers=h)
+    r = client.post("/api/v1/schedules/outpatient_diag_pg", json={"cron": "bad"}, headers=h)
     assert r.status_code == 422
 
     r = client.post("/api/v1/schedules/nope", json={"cron": "0 2 * * *"}, headers=h)
     assert r.status_code == 404
 
-    r = client.delete("/api/v1/schedules/outpatient_diag", headers=h)
+    r = client.delete("/api/v1/schedules/outpatient_diag_pg", headers=h)
     assert r.status_code == 200
 
 

@@ -4,11 +4,11 @@ kind: aggregate
 layer: 中度中间层
 
 source:
-  dsn: sqlite:///../data/target.db
+  dsn: postgresql://syncguard@127.0.0.1:5432/syncguard_dst
   table: dwm_visit_lab
 
 target:
-  dsn: sqlite:///../data/target.db
+  dsn: postgresql://syncguard@127.0.0.1:5432/syncguard_dst
   table: dwa_dept_lab
 
 group_by: [dept_code]

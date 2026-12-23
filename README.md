@@ -14,7 +14,7 @@
 
 ---
 
-## 三分钟验证（不需要 PostgreSQL）
+## 三分钟验证（需要本机 PostgreSQL）
 
 ```powershell
 git clone https://github.com/gogo1213123/sync-guard.git
@@ -22,7 +22,7 @@ cd sync-guard
 pip install -r requirements.txt
 
 python -m pytest                                          # 200 个用例；未配 PG 时 10 个自动跳过
-python -m syncguard demo --job jobs/outpatient_diag.yaml --rows 5000
+python -m syncguard demo --job jobs/outpatient_diag_pg.yaml --rows 5000
 
 # 指标开发演示：规则表 xlsx → 三件套 → 装载 → 校验
 python -m syncguard gen --job jobs/indicator_demo.yaml --rows 500
@@ -73,6 +73,7 @@ python -m syncguard indicator --job jobs/indicator_demo.yaml --do verify --form 
 | v1.7.0 | 异步任务队列 | `taskq.py` + `/api/v1/tasks` + `/app/tasks`：作业异步执行、状态/日志轮询（任务队列页 + 作业页弹窗） |
 | v1.8.0 | BI 报表雏形 | `report.py` + `reports/*.yaml` + `/api/v1/reports` + `/app/report`（纯 CSS 条形图 + 明细表） |
 | v1.9.0 | 权限即时生效 | `verify_session` 回查 app.db（停用/降级立即生效）；导航「用户管理」仅 admin 可见 |
+| v1.10.0 | 去 SQLite 演示 | 演示作业全部改 PostgreSQL；删 `data/*.db`、`outpatient_diag.yaml`、`demo_sqlite` |
 
 ---
 
@@ -102,17 +103,11 @@ python experiments/run_matrix.py --backend pg       # 六场景矩阵（PG 版�
 
 ---
 
-## 没有 PostgreSQL？走 SQLite 降级路径
+## 关于 SQLite
 
-SQLite 是 Python 解释器自带的嵌入式库（`import sqlite3`），**不需要安装**。
-保留它只是为了：没装 PG 的机器、以及 CI 上也能跑测试和演示。
-
-```powershell
-python -m pytest
-python -m syncguard demo --job jobs/outpatient_diag.yaml --rows 20000
-```
-
-两者共用同一套引擎，只有连接层不同（`syncguard/db.py`）。
+v1.10.0 起，演示数据 / 演示作业一律走 PostgreSQL（`syncguard_src` / `syncguard_dst`）。
+SQLite 只在单元测试的临时夹具里用（`tests/conftest.py` 的 `make_job`）——不依赖外部数据库，
+CI 的 `test` job 靠它跑全量用例。
 
 ## 可视化看板
 
@@ -427,7 +422,7 @@ python tools/gen_warehouse.py --docx "D:\docs\核心数据集.docx" ^
 
 | 位置 | 放什么 | 是否公开 |
 |---|---|---|
-| 仓库内 `connections.yaml` | 只放 demo（`demo_sqlite` / `demo_pg_src` / `demo_pg_dst`） | 是 |
+| 仓库内 `connections.yaml` | 只放 demo（`demo_pg_src` / `demo_pg_dst`） | 是 |
 | 仓库外 `SYNCGUARD_HOME`（默认 `D:\GitHub\sync-guard-data`） | 真实连接 | 否 |
 
 仓库内档案是**只读**的：`conn rm` 和 Web 界面都不会删它（会直接报错），
@@ -548,8 +543,7 @@ PG 对账把整表读进内存（→ 服务端游标 + 按主键归并）。
 │  ├─ simulator.py       模拟数据
 │  └─ cli.py             命令行
 ├─ jobs/
-│  ├─ outpatient_diag.yaml       SQLite 版作业配置
-│  ├─ outpatient_diag_pg.yaml    PostgreSQL 版作业配置
+│  ├─ outpatient_diag_pg.yaml    PostgreSQL 版作业配置（dsn 直连）
 │  ├─ dws_visit_dept_diag.yaml   轻度中间层（aggregate：科室 × 诊断）
 │  ├─ dwm_visit_lab.yaml         融合中间层（join：就诊诊断 ⋈ 血常规）
 │  ├─ dwa_dept_lab.yaml          中度中间层（aggregate：融合宽表按科室汇总）

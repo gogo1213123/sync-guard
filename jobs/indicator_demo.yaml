@@ -5,13 +5,13 @@ layer: 信息子层
 
 # 源表：每行 = 一份检验报告里的一个项目（由 `gen` 生成模拟数据）
 source:
-  dsn: sqlite:///../data/indicator_source.db
+  dsn: postgresql://syncguard@127.0.0.1:5432/syncguard_src
   table: src_lab_report
   entity_column: empi
   time_column: report_time
 
 target:
-  dsn: sqlite:///../data/indicator_target.db
+  dsn: postgresql://syncguard@127.0.0.1:5432/syncguard_dst
 
 # 规则表：一个 sheet = 一个病种；一行 = 一个指标字段
 rules:

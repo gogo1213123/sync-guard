@@ -1,5 +1,19 @@
 # Changelog
 
+## v1.10.0 — 2026-12-23
+
+去掉 SQLite 演示：演示作业全部改 PostgreSQL（只留 PG 一条线）。
+
+- 删除 SQLite 演示：`jobs/outpatient_diag.yaml`、`data/*.db`（4 个 sqlite 文件）、`connections.yaml` 的 `demo_sqlite`
+- 5 个作业改 PG dsn：`dm_visit_dept` / `dws_visit_dept_diag` / `dwm_visit_lab` / `dwa_dept_lab` → `syncguard_dst`；
+  `indicator_demo` → 源 `syncguard_src` / 目标 `syncguard_dst`
+- PG 侧补齐：`syncguard_src.public.src_lab_report`（606 行，从 sqlite 迁入）；`indicator_demo` 重跑生成
+  `crf_xuechanggui`（279 行）/ `crf_xuetang`（140 行）；4 个 aggregate/join 在 PG 上重跑：
+  dm_visit_dept 41 / dws_visit_dept_diag 410 / dwm_visit_lab 1110 / dwa_dept_lab 40
+- 测试随行调整：`outpatient_diag` → `outpatient_diag_pg`、`demo_sqlite` → `demo_pg_src`；
+  「sqlite 作业被拒 422」「预检」改用 `make_job` 的临时 sqlite 作业（不再依赖演示作业）
+- README：三分钟验证改 PG 版；删「SQLite 降级路径」一节
+
 ## v1.9.0 — 2026-12-23
 
 权限即时生效 + 导航按角色过滤（用户管理页的两个遗留问题）。

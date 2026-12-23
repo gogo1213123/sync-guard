@@ -59,12 +59,12 @@ def test_duplicate_requires_force(store_home):
 
 
 def test_local_overrides_repo(store_home):
-    # 仓库里本来就有 demo_sqlite（store=repo）
-    assert cs.find("demo_sqlite").store == "repo"
-    cs.add("demo_sqlite", "sqlite:///D:/tmp/local.db", overwrite=True)
-    hit = cs.find("demo_sqlite")
+    # 仓库里本来就有 demo_pg_src（store=repo）
+    assert cs.find("demo_pg_src").store == "repo"
+    cs.add("demo_pg_src", "postgresql://u@h:5432/other", overwrite=True)
+    hit = cs.find("demo_pg_src")
     assert hit.store == "local"
-    assert hit.dsn.endswith("local.db")
+    assert hit.dsn.endswith("/other")
 
 
 def test_with_password_is_masked():
@@ -84,7 +84,7 @@ def test_cli_conn_list_json(store_home, capsys):
     out = capsys.readouterr().out
     data = json.loads(out[out.index("["):])
     names = {d["name"] for d in data}
-    assert "pg_json" in names and "demo_sqlite" in names
+    assert "pg_json" in names and "demo_pg_src" in names
     assert all("password" not in d for d in data)
 
 

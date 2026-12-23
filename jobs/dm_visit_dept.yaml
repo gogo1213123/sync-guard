@@ -4,11 +4,11 @@ kind: aggregate
 layer: 企业模型
 
 source:
-  dsn: sqlite:///../data/target.db
+  dsn: postgresql://syncguard@127.0.0.1:5432/syncguard_dst
   table: dwd_visit_diag
 
 target:
-  dsn: sqlite:///../data/target.db
+  dsn: postgresql://syncguard@127.0.0.1:5432/syncguard_dst
   table: dm_visit_dept
 
 group_by: [dept_code]

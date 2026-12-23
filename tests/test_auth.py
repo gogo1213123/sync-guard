@@ -18,7 +18,7 @@ def home(monkeypatch):
     d = os.path.join(TMP, uuid.uuid4().hex[:8])
     os.makedirs(d, exist_ok=True)
     monkeypatch.setenv("SYNCGUARD_HOME", d)
-    monkeypatch.setenv("SYNCGUARD_JOB", os.path.join(PROJECT, "jobs", "outpatient_diag.yaml"))
+    monkeypatch.setenv("SYNCGUARD_JOB", os.path.join(PROJECT, "jobs", "outpatient_diag_pg.yaml"))
     yield d
     shutil.rmtree(d, ignore_errors=True)
 

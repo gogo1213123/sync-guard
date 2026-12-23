@@ -94,4 +94,4 @@ def test_all_shipped_jobs_still_load(clean_home):
             continue
         load_job(os.path.join(d, fn))
         checked += 1
-    assert checked >= 3
+    assert checked >= 2
