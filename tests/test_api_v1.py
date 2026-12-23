@@ -385,6 +385,18 @@ def test_runs_job_param_and_detail(client, monkeypatch):
     assert client.get("/api/v1/runs?job=nope").status_code == 404
 
 
+def test_validation_error_unified_json(client):
+    """请求参数校验失败统一成 {error, detail}，而不是 FastAPI 默认的 {"detail": [...]}。"""
+    _login(client)
+    r = client.get("/api/v1/runs", params={"limit": "abc"})
+    assert r.status_code == 422, r.text
+    body = r.json()
+    assert set(body) == {"error", "detail"}
+    assert body["error"] == "请求参数不合法"
+    assert isinstance(body["detail"], list) and body["detail"]
+    assert "limit" in body["detail"][0]["loc"]
+
+
 def test_runs_reconcile_endpoint(client, make_job, monkeypatch):
     """在真跑出来的批次上点「立即对账」：viewer 403，operator 200 且四层 PASS。"""
     import shutil

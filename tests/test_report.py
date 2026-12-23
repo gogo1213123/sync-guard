@@ -337,3 +337,10 @@ def test_api_traversal_and_bad_limit_rejected(api):
 
     r = api.get("/api/v1/reports/dept_visit_report", params={"limit": 0})
     assert r.status_code == 400, r.text
+
+    # limit 不是整数：按文档约定走统一错误 JSON（400 + {error, detail}），不是 FastAPI 默认 422
+    r = api.get("/api/v1/reports/dept_visit_report", params={"limit": "abc"})
+    assert r.status_code == 400, r.text
+    body = r.json()
+    assert "error" in body
+    assert "limit 必须是整数" in body["error"]

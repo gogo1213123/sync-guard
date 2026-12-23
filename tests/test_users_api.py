@@ -90,7 +90,7 @@ def test_admin_can_manage_users(client):
         json={"username": "alice", "password": "alicepass1", "role": "viewer"},
         headers=h,
     )
-    assert r.status_code == 200, r.text
+    assert r.status_code == 201, r.text
     user = r.json()["user"]
     assert user["username"] == "alice"
     assert user["role"] == "viewer"
@@ -192,7 +192,7 @@ def test_duplicate_username_and_short_password(client):
     h = _headers(client)
 
     body = {"username": "alice", "password": "secret123", "role": "viewer"}
-    assert client.post("/api/v1/users", json=body, headers=h).status_code == 200
+    assert client.post("/api/v1/users", json=body, headers=h).status_code == 201
 
     r = client.post("/api/v1/users", json=body, headers=h)
     assert r.status_code == 409, r.text

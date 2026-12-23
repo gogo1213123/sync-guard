@@ -29,6 +29,8 @@ for _ext, _mime in {
     mimetypes.add_type(_mime, _ext)
 
 from fastapi import FastAPI, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
@@ -125,6 +127,15 @@ def spa(path: str = ""):
 @app.get("/healthz")
 def healthz():
     return JSONResponse({"ok": True, "version": syncguard.__version__})
+
+
+@app.exception_handler(RequestValidationError)
+def on_validation_error(request: Request, exc: RequestValidationError):
+    """FastAPI 默认 422 是 {"detail": [...]}；这里统一成 {error, detail}。"""
+    return JSONResponse(
+        {"error": "请求参数不合法", "detail": jsonable_encoder(exc.errors())},
+        status_code=422,
+    )
 
 
 @app.exception_handler(Exception)

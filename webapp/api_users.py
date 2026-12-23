@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 
 from fastapi import APIRouter, Request
+from fastapi.responses import JSONResponse
 
 from syncguard import auth
 from webapp.api_v1 import _need, _need_csrf, err
@@ -104,7 +105,8 @@ async def create_user_api(request: Request):
     created, _ = _find_user(username)
     if created is None:
         return err(500, "用户已创建，但回读失败")
-    return {"user": _public_user(created)}
+    # 创建资源成功 → 201 Created（与 api_v1 的 POST /connections 保持一致）
+    return JSONResponse({"user": _public_user(created)}, status_code=201)
 
 
 @router.post("/users/{name}/password")

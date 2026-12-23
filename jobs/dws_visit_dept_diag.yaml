@@ -12,6 +12,7 @@ target:
   table: dws_visit_dept_diag
 
 group_by: [dept_code, diag_code]
+null_label: 未知        # NULL 维度归入「未知」分组（不静默丢弃，保持汇总行数/指标守恒）
 
 metrics:
   - {name: visit_cnt, fn: count, column: "*", dtype: integer}

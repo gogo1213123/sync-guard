@@ -35,8 +35,12 @@ def list_reports(request: Request):
 
 
 @router.get("/reports/{name}")
-def run_report(name: str, request: Request, limit: int | None = None):
-    """执行报表。未知 name → 404；路径穿越 / 非法 limit → 400。"""
+def run_report(name: str, request: Request, limit: str | None = None):
+    """执行报表。未知 name → 404；路径穿越 / 非法 limit → 400。
+
+    limit 按字符串收下，交给 syncguard.report._coerce_limit 校验并转换
+    （非整数 / <= 0 → ReportError → 400），避免 FastAPI 默认 422 打破统一错误 JSON。
+    """
     _, deny = _need(request)
     if deny:
         return deny

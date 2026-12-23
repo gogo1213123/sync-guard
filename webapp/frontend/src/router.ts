@@ -13,7 +13,7 @@ export const router = createRouter({
         { path: '', name: 'dashboard', meta: { title: '总览' }, component: () => import('@/views/Dashboard.vue') },
         { path: 'studio', name: 'studio', meta: { title: '数据开发' }, component: () => import('@/views/Studio.vue') },
         { path: 'guide', name: 'guide', meta: { title: '使用指南' }, component: () => import('@/views/Guide.vue') },
-        { path: 'users', name: 'users', meta: { title: '用户管理' }, component: () => import('@/views/Users.vue') },
+        { path: 'users', name: 'users', meta: { title: '用户管理', adminOnly: true }, component: () => import('@/views/Users.vue') },
         { path: 'tasks', name: 'tasks', meta: { title: '任务队列' }, component: () => import('@/views/Tasks.vue') },
         { path: 'report', name: 'report', meta: { title: '数据报表' }, component: () => import('@/views/Report.vue') },
         { path: 'connections', name: 'connections', meta: { title: '连接' }, component: () => import('@/views/Connections.vue') },
@@ -40,5 +40,6 @@ router.beforeEach(async (to) => {
   const auth = useAuth()
   const user = await auth.load()
   if (!user) return { path: '/login', query: { next: to.fullPath } }
+  if (to.meta.adminOnly === true && !auth.isAdmin) return { path: '/' }
   return true
 })

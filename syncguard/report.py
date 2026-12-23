@@ -6,12 +6,14 @@
     title: 科室就诊量 Top 10
     description: 按科室汇总的门诊就诊量与费用合计
     source:
-      dsn: sqlite:///../data/target.db     # 相对路径以该 yaml 所在目录为基准
+      dsn: postgresql://syncguard@127.0.0.1:5432/syncguard_dst   # 统一指向本机 PG 目标库
       table: dm_visit_dept
     columns: [dept_code, visit_cnt, amount_sum]
     order_by: visit_cnt
     order: desc
     limit: 10
+
+（dsn 也可写 sqlite:/// 相对路径，仅用于测试 / 本地临时库，相对路径以该 yaml 所在目录为基准。）
 
 可选 group_by + metrics（复用 aggregate 的白名单聚合函数 count/sum/avg/min/max）：
 

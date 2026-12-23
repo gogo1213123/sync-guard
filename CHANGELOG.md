@@ -1,5 +1,20 @@
 # Changelog
 
+## v1.11.0 — 2026-12-23
+
+收尾 v1.10.0 去 SQLite 遗留 + 四处小瑕疵（v1.10.0 → v1.11.0）。
+
+- 修 v1.10.0 漏改：`reports/*.yaml` 仍指向已删除的 `data/target.db`，报表接口报错、`docs/screenshots/report.png` 截到报错；
+  两个内置报表改 PostgreSQL `syncguard_dst`，重拍 report.png
+- `aggregate` 新增可选 `null_label`：NULL 维度用 `COALESCE(col, '标签') AS col` 归入标签组（默认不配置仍保留 NULL 分组）；
+  不静默过滤，NULL 维度行仍计入汇总；三个聚合作业配 `null_label: 未知`，PG 重跑后
+  dm_visit_dept 41 / dws_visit_dept_diag 410 / dwa_dept_lab 40 行，组数与总量守恒
+- API：`POST /api/v1/users` 成功改 201 Created；`GET /api/v1/reports/{name}?limit=abc` 改由 `_coerce_limit` 校验 → 400 统一错误 JSON；
+  `webapp/app.py` 新增 `RequestValidationError` handler，其它接口校验错误统一 422 `{error, detail}`
+- 前端：`/users` 路由加 `adminOnly` meta，viewer / operator 手输 `/app/users` 直接重定向 `/`，不再先渲染再 403
+- 其它收尾：`run_demo.ps1` 改 `outpatient_diag_pg.yaml` 并自动加载 `local_env.ps1`（存在时）；`report.py` / `db.py` 过时注释更新
+- 测试 200 → 216（206 passed + 10 PG skipped）；新增 `tests/test_reports_config.py`、aggregate `null_label` 用例、422 统一错误与 201 断言
+
 ## v1.10.0 — 2026-12-23
 
 去掉 SQLite 演示：演示作业全部改 PostgreSQL（只留 PG 一条线）。

@@ -3,11 +3,15 @@
 把明细表（存储层 dwd_*）按维度汇总成主题表：
 
     group_by: [dept_code]
+    null_label: 未知        # 可选：NULL 维度归入该字面量分组（不配置则保留 NULL 分组行）
     metrics:
       - {name: visit_cnt, fn: count, column: "*", dtype: integer}
       - {name: amount_sum, fn: sum, column: amount, dtype: numeric}
 
 只支持白名单聚合函数 count / sum / avg / min / max（不执行任意 SQL 表达式）。
+配置 null_label 后 SELECT 为 COALESCE(col, '标签') AS col、GROUP BY 用同一表达式
+（不静默过滤 NULL，汇总行数与指标守恒；字面量里的单引号转义为两个单引号）。
+注意：null_label 作用于全部 group_by 列，要求这些列为文本类型（整型维度不适用）。
 重跑 = DROP + CREATE + INSERT（幂等）。
 """
 from __future__ import annotations
@@ -48,6 +52,7 @@ class AggregateJob:
     target_table: str
     group_by: list[str] = field(default_factory=list)
     metrics: list[Metric] = field(default_factory=list)
+    null_label: str | None = None
 
 
 def load_aggregate_job(path: str) -> AggregateJob:
@@ -62,6 +67,12 @@ def load_aggregate_job(path: str) -> AggregateJob:
     base = os.path.dirname(path)
     src = raw.get("source") or {}
     tgt = raw.get("target") or {}
+    null_label = None
+    if "null_label" in raw:
+        v = raw["null_label"]
+        if not isinstance(v, str) or not v.strip():
+            raise AggregateError(f"null_label 必须是非空字符串：{v!r}（不用就删掉该字段）")
+        null_label = v
     try:
         job = AggregateJob(
             path=path, name=str(raw["name"]), description=raw.get("description", ""),
@@ -73,6 +84,7 @@ def load_aggregate_job(path: str) -> AggregateJob:
                             column=str(m.get("column") or "*"),
                             dtype=str(m.get("dtype") or "numeric"))
                      for m in raw.get("metrics") or []],
+            null_label=null_label,
         )
     except KeyError as e:
         raise AggregateError(f"聚合作业缺少配置：{e}") from e
@@ -86,17 +98,29 @@ def load_aggregate_job(path: str) -> AggregateJob:
     return job
 
 
+def _sql_literal(text: str) -> str:
+    """SQL 字符串字面量：单引号转义为两个单引号。"""
+    return "'" + text.replace("'", "''") + "'"
+
+
 def sql_of(job: AggregateJob) -> str:
-    g = ", ".join(job.group_by)
+    if job.null_label is None:
+        selects = list(job.group_by)
+        group = list(job.group_by)
+    else:
+        lit = _sql_literal(job.null_label)
+        selects = [f"COALESCE({c}, {lit}) AS {c}" for c in job.group_by]
+        group = [f"COALESCE({c}, {lit})" for c in job.group_by]
     ms = ", ".join(f"{m.fn.upper()}({m.column}) AS {m.name}" for m in job.metrics)
-    return f"SELECT {g}, {ms} FROM {job.source_table} GROUP BY {g}"
+    return f"SELECT {', '.join(selects)}, {ms} FROM {job.source_table} GROUP BY {', '.join(group)}"
 
 
 def run(job: AggregateJob) -> dict:
     src = Db(job.source_dsn)
     tgt = Db(job.target_dsn)
     try:
-        rows = src.rows(sql_of(job))
+        sql = sql_of(job)
+        rows = src.rows(sql)
         cols = list(job.group_by) + [m.name for m in job.metrics]
         ddl = ", ".join(
             [f"{c} TEXT" for c in job.group_by] +
@@ -108,7 +132,7 @@ def run(job: AggregateJob) -> dict:
             tgt.bulk_write(f"INSERT INTO {job.target_table} ({', '.join(cols)})",
                            "", len(cols), vals)
         return {"job": job.name, "table": job.target_table, "rows": len(rows),
-                "layer": job.layer, "sql": sql_of(job)}
+                "layer": job.layer, "sql": sql}
     finally:
         src.close()
         tgt.close()

@@ -21,7 +21,7 @@ git clone https://github.com/gogo1213123/sync-guard.git
 cd sync-guard
 pip install -r requirements.txt
 
-python -m pytest                                          # 200 个用例；未配 PG 时 10 个自动跳过
+python -m pytest                                          # 216 个用例；未配 PG 时 10 个自动跳过
 python -m syncguard demo --job jobs/outpatient_diag_pg.yaml --rows 5000
 
 # 指标开发演示：规则表 xlsx → 三件套 → 装载 → 校验
@@ -74,6 +74,7 @@ python -m syncguard indicator --job jobs/indicator_demo.yaml --do verify --form 
 | v1.8.0 | BI 报表雏形 | `report.py` + `reports/*.yaml` + `/api/v1/reports` + `/app/report`（纯 CSS 条形图 + 明细表） |
 | v1.9.0 | 权限即时生效 | `verify_session` 回查 app.db（停用/降级立即生效）；导航「用户管理」仅 admin 可见 |
 | v1.10.0 | 去 SQLite 演示 | 演示作业全部改 PostgreSQL；删 `data/*.db`、`outpatient_diag.yaml`、`demo_sqlite` |
+| v1.11.0 | 收尾修复 | 内置报表改 PG 数据源；`aggregate` 支持 `null_label`（NULL 归入「未知」）；用户创建 201 / 校验错误统一 JSON；`/users` 路由守卫 |
 
 ---
 
@@ -105,7 +106,8 @@ python experiments/run_matrix.py --backend pg       # 六场景矩阵（PG 版�
 
 ## 关于 SQLite
 
-v1.10.0 起，演示数据 / 演示作业一律走 PostgreSQL（`syncguard_src` / `syncguard_dst`）。
+v1.10.0 起，演示数据 / 演示作业一律走 PostgreSQL（`syncguard_src` / `syncguard_dst`）；
+v1.11.0 起内置报表（`reports/*.yaml`）也统一走 PostgreSQL。
 SQLite 只在单元测试的临时夹具里用（`tests/conftest.py` 的 `make_job`）——不依赖外部数据库，
 CI 的 `test` job 靠它跑全量用例。
 
@@ -554,7 +556,7 @@ PG 对账把整表读进内存（→ 服务端游标 + 按主键归并）。
 │  ├─ import_standard.py 标准码值导入器（CSV/XLSX → std_code_item，支持 dry-run）
 │  ├─ gen_warehouse.py   采集目录建仓器（DOCX → DDL / lineages.yaml）
 │  └─ make_demo_rules.py 生成演示规则表（标准库 xlsx 写入）
-├─ tests/                200 个测试（未配 PG 环境变量时 10 个自动跳过）
+├─ tests/                216 个测试（未配 PG 环境变量时 10 个自动跳过）
 ├─ experiments/          对照实验矩阵（SQLite / PG 两套结果）
 ├─ local_env.ps1         PG 环境变量（gitignored）
 ├─ docs/design.md        设计说明与面试讲解

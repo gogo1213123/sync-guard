@@ -1,11 +1,11 @@
 # 示例报表：科室就诊量 Top 10
 # 来源：企业模型表 dm_visit_dept（jobs/dm_visit_dept.yaml 聚合产出）
-# dsn 相对路径以本 yaml 所在目录（reports/）为基准 → <repo>/data/target.db
+# 数据源：本机 PostgreSQL 目标库 syncguard_dst（v1.10.0 起去 SQLite，内置报表统一查 PG）
 name: dept_visit_report
 title: 科室就诊量 Top 10
 description: 按科室汇总的门诊就诊量与费用合计，按就诊量倒序取前 10（数据源：企业模型 dm_visit_dept）
 source:
-  dsn: sqlite:///../data/target.db
+  dsn: postgresql://syncguard@127.0.0.1:5432/syncguard_dst
   table: dm_visit_dept
 columns: [dept_code, visit_cnt, amount_sum]
 order_by: visit_cnt
