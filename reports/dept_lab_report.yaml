@@ -1,0 +1,13 @@
+# 示例报表：科室血常规 hgb 均值 Top 10
+# 来源：中度中间层表 dwa_dept_lab（jobs/dwa_dept_lab.yaml 聚合产出）
+# dsn 相对路径以本 yaml 所在目录（reports/）为基准 → <repo>/data/target.db
+name: dept_lab_report
+title: 科室血常规 hgb 均值 Top 10
+description: 各科室血常规检验行数与血红蛋白（HGB）均值/最大/最小，按 hgb 均值倒序取前 10（数据源：中度中间层 dwa_dept_lab）
+source:
+  dsn: sqlite:///../data/target.db
+  table: dwa_dept_lab
+columns: [dept_code, hgb_avg, hgb_max, hgb_min, lab_rows]
+order_by: hgb_avg
+order: desc
+limit: 10

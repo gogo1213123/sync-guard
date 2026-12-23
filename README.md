@@ -21,7 +21,7 @@ git clone https://github.com/gogo1213123/sync-guard.git
 cd sync-guard
 pip install -r requirements.txt
 
-python -m pytest                                          # 174 个用例；未配 PG 时 10 个自动跳过
+python -m pytest                                          # 199 个用例；未配 PG 时 10 个自动跳过
 python -m syncguard demo --job jobs/outpatient_diag.yaml --rows 5000
 
 # 指标开发演示：规则表 xlsx → 三件套 → 装载 → 校验
@@ -71,6 +71,7 @@ python -m syncguard indicator --job jobs/indicator_demo.yaml --do verify --form 
 | v1.5.0 | 数据层中间层 | 轻度 `dws_visit_dept_diag` · 融合 `dwm_visit_lab`（新增 `kind: join`）· 中度 `dwa_dept_lab` 三个示例作业 |
 | v1.6.0 | 用户管理页 | 账号从 CLI 搬到界面：建用户 / 改角色 / 重置密码 / 启停（admin 专用；最后一个 admin 不可停用或降级） |
 | v1.7.0 | 异步任务队列 | `taskq.py` + `/api/v1/tasks` + `/app/tasks`：作业异步执行、状态/日志轮询（任务队列页 + 作业页弹窗） |
+| v1.8.0 | BI 报表雏形 | `report.py` + `reports/*.yaml` + `/api/v1/reports` + `/app/report`（纯 CSS 条形图 + 明细表） |
 
 ---
 
@@ -262,6 +263,7 @@ python run_web.py            # http://127.0.0.1:5000/app
 | 运行记录 | `/app/runs` | 批次列表 + 详情（指标 / 分片 / 四层对账 / 立即对账） |
 | 指标开发 | `/app/indicators` | 规则表 → 三件套 → 装载 → 校验，看模块状态 |
 | 数据查询 | `/app/query` | 登录连接后选表 + 字段，只读取数（最多 1000 行） |
+| 数据报表 | `/app/report` | 只读 BI 报表：reports/*.yaml 定义 + 条形图 + 明细表 |
 | 数据标准 | `/app/std` | 国标码表 / 字段标准覆盖 / 码表校验 |
 | 数据质量 | `/app/quality` | 质量规则 + 校验结果（PASS / WARN / FAIL） |
 | 数仓目录 | `/app/catalog` | 表 / 字段 / 注释覆盖 / 快照 / 结构漂移（仅 PostgreSQL） |
@@ -292,6 +294,10 @@ python run_web.py            # http://127.0.0.1:5000/app
 | ![](docs/screenshots/studio.png) | ![](docs/screenshots/schedule.png) |
 | **使用指南** | |
 | ![](docs/screenshots/guide.png) | |
+| **用户管理** | **任务队列** |
+| ![](docs/screenshots/users.png) | ![](docs/screenshots/tasks.png) |
+| **数据报表** | |
+| ![](docs/screenshots/report.png) | |
 
 前端源码在 `webapp/frontend/`，构建产物在 `webapp/static/app/`（**已入库**）。
 改完前端必须重新构建并一起提交，CI 会校验产物是否为最新。
@@ -531,6 +537,8 @@ PG 对账把整表读进内存（→ 服务端游标 + 按主键归并）。
 │  ├─ indicator.py       指标开发：规则表 xlsx -> 模块 -> 三件套 -> 装载 -> 校验
 │  ├─ aggregate.py       企业模型：主题聚合（group_by + count/sum/avg/min/max）
 │  ├─ join.py            融合中间层：两表等值关联成宽表（left/right + on + columns）
+│  ├─ taskq.py           异步任务队列：task.db + 单 worker + 日志（/api/v1/tasks）
+│  ├─ report.py          BI 报表：reports/*.yaml 只读报表（白名单列 / 排序 / 限行）
 │  ├─ layers.py          数据分层：作业 layer 标注 -> 7 层（接口层 → … → 信息子层）
 │  ├─ lineage.py         元数据：表级血缘 + 指标算法清单
 │  ├─ security.py        安全：字段分级分类（L1~L4）+ 脱敏样例
@@ -551,7 +559,7 @@ PG 对账把整表读进内存（→ 服务端游标 + 按主键归并）。
 │  ├─ import_standard.py 标准码值导入器（CSV/XLSX → std_code_item，支持 dry-run）
 │  ├─ gen_warehouse.py   采集目录建仓器（DOCX → DDL / lineages.yaml）
 │  └─ make_demo_rules.py 生成演示规则表（标准库 xlsx 写入）
-├─ tests/                174 个测试（未配 PG 环境变量时 10 个自动跳过）
+├─ tests/                199 个测试（未配 PG 环境变量时 10 个自动跳过）
 ├─ experiments/          对照实验矩阵（SQLite / PG 两套结果）
 ├─ local_env.ps1         PG 环境变量（gitignored）
 ├─ docs/design.md        设计说明与面试讲解

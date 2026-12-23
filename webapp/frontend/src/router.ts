@@ -15,6 +15,7 @@ export const router = createRouter({
         { path: 'guide', name: 'guide', meta: { title: '使用指南' }, component: () => import('@/views/Guide.vue') },
         { path: 'users', name: 'users', meta: { title: '用户管理' }, component: () => import('@/views/Users.vue') },
         { path: 'tasks', name: 'tasks', meta: { title: '任务队列' }, component: () => import('@/views/Tasks.vue') },
+        { path: 'report', name: 'report', meta: { title: '数据报表' }, component: () => import('@/views/Report.vue') },
         { path: 'connections', name: 'connections', meta: { title: '连接' }, component: () => import('@/views/Connections.vue') },
         { path: 'jobs', name: 'jobs', meta: { title: '作业' }, component: () => import('@/views/Jobs.vue') },
         { path: 'runs', name: 'runs', meta: { title: '运行记录' }, component: () => import('@/views/Runs.vue') },

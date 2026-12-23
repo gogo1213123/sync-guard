@@ -1,5 +1,16 @@
 # Changelog
 
+## v1.8.0 — 2026-12-23
+
+BI 报表雏形：补 信息子层 / 数据封装 的最后一格（只读报表 + 条形图）。
+
+- 新增 `syncguard/report.py`：`reports/*.yaml` 报表定义（source + columns + order_by + limit，可选 group_by + metrics）；
+  标识符白名单校验、不执行任意 SQL；limit 默认 50 / 硬上限 200
+- 新增 `reports/dept_visit_report.yaml`（科室就诊量 Top 10）与 `reports/dept_lab_report.yaml`（科室血常规 hgb 均值 Top 10）
+- 新增 `webapp/api_reports.py`：GET /api/v1/reports、GET /api/v1/reports/{name}?limit=（viewer 可读）
+- 新增页面 `/app/report`「数据报表」（数据服务 → 数据报表）：左选报表 + 纯 CSS 横向条形图 + 明细表，limit 10/20/50
+- docs/architecture.md：数据封装 / 信息子层 ⚠ 更新为「BI 报表雏形已做」；用例 +13（tests/test_report.py）
+
 ## v1.7.0 — 2026-12-23
 
 异步任务队列 + 实时日志：长作业不再卡住请求线程（运维中心）。

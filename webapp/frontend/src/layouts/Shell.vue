@@ -52,7 +52,7 @@
 import { computed, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
-  ArrowDown, CircleCheck, Clock, Collection, Connection, DataAnalysis, DataBoard, Grid,
+  ArrowDown, CircleCheck, Clock, Collection, Connection, DataAnalysis, DataBoard, Grid, Histogram,
   List, Lock, Moon, Notebook, Odometer, QuestionFilled, Search, Share, Sunny, Tickets, Timer, TrendCharts, User
 } from '@element-plus/icons-vue'
 import { useAuth } from '@/stores/auth'
@@ -95,7 +95,8 @@ const modules: ModuleDef[] = [
     { label: '用户管理', path: '/users', icon: User }
   ] },
   { key: 'svc', label: '数据服务', items: [
-    { label: '数据查询', path: '/query', icon: Search }
+    { label: '数据查询', path: '/query', icon: Search },
+    { label: '数据报表', path: '/report', icon: Histogram }
   ] }
 ]
 
