@@ -15,20 +15,19 @@
       </button>
 
       <nav class="primary-nav" aria-label="模块导航">
-        <template v-for="(m, idx) in visibleModules" :key="m.key">
-          <div v-if="m.admin && idx > 0" class="nav-divider" aria-hidden="true" />
-          <button
-            type="button"
-            class="primary-item"
-            :class="{ active: activeModule?.key === m.key }"
-            :title="m.label"
-            :aria-current="activeModule?.key === m.key ? 'page' : undefined"
-            @click="goModule(m)"
-          >
-            <span class="nav-icon"><el-icon :size="16"><component :is="m.icon" /></el-icon></span>
-            <span class="nav-label">{{ m.label }}</span>
-          </button>
-        </template>
+        <button
+          v-for="m in visibleModules"
+          :key="m.key"
+          type="button"
+          class="primary-item"
+          :class="{ active: activeModule?.key === m.key }"
+          :title="m.label"
+          :aria-current="activeModule?.key === m.key ? 'page' : undefined"
+          @click="goModule(m)"
+        >
+          <span class="nav-icon"><el-icon :size="17"><component :is="m.icon" /></el-icon></span>
+          <span class="nav-label">{{ m.label }}</span>
+        </button>
       </nav>
 
       <div class="sidebar-foot">
@@ -72,6 +71,9 @@
           <template v-else-if="isGuide">
             <span class="crumb-current">使用指南</span>
           </template>
+          <template v-else-if="isMoreHub">
+            <span class="crumb-current">更多功能</span>
+          </template>
           <template v-else-if="activeModule">
             <button type="button" class="crumb-link" @click="goModule(activeModule)">{{ activeModule.label }}</button>
             <el-icon class="crumb-sep" :size="12"><ArrowRight /></el-icon>
@@ -100,14 +102,14 @@
               <span class="avatar">{{ initial }}</span>
               <span class="user-copy">
                 <span class="user-name">{{ auth.user?.username || '未登录' }}</span>
-                <span class="user-role">{{ roleLabel }}</span>
+                <span class="user-role">{{ roleText }}</span>
               </span>
               <el-icon class="user-caret" :size="12"><ArrowDown /></el-icon>
             </button>
             <template #dropdown>
               <el-dropdown-menu>
                 <el-dropdown-item disabled>
-                  <span class="dd-user">{{ auth.user?.username || '-' }} · {{ roleLabel }}</span>
+                  <span class="dd-user">{{ auth.user?.username || '-' }} · {{ roleText }}</span>
                 </el-dropdown-item>
                 <el-dropdown-item divided command="logout">退出登录</el-dropdown-item>
               </el-dropdown-menu>
@@ -172,6 +174,7 @@
                   type="button"
                   class="palette-item"
                   :class="{ active: idx === activeIndex }"
+                  :aria-selected="idx === activeIndex"
                   @mouseenter="activeIndex = idx"
                   @click="openPage(item.path)"
                 >
@@ -181,17 +184,17 @@
                   <span class="palette-item-copy">
                     <span class="palette-item-title">{{ item.label }}</span>
                     <span class="palette-item-sub">
-                      {{ item.moduleLabel }}
+                      {{ item.groupLabel || item.moduleLabel }}
                       <template v-if="item.keywords.length"> · {{ item.keywords.slice(0, 3).join(' / ') }}</template>
                     </span>
                   </span>
                   <span v-if="item.recent && item.ts" class="palette-time">{{ formatRecent(item.ts) }}</span>
-                  <el-icon class="palette-go" :size="13"><ArrowRight /></el-icon>
+                  <el-icon class="palette-go" :size="14"><ArrowRight /></el-icon>
                 </button>
               </div>
 
               <div v-else class="palette-empty">
-                <span class="palette-empty-ic"><el-icon :size="21"><Search /></el-icon></span>
+                <span class="palette-empty-ic"><el-icon :size="19"><Search /></el-icon></span>
                 <b>没有找到匹配的页面</b>
                 <span>试试「字段映射」「对账」「血缘」「cron」</span>
               </div>
@@ -208,7 +211,6 @@
     </Teleport>
   </div>
 </template>
-
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -263,6 +265,7 @@ const recentEntries = ref<RecentPage[]>(readRecentPages())
 
 const isHome = computed(() => route.path === '/')
 const isGuide = computed(() => route.path === '/guide')
+const isMoreHub = computed(() => route.path === '/more')
 const pageTitle = computed(() => titleForPath(route.path) || '页面')
 
 const visibleModules = computed<ModuleDef[]>(() =>
@@ -278,7 +281,11 @@ const activeModule = computed<ModuleDef | undefined>(() => {
   return visibleModules.value.find(m => m.key === base.key)
 })
 
-const showSubTabs = computed(() => !!activeModule.value && activeModule.value.items.length > 1)
+const showSubTabs = computed(() => {
+  const key = activeModule.value?.key
+  return (key === 'sync' || key === 'asset') && (activeModule.value?.items.length ?? 0) > 1
+})
+
 const visiblePages = computed<PageEntry[]>(() => [
   ...flatPages(auth.isAdmin),
   {
@@ -349,7 +356,7 @@ const paletteTitle = computed(() => {
 
 const initial = computed(() => (auth.user?.username || '?').slice(0, 1).toUpperCase())
 
-const roleLabel = computed(() => {
+const roleText = computed(() => {
   const role = auth.user?.role
   if (role === 'admin') return '管理员'
   if (role === 'operator') return '操作员'
@@ -433,7 +440,7 @@ function trackCurrentPage() {
   const entry: RecentPage = {
     path: page.path,
     label: page.label,
-    moduleLabel: page.moduleLabel,
+    moduleLabel: page.groupLabel || page.moduleLabel,
     ts: Date.now()
   }
   const next = [entry, ...recentEntries.value.filter(recent => recent.path !== page.path)].slice(0, RECENT_LIMIT)
@@ -540,7 +547,6 @@ onUnmounted(() => {
   window.removeEventListener('keydown', onGlobalKeydown)
 })
 </script>
-
 <style scoped>
 .shell {
   --shell-topbar-h: 56px;
@@ -621,7 +627,7 @@ onUnmounted(() => {
 .run-btn {
   height: 38px;
   flex: none;
-  margin: 2px 12px 14px;
+  margin: 2px 12px 16px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -652,21 +658,14 @@ onUnmounted(() => {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 5px;
   padding: 0 10px;
   overflow-y: auto;
 }
 
-.nav-divider {
-  height: 1px;
-  flex: none;
-  margin: 7px 8px 5px;
-  background: var(--sg-line);
-}
-
 .primary-item {
   width: 100%;
-  height: 40px;
+  height: 42px;
   padding: 0 10px;
   display: flex;
   align-items: center;
@@ -676,7 +675,7 @@ onUnmounted(() => {
   background: transparent;
   color: var(--sg-text-2);
   font: inherit;
-  font-size: 13px;
+  font-size: 13.5px;
   text-align: left;
   white-space: nowrap;
   cursor: pointer;
@@ -695,8 +694,8 @@ onUnmounted(() => {
 }
 
 .nav-icon {
-  width: 27px;
-  height: 27px;
+  width: 28px;
+  height: 28px;
   flex: none;
   display: grid;
   place-items: center;
@@ -1070,7 +1069,6 @@ kbd {
   height: 100% !important;
   min-height: 0;
 }
-
 .palette-overlay {
   position: fixed;
   inset: 0;
@@ -1385,7 +1383,7 @@ html.dark .palette {
   .run-btn {
     width: 38px;
     height: 38px;
-    margin: 2px auto 12px;
+    margin: 2px auto 14px;
     padding: 0;
   }
 

@@ -3,7 +3,7 @@
     <div class="page-head">
       <div>
         <h2>作业</h2>
-        <div class="desc">配置在 jobs/*.yaml：先预检，再异步执行并查看日志。</div>
+        <div class="desc">配置在 jobs/*.yaml：同步、汇总与融合作业可预检并异步执行；字段映射和指标作业请在对应开发页操作。</div>
       </div>
     </div>
 
@@ -13,7 +13,7 @@
     </div>
 
     <div class="jobs-toolbar">
-      <el-input v-model="keyword" class="search-box" clearable placeholder="搜索作业 ID、描述、源表或目标表">
+      <el-input v-model="keyword" class="search-box" clearable placeholder="搜索作业、业务名称、描述、源表或目标表">
         <template #prefix><el-icon><Search /></el-icon></template>
       </el-input>
 
@@ -41,8 +41,9 @@
         <el-table-column label="作业" min-width="240">
           <template #default="{ row }">
             <div class="job-cell">
-              <b class="mono job-id" :title="row.id">{{ row.id }}</b>
-              <span v-if="row.description" class="job-desc" :title="row.description">{{ row.description }}</span>
+              <b class="job-name" :title="jobLabel(row.id)">{{ jobLabel(row.id) }}</b>
+              <span v-if="jobSummary(row)" class="job-desc" :title="jobSummary(row)">{{ jobSummary(row) }}</span>
+              <span class="job-id mono" :title="`物理 ID：${row.id}`">{{ row.id }}</span>
             </div>
           </template>
         </el-table-column>
@@ -51,12 +52,16 @@
             <el-tag size="small" :type="jobTypeTagType(row.type)">{{ jobTypeLabel(row.type) }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="源 → 目标" min-width="260">
+        <el-table-column label="源 → 目标" min-width="280">
           <template #default="{ row }">
-            <span class="mono">{{ row.source_table || '—' }}</span>
-            <span class="muted"> → </span>
-            <span v-if="row.type === 'indicator' && !row.target_table" class="muted">按规则表生成 crf_*</span>
-            <span v-else class="mono">{{ row.target_table || '—' }}</span>
+            <div class="table-cell">
+              <div class="table-primary">
+                <span>{{ tableLabel(row.source_table) }}</span><span class="muted"> → </span><span>{{ targetBusinessLabel(row) }}</span>
+              </div>
+              <div class="table-sub mono">
+                <span>{{ row.source_table || '—' }}</span><span class="muted"> → </span><span>{{ targetPhysicalLabel(row) }}</span>
+              </div>
+            </div>
           </template>
         </el-table-column>
         <el-table-column label="字段数" width="86" align="right">
@@ -88,7 +93,7 @@
       </div>
     </el-card>
 
-    <el-dialog v-model="pfVisible" :title="`预检：${pfJob}`" width="560px">
+    <el-dialog v-model="pfVisible" :title="`预检：${jobLabel(pfJob)}（${pfJob}）`" width="560px">
       <el-table :data="pfChecks" size="small" max-height="360">
         <el-table-column prop="level" label="级别" width="80">
           <template #default="{ row }">
@@ -103,7 +108,7 @@
 
     <el-dialog v-model="taskVisible" :title="`任务 #${task?.id || ''}`" width="760px" @closed="stopPoll">
       <div v-if="task" class="task-meta">
-        <span>作业：<b class="mono">{{ task.job }}</b></span>
+        <span>作业：<b>{{ jobLabel(task.job) }}</b><span class="mono muted" :title="task.job">（{{ task.job }}）</span></span>
         <el-tag size="small" :type="taskStatusType(task.status)">{{ taskStatusLabel(task.status) }}</el-tag>
         <span v-if="task.message" class="task-msg">{{ task.message }}</span>
       </div>
@@ -122,6 +127,7 @@ import { Refresh, Search } from '@element-plus/icons-vue'
 import { api } from '@/api'
 import { useAuth } from '@/stores/auth'
 import { jobTypeLabel, jobTypeTagType, taskStatusLabel, taskStatusType } from '@/labels'
+import { jobDesc, jobLabel, tableLabel, tableMeta } from '@/domainNames'
 
 const auth = useAuth()
 const loading = ref(false)
@@ -161,8 +167,20 @@ const filteredItems = computed(() => {
   return items.value.filter((job) => {
     if (activeType.value && String(job?.type || 'sync') !== activeType.value) return false
     if (!q) return true
-    const haystack = [job?.id, job?.description, job?.source_table, job?.target_table]
-      .filter((v) => v != null && v !== '')
+    const haystack = [
+      job?.id,
+      jobLabel(job?.id),
+      job?.description,
+      jobDesc(job?.id),
+      job?.source_table,
+      tableLabel(job?.source_table),
+      tableMeta(job?.source_table)?.desc,
+      job?.target_table,
+      tableLabel(job?.target_table),
+      tableMeta(job?.target_table)?.desc,
+      targetBusinessLabel(job)
+    ]
+      .filter((v) => v != null && v !== '' && v !== '—')
       .join(' ')
       .toLowerCase()
     return haystack.includes(q)
@@ -176,13 +194,31 @@ function writeModeLabel(mode?: string | null): string {
   return mode
 }
 
+function jobSummary(row: any): string {
+  return row?.description || jobDesc(row?.id) || ''
+}
+
+function isIndicatorNoTarget(row: any): boolean {
+  return row?.type === 'indicator' && !row?.target_table
+}
+
+function targetBusinessLabel(row: any): string {
+  return isIndicatorNoTarget(row) ? '按规则表生成 CRF 表' : tableLabel(row?.target_table)
+}
+
+function targetPhysicalLabel(row: any): string {
+  if (isIndicatorNoTarget(row)) return 'crf_*'
+  return row?.target_table || '—'
+}
+
 function isActionDisabled(row: any): boolean {
-  return !auth.canOperate || row.type === 'mapping'
+  return !auth.canOperate || row.type === 'mapping' || row.type === 'indicator'
 }
 
 function actionDisabledReason(row: any): string {
   if (!auth.canOperate) return '只读账号不能执行'
-  if (row.type === 'mapping') return '字段映射不是执行型作业，请到「映射」页查看'
+  if (row.type === 'mapping') return '字段映射不是执行型作业，请到「更多功能 → 字段映射」查看'
+  if (row.type === 'indicator') return '指标作业请到「更多功能 → 指标开发」操作'
   return ''
 }
 
@@ -216,6 +252,7 @@ async function load() {
 }
 
 async function preflight(row: any) {
+  if (isActionDisabled(row)) return
   try {
     const r = await api<any>(`/jobs/${encodeURIComponent(row.id)}/preflight`, { method: 'POST', json: {} })
     pfJob.value = row.id
@@ -227,6 +264,7 @@ async function preflight(row: any) {
 }
 
 async function run(row: any) {
+  if (isActionDisabled(row)) return
   running.value = row.id
   try {
     const r = await api<any>(`/jobs/${encodeURIComponent(row.id)}/run-async`, { method: 'POST', json: {} })
@@ -301,8 +339,12 @@ onUnmounted(stopPoll)
 .btn-icon { margin-right: 5px; }
 
 .job-cell { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.job-id { color: var(--sg-text); font-size: 12.5px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.job-name { color: var(--sg-text); font-size: 13px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .job-desc { color: var(--sg-muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.job-id { color: var(--sg-muted); font-size: 11px; line-height: 1.35; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.table-cell { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.table-primary { color: var(--sg-text); font-size: 13px; line-height: 1.4; }
+.table-sub { color: var(--sg-muted); font-size: 11px; line-height: 1.35; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row-actions { display: inline-flex; align-items: center; }
 .row-actions :deep(.el-button + .el-button) { margin-left: 8px; }
 .empty-tip :deep(.el-button) { margin-left: 2px; }

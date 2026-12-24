@@ -18,18 +18,23 @@
         <el-card shadow="never">
           <template #header><b>表级血缘（源表 → 目标表）</b></template>
           <el-table v-if="lineage.edges.length" :data="lineage.edges" size="small">
-            <el-table-column label="来源表" min-width="180">
-              <template #default="{ row }"><span class="mono">{{ row.from }}</span></template>
+            <el-table-column label="来源表" min-width="210">
+              <template #default="{ row }"><TableRef :name="row.from" /></template>
             </el-table-column>
             <el-table-column width="40"><template #default>→</template></el-table-column>
-            <el-table-column label="目标表" min-width="180">
-              <template #default="{ row }"><span class="mono">{{ row.to }}</span></template>
+            <el-table-column label="目标表" min-width="210">
+              <template #default="{ row }"><TableRef :name="row.to" /></template>
             </el-table-column>
             <el-table-column label="类型" width="110">
               <template #default="{ row }"><el-tag size="small" :type="kindType(row.kind)">{{ jobTypeLabel(row.kind) }}</el-tag></template>
             </el-table-column>
-            <el-table-column label="作业 / 表单" min-width="180">
-              <template #default="{ row }">{{ row.name }}<span v-if="row.label" class="muted"> · {{ row.label }}</span></template>
+            <el-table-column label="作业 / 表单" min-width="220">
+              <template #default="{ row }">
+                <div class="job-ref">
+                  <b>{{ jobLabel(row.name) }}</b>
+                  <span class="mono muted" :title="row.name">{{ row.name }}<template v-if="row.label"> · {{ row.label }}</template></span>
+                </div>
+              </template>
             </el-table-column>
           </el-table>
           <div v-else class="empty-tip">jobs/ 下还没有能推导出血缘的作业配置。</div>
@@ -76,7 +81,7 @@
           <el-select v-model="job" style="width: 240px" placeholder="选择作业" @change="onJobChange">
             <el-option v-for="j in jobs" :key="j.id" :label="j.id" :value="j.id" />
           </el-select>
-          <span class="hint">基于「数仓目录」快照（仅 PostgreSQL）</span>
+          <span class="hint">基于「数据表」快照（仅 PostgreSQL）</span>
         </div>
         <el-alert v-if="storageWarning" :title="storageWarning" type="warning" :closable="false" show-icon style="margin-bottom: 12px" />
         <div class="grid-cards">
@@ -107,7 +112,7 @@
               <template #default="{ row }">{{ row.growth_size || '—' }}</template>
             </el-table-column>
           </el-table>
-          <div v-else class="empty-tip">还没有快照数据 —— 先到「数仓目录」点「拍快照」。</div>
+          <div v-else class="empty-tip">还没有快照数据 —— 先到「数据表」点「拍快照」。</div>
         </el-card>
       </el-tab-pane>
     </el-tabs>
@@ -115,9 +120,10 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, defineComponent, h, onMounted, ref } from 'vue'
 import { api } from '@/api'
 import { jobTypeLabel } from '@/labels'
+import { jobLabel, tableLabel, tableSub } from '@/domainNames'
 
 const tab = ref('lineage')
 const loading = ref(false)
@@ -132,6 +138,20 @@ const job = ref('')
 const storage = ref<any>({ snapshot_count: 0, tables: [] })
 const storageWarning = ref('')
 let storageLoaded = false
+
+const TableRef = defineComponent({
+  name: 'TableRef',
+  props: { name: { type: String, default: '' } },
+  setup(props) {
+    return () => {
+      const physical = tableSub(props.name)
+      return h('div', { class: 'table-ref' }, [
+        h('b', { class: 'table-ref-name' }, tableLabel(props.name)),
+        physical ? h('span', { class: 'table-ref-sub mono muted', title: physical }, physical) : null
+      ])
+    }
+  }
+})
 
 function kindType(k: string) {
   if (k === 'sync') return 'success'
@@ -212,4 +232,10 @@ onMounted(async () => {
 .k { color: var(--sg-muted); font-size: 12px; }
 .v { font-size: 22px; font-weight: 700; margin: 4px 0; }
 .hint { color: var(--sg-muted); font-size: 12px; }
+.job-ref { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.job-ref b { color: var(--sg-text); font-size: 13px; font-weight: 600; }
+.job-ref span { font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.table-ref { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.table-ref :deep(.table-ref-name) { color: var(--sg-text); font-size: 13px; }
+.table-ref :deep(.table-ref-sub) { font-size: 11px; line-height: 1.35; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 </style>

@@ -18,12 +18,12 @@
           <span class="hint right">{{ l.tables.length }} 表 · {{ l.jobs.length }} 作业</span>
         </div>
         <div class="chips">
-          <el-tag v-for="t in l.tables" :key="t" size="small" class="mono">{{ t }}</el-tag>
+          <el-tag v-for="t in l.tables" :key="t" size="small" :title="t">{{ tableLabel(t) }}</el-tag>
           <span v-if="!l.tables.length" class="muted">（暂无）</span>
         </div>
         <div v-if="l.jobs.length" class="jobs">
           <span class="hint">作业：</span>
-          <el-tag v-for="j in l.jobs" :key="j" size="small" type="info">{{ j }}</el-tag>
+          <el-tag v-for="j in l.jobs" :key="j" size="small" type="info" :title="j">{{ jobLabel(j) }}</el-tag>
         </div>
       </el-card>
     </div>
@@ -33,6 +33,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { api } from '@/api'
+import { jobLabel, tableLabel } from '@/domainNames'
 
 const layers = ref<any[]>([])
 const loading = ref(false)

@@ -65,8 +65,8 @@
                  @click="selectNode(n.id)">
               <span class="chip" :class="n.type">{{ n.badge }}</span>
               <span class="fbody">
-                <span class="nm mono">{{ n.id }}</span>
-                <span class="nsub">{{ n.target }}</span>
+                <span class="nm" :title="n.id">{{ n.label }}</span>
+                <span class="nsub mono">{{ n.id }} · {{ n.target }}</span>
               </span>
               <span class="dot" :class="n.state" :title="n.tip">{{ n.state === 'ok' ? '✓' : '·' }}</span>
             </div>
@@ -83,8 +83,8 @@
         <div class="insp-head">
           <span class="chip big" :class="cur.type">{{ cur.badge }}</span>
           <div class="ih-txt">
-            <div class="ih-name mono">{{ cur.id }}</div>
-            <div class="muted">{{ cur.typeLabel }} · {{ cur.layer || '未分层' }}</div>
+            <div class="ih-name">{{ jobLabel(cur.id) }}</div>
+            <div class="muted"><span class="mono">{{ cur.id }}</span> · {{ cur.typeLabel }} · {{ cur.layer || '未分层' }}</div>
           </div>
         </div>
         <div v-if="cur.desc" class="insp-desc">{{ cur.desc }}</div>
@@ -92,9 +92,9 @@
         <div class="insp-sec">
           <div class="sec-t">表流向</div>
           <div class="flowline">
-            <span class="mono">{{ cur.src.join(' , ') || '—' }}</span>
+            <span :title="cur.src.join(' , ')">{{ cur.src.map(tableLabel).join(' , ') || '—' }}</span>
             <span class="arrow">→</span>
-            <span class="mono">{{ cur.tgt.join(' , ') || '—' }}</span>
+            <span :title="cur.tgt.join(' , ')">{{ cur.tgt.map(tableLabel).join(' , ') || '—' }}</span>
           </div>
           <div class="jc-meta muted">
             <span v-if="cur.fields">{{ cur.fields }} 字段</span>
@@ -107,7 +107,7 @@
         <div class="insp-sec">
           <div class="sec-t">上游作业（{{ cur.ups.length }}）</div>
           <div class="chips">
-            <button v-for="u in cur.ups" :key="u" class="chipbtn mono" @click="selectNode(u)">{{ u }}</button>
+            <button v-for="u in cur.ups" :key="u" class="chipbtn" :title="u" @click="selectNode(u)">{{ jobLabel(u) }}</button>
             <span v-if="!cur.ups.length" class="muted">—</span>
           </div>
         </div>
@@ -115,7 +115,7 @@
         <div class="insp-sec">
           <div class="sec-t">下游作业（{{ cur.downs.length }}）</div>
           <div class="chips">
-            <button v-for="d in cur.downs" :key="d" class="chipbtn mono" @click="selectNode(d)">{{ d }}</button>
+            <button v-for="d in cur.downs" :key="d" class="chipbtn" :title="d" @click="selectNode(d)">{{ jobLabel(d) }}</button>
             <span v-if="!cur.downs.length" class="muted">—</span>
           </div>
         </div>
@@ -149,6 +149,7 @@ import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { Files, Grid, Search, SetUp } from '@element-plus/icons-vue'
 import { api } from '@/api'
+import { jobLabel, tableLabel } from '@/domainNames'
 
 interface LinEdge { from: string; to: string; kind: string; name: string; label?: string }
 interface JobItem {
@@ -328,6 +329,7 @@ const layout = computed(() => {
     return {
       id: n, x: pos[n]?.x ?? 0, y: pos[n]?.y ?? 0, rank: rank[n] ?? 0,
       type: meta?.type || 'sync', badge: TYPE_BADGE[meta?.type || 'sync'] || '同步',
+      label: jobLabel(n),
       target: (meta?.tgt || []).join(', ') || '—',
       state: st === 'committed' ? 'ok' : (st ? 'fail' : 'none'),
       tip: st ? `最近运行：${st}` : '没有运行记录'
@@ -375,21 +377,21 @@ const treeData = computed(() => {
       const jb = hit(w.label) ? w.jobs : w.jobs.filter(hit)
       if (!jb.length) continue
       out.push({ id: w.id, label: w.label, kind: 'flow', count: jb.length,
-        children: jb.map(j => ({ id: 'j:' + j, label: j, kind: 'job' })) })
+        children: jb.map(j => ({ id: 'j:' + j, label: jobLabel(j), kind: 'job' })) })
     }
   } else if (tab.value === '表') {
     for (const l of layers.value) {
       const tb = (l.tables || []).filter(hit)
       if (!tb.length) continue
       out.push({ id: 'l:' + l.layer, label: l.layer, kind: 'layer', count: tb.length,
-        children: tb.map((t: string) => ({ id: 't:' + t, label: t, kind: 'table' })) })
+        children: tb.map((t: string) => ({ id: 't:' + t, label: tableLabel(t), kind: 'table' })) })
     }
   } else {
     for (const ty of JOB_TYPES) {
       const jb = Object.keys(jobMeta.value).filter(id => jobMeta.value[id].type === ty && hit(id))
       if (!jb.length) continue
       out.push({ id: 'ty:' + ty, label: TYPE_LABEL[ty], kind: 'type', count: jb.length,
-        children: jb.map(j => ({ id: 'j:' + j, label: j, kind: 'job' })) })
+        children: jb.map(j => ({ id: 'j:' + j, label: jobLabel(j), kind: 'job' })) })
     }
   }
   return out

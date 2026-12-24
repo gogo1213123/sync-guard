@@ -6,8 +6,8 @@
         <div class="desc">每次运行产生一个批次；点「详情」看分片、四层对账和指标</div>
       </div>
       <div class="toolbar">
-        <el-select v-model="job" style="width: 260px" placeholder="选择作业" @change="onJobChange">
-          <el-option v-for="j in jobs" :key="j.id" :label="j.id" :value="j.id" />
+        <el-select v-model="job" style="width: 340px" placeholder="选择作业" @change="onJobChange">
+          <el-option v-for="j in jobs" :key="j.id" :label="`${jobLabel(j.id)}（${j.id}）`" :value="j.id" />
         </el-select>
         <el-button :loading="loading" @click="load">刷新</el-button>
       </div>
@@ -17,27 +17,34 @@
 
     <el-card shadow="never">
       <el-table v-if="items.length" :data="items" size="small">
-        <el-table-column label="批次号" min-width="230">
+        <el-table-column label="批次号" min-width="195">
           <template #default="{ row }"><span class="mono">{{ row.batch_id }}</span></template>
         </el-table-column>
-        <el-table-column prop="job" label="作业" min-width="140" />
-        <el-table-column label="状态" width="120">
+        <el-table-column label="作业" min-width="150">
+          <template #default="{ row }">
+            <div class="job-cell">
+              <b class="job-name" :title="jobLabel(row.job)">{{ runJobLabel(row.job) }}</b>
+              <span class="job-id mono" :title="row.job">{{ row.job }}</span>
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column label="状态" width="96">
           <template #default="{ row }"><el-tag size="small" :type="runStatusType(row.status)">{{ runStatusLabel(row.status) }}</el-tag></template>
         </el-table-column>
-        <el-table-column prop="rows_written" label="行数" width="100" />
-        <el-table-column label="耗时" width="100">
+        <el-table-column prop="rows_written" label="行数" width="82" />
+        <el-table-column label="耗时" width="88">
           <template #default="{ row }">{{ row.wall_seconds != null ? row.wall_seconds + ' 秒' : '—' }}</template>
         </el-table-column>
-        <el-table-column label="吞吐" width="120">
+        <el-table-column label="吞吐" width="108">
           <template #default="{ row }">{{ row.rows_per_sec != null ? row.rows_per_sec + ' 行/秒' : '—' }}</template>
         </el-table-column>
-        <el-table-column label="分片" width="90">
+        <el-table-column label="分片" width="72">
           <template #default="{ row }">{{ row.shards_committed }}/{{ row.shards }}</template>
         </el-table-column>
-        <el-table-column label="开始时间" min-width="180">
+        <el-table-column label="开始时间" min-width="155">
           <template #default="{ row }"><span :title="row.started_at">{{ formatDateTime(row.started_at) }}</span></template>
         </el-table-column>
-        <el-table-column label="操作" width="90" fixed="right">
+        <el-table-column label="操作" width="76" fixed="right">
           <template #default="{ row }">
             <el-button size="small" @click="openDetail(row)">详情</el-button>
           </template>
@@ -52,7 +59,10 @@
       <div v-loading="detailLoading" class="detail-body">
         <template v-if="detail">
           <el-descriptions :column="3" border size="small">
-            <el-descriptions-item label="作业">{{ detail.batch.job }}</el-descriptions-item>
+            <el-descriptions-item label="作业">
+              <b>{{ jobLabel(detail.batch.job) }}</b>
+              <span class="mono muted" :title="detail.batch.job">（{{ detail.batch.job }}）</span>
+            </el-descriptions-item>
             <el-descriptions-item label="状态">
               <el-tag size="small" :type="runStatusType(detail.batch.status)">{{ runStatusLabel(detail.batch.status) }}</el-tag>
             </el-descriptions-item>
@@ -124,6 +134,7 @@ import { ElMessage } from 'element-plus'
 import { api } from '@/api'
 import { useAuth } from '@/stores/auth'
 import { checkStatusLabel, formatDateTime, runStatusLabel, runStatusType } from '@/labels'
+import { jobLabel } from '@/domainNames'
 
 const auth = useAuth()
 const jobs = ref<any[]>([])
@@ -136,6 +147,12 @@ const detailVisible = ref(false)
 const detail = ref<any>(null)
 const detailLoading = ref(false)
 const reconciling = ref(false)
+
+function runJobLabel(id?: string | null): string {
+  const label = jobLabel(id)
+  if (label !== id) return label
+  return jobs.value.some((j: any) => j.id === id) ? String(id || '—') : '历史作业'
+}
 
 function reconStatusLabel(s: string): string {
   return checkStatusLabel(s)
@@ -253,4 +270,7 @@ onMounted(async () => {
 .sec-head { display: flex; align-items: center; justify-content: space-between; margin: 18px 0 8px; }
 .empty-tip.small-tip { padding: 20px 0; font-size: 13px; }
 .err { color: #c45656; }
+.job-cell { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.job-name { color: var(--sg-text); font-size: 13px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.job-id { color: var(--sg-muted); font-size: 11px; line-height: 1.35; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 </style>

@@ -39,8 +39,8 @@
               <el-select v-model="table" filterable allow-create default-first-option
                          :placeholder="tables.length ? '选择表，或直接输入表名' : '直接输入表名（点「刷新表」可拉取清单）'"
                          style="width: 420px" @change="onTableChange">
-                <el-option v-for="t in tables" :key="t.display" :label="t.display" :value="t.display">
-                  <span>{{ t.display }}</span>
+                <el-option v-for="t in tables" :key="t.display" :label="tableOptionLabel(t)" :value="t.display">
+                  <span :title="t.display">{{ tableOptionLabel(t) }}</span>
                   <span class="kind">{{ t.kind }}</span>
                 </el-option>
               </el-select>
@@ -169,6 +169,7 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { api } from '@/api'
+import { tableLabel } from '@/domainNames'
 
 interface Conn { name: string; dialect: string; host?: string; port?: number; database?: string }
 interface TableItem { display: string; name: string; schema: string; kind: string }
@@ -234,6 +235,12 @@ const visibleColumns = computed(() => {
 })
 
 const filtering = computed(() => !!fieldQuery.value.trim() || onlySelected.value)
+
+function tableOptionLabel(t: any): string {
+  const raw = String(t?.display || t?.name || '')
+  const label = tableLabel(raw)
+  return label === raw ? raw : `${label}（${raw}）`
+}
 
 function displayType(d: string) {
   const m: Record<string, string> = { postgres: 'PostgreSQL', mysql: 'MySQL', sqlite: 'SQLite' }
