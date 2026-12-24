@@ -1,5 +1,15 @@
 # Changelog
 
+## v1.16.0 — 2026-12-24
+
+作业页补三处使用体验：刷新有反馈、建好的作业能改、主键自动识别。
+
+- 识别主键：`GET /api/v1/connections/{name}/columns` 增加 `primary_key` / `unique_keys`（`query._key_rows`：PostgreSQL 读 `pg_index`，排除表达式索引与部分索引；MySQL 读 `information_schema.statistics`）；作业对话框选完源表先按源表主键 / 唯一键带出主键，选完目标表再按目标表主键 / 唯一索引覆盖（upsert 走目标端唯一索引），并显示「已按…识别主键」提示；手动改过之后不再自动覆盖；识别出的主键自动补进同步字段
+- 编辑作业：新增 `GET /api/v1/jobs/{name}`（详情，仅同步作业）与 `PUT /api/v1/jobs/{name}`（校验规则同新建；只改用户作业目录里的 YAML，手写的 quality / page / commit / layer 等保留）；作业页操作列新增「编辑」：作业名称创建后不可改，连接 / 表 / 主键 / 字段 / 分片 / 写入模式可改；viewer 只读、非同步作业禁用
+- 刷新反馈：作业页与运行记录页的 `load()` 最短 loading 450ms，工具栏显示「最近刷新 HH:mm:ss」；过期请求不会提前关掉新请求的 loading
+- 修复：操作列加宽后在 1440 宽度下表格横向溢出（写模式被固定列遮住）—— 源 → 目标列调回 320
+- 测试：新增 3 个接口测试（`/columns` 识别主键与唯一索引、`GET/PUT /jobs/{name}` 编辑并保留手写 quality、非同步作业 422 + viewer 403）
+
 ## v1.15.1 — 2026-12-24
 
 修「新建作业」里目标表清单加载失败（用户 `postgres` 密码认证失败）暴露的连接向导问题。

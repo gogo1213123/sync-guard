@@ -36,6 +36,7 @@
 
       <div class="toolbar-spacer" />
       <div class="toolbar-actions">
+        <span v-if="lastRefreshedAt" class="refresh-stamp" :title="`最近一次成功刷新：${lastRefreshedAt}`">最近刷新 {{ lastRefreshedAt }}</span>
         <router-link to="/runs" class="toolbar-link">运行记录</router-link>
         <el-button :loading="loading" @click="load">
           <el-icon class="btn-icon"><Refresh /></el-icon>刷新
@@ -60,7 +61,7 @@
             <el-tag size="small" :type="jobTypeTagType(jobType(row))">{{ jobTypeLabel(jobType(row)) }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="源 → 目标" min-width="360">
+        <el-table-column label="源 → 目标" min-width="320">
           <template #default="{ row }">
             <div class="table-cell">
               <div class="table-primary" :title="`${sourceBusinessLabel(row)} → ${targetBusinessLabel(row)}`">
@@ -79,9 +80,15 @@
         <el-table-column label="写模式" width="96">
           <template #default="{ row }">{{ writeModeLabel(row.write_mode) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="236" fixed="right">
+        <el-table-column label="操作" width="292" fixed="right">
           <template #default="{ row }">
             <div class="row-actions">
+              <el-tooltip :disabled="!editDisabledReason(row)" :content="editDisabledReason(row)" placement="top">
+                <span>
+                  <el-button size="small" :loading="editingLoading === jobKey(row)"
+                             :disabled="isEditDisabled(row)" @click="openEdit(row)">编辑</el-button>
+                </span>
+              </el-tooltip>
               <el-tooltip :disabled="!execDisabledReason(row)" :content="execDisabledReason(row)" placement="top">
                 <span class="action-group">
                   <el-button size="small" :loading="preflighting === jobKey(row)"
@@ -142,13 +149,16 @@
       </template>
     </el-dialog>
 
-    <el-dialog v-model="createVisible" title="新建作业" width="760px" :close-on-click-modal="false"
-               :close-on-press-escape="!submitting" :show-close="!submitting" @closed="onCreateDialogClosed">
+    <el-dialog v-model="jobDialogVisible" :title="dialogTitle" width="760px" :close-on-click-modal="false"
+               :close-on-press-escape="!submitting" :show-close="!submitting" @closed="onJobDialogClosed">
       <div class="job-form-scroll">
-        <el-form label-position="top" class="job-form" @submit.prevent="submitCreate">
+        <el-form label-position="top" class="job-form" @submit.prevent="submitJob">
           <el-form-item label="作业名称" required>
-            <el-input v-model="form.name" maxlength="80" clearable autocomplete="off" placeholder="例如 sync_outpatient_diag" />
-            <div class="field-hint">仅支持字母、数字、下划线、连字符和中文，不能包含斜杠。</div>
+            <el-input v-model="form.name" maxlength="80" clearable autocomplete="off" :disabled="isEditMode"
+                      placeholder="例如 sync_outpatient_diag" />
+            <div class="field-hint">
+              {{ isEditMode ? '作业名称创建后不可修改' : '仅支持字母、数字、下划线、连字符和中文，不能包含斜杠。' }}
+            </div>
           </el-form-item>
 
           <el-form-item label="描述">
@@ -219,7 +229,7 @@
               <el-form-item label="目标表" required>
                 <el-select v-model="form.targetTable" filterable allow-create default-first-option
                            :loading="loadingTargetTables" :disabled="!form.targetConnection"
-                           :placeholder="targetTablePlaceholder" style="width: 100%">
+                           :placeholder="targetTablePlaceholder" style="width: 100%" @change="onTargetTableChange">
                   <el-option v-for="t in targetTables" :key="tableValue(t)" :label="tableValue(t)" :value="tableValue(t)">
                     <div class="option-row">
                       <span class="option-name mono">{{ tableValue(t) }}</span>
@@ -241,8 +251,8 @@
           <el-form-item label="主键（按顺序，至少一个）" required>
             <el-select v-model="form.key" multiple filterable allow-create default-first-option
                        :reserve-keyword="false" collapse-tags collapse-tags-tooltip :max-collapse-tags="6"
-                       :loading="loadingColumns" placeholder="选择或输入主键字段，顺序即主键顺序"
-                       style="width: 100%">
+                       :loading="loadingColumns || targetKeyLoading" placeholder="选择或输入主键字段，顺序即主键顺序"
+                       style="width: 100%" @change="onKeyChange">
               <el-option v-for="c in columnOptions" :key="c.name" :label="c.name" :value="c.name">
                 <div class="option-row">
                   <span class="option-name mono">{{ c.name }}</span>
@@ -251,6 +261,7 @@
               </el-option>
             </el-select>
             <div class="field-hint">按主键顺序选择；手动输入后回车添加。主键字段必须同时出现在同步字段中。</div>
+            <div v-if="keyHint" class="key-hint" :class="keyHint.tone">{{ keyHint.text }}</div>
           </el-form-item>
 
           <el-form-item label="同步字段（至少一个）" required>
@@ -305,8 +316,8 @@
       </div>
 
       <template #footer>
-        <el-button :disabled="submitting" @click="createVisible = false">取消</el-button>
-        <el-button type="primary" :loading="submitting" @click="submitCreate">创建作业</el-button>
+        <el-button :disabled="submitting" @click="jobDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="submitting" @click="submitJob">{{ isEditMode ? '保存修改' : '创建作业' }}</el-button>
       </template>
     </el-dialog>
   </div>
@@ -358,7 +369,36 @@ interface ColumnItem {
   custom?: boolean
 }
 
+interface ColumnsResponse {
+  table?: string
+  columns?: any[]
+  primary_key?: string[]
+  unique_keys?: string[][]
+}
+
+interface JobDetail {
+  name?: string
+  description?: string
+  type?: string
+  source_connection?: string
+  source_table?: string
+  target_connection?: string
+  target_table?: string
+  key?: string[]
+  columns?: string[]
+  shard_column?: string
+  shard_size?: number
+  write_mode?: string
+}
+
 type WriteMode = 'upsert' | 'insert'
+
+type KeyDetectionKind = 'source-pk' | 'source-unique' | 'target'
+
+interface KeyDetection {
+  kind: KeyDetectionKind
+  columns: string[]
+}
 
 interface CreateJobForm {
   name: string
@@ -397,6 +437,7 @@ const loadError = ref('')
 const items = ref<JobItem[]>([])
 const keyword = ref('')
 const activeType = ref('')
+const lastRefreshedAt = ref('')
 
 const running = ref('')
 const preflighting = ref('')
@@ -413,7 +454,10 @@ let taskTimer: number | undefined
 let taskPolling = false
 let loadSeq = 0
 
-const createVisible = ref(false)
+const jobDialogVisible = ref(false)
+const dialogMode = ref<'create' | 'edit'>('create')
+const editingName = ref('')
+const editingLoading = ref('')
 const submitting = ref(false)
 const connections = ref<ConnectionItem[]>([])
 const connectionsLoading = ref(false)
@@ -428,11 +472,19 @@ const sourceColumns = ref<ColumnItem[]>([])
 const loadingColumns = ref(false)
 const columnsError = ref('')
 const form = reactive<CreateJobForm>(emptyCreateForm())
+const autoKey = ref<KeyDetection | null>(null)
+const keyManual = ref(false)
+const sourceKeyDetection = ref<KeyDetection | null>(null)
+const targetKeyDetection = ref<KeyDetection | null>(null)
+const keyDetectionTried = ref(false)
+const targetKeyLoading = ref(false)
 
 let connectionReq = 0
 let sourceTablesReq = 0
 let targetTablesReq = 0
 let columnsReq = 0
+let targetKeyReq = 0
+let editDetailReq = 0
 
 const TYPE_ORDER = ['sync', 'mapping', 'indicator', 'aggregate', 'join']
 
@@ -499,6 +551,25 @@ const keyOutsideColumns = computed(() => {
 const shardColumnOptions = computed<ColumnItem[]>(() =>
   columnOptions.value.filter((c) => c.custom || !c.type || isIntColumn(c))
 )
+
+const isEditMode = computed(() => dialogMode.value === 'edit')
+
+const dialogTitle = computed(() => (isEditMode.value ? '编辑作业' : '新建作业'))
+
+const keyHint = computed<{ text: string; tone: 'auto' | 'miss' } | null>(() => {
+  const current = uniqueNames(form.key)
+  const auto = autoKey.value
+  if (auto && current.length && isKeyAutoOwned()) {
+    const names = current.join('、')
+    if (auto.kind === 'target') return { text: `已按目标表唯一索引识别主键：${names}（可修改）`, tone: 'auto' }
+    if (auto.kind === 'source-pk') return { text: `已按源表主键识别主键：${names}（可修改）`, tone: 'auto' }
+    return { text: `已按源表唯一索引识别主键：${names}（可修改）`, tone: 'auto' }
+  }
+  if (!current.length && !sourceKeyDetection.value && !targetKeyDetection.value && keyDetectionTried.value) {
+    return { text: '未在表里识别到主键/唯一键，请手动选择', tone: 'miss' }
+  }
+  return null
+})
 
 const sourceTablePlaceholder = computed(() => {
   if (!form.sourceConnection) return '请先选择源连接'
@@ -588,6 +659,25 @@ function execDisabledReason(row: any): string {
   if (!auth.canOperate) return '只读账号不能执行'
   if (jobType(row) === 'mapping') return '字段映射不是执行型作业，请到「更多功能 → 字段映射」查看'
   if (jobType(row) === 'indicator') return '指标作业请到「更多功能 → 指标开发」操作'
+  return ''
+}
+
+function isEditableJob(row: any): boolean {
+  return jobType(row) === 'sync'
+}
+
+function isEditDisabled(row: any): boolean {
+  return !auth.canOperate || !isEditableJob(row)
+}
+
+function editDisabledReason(row: any): string {
+  if (!auth.canOperate) return '只读账号不能编辑作业'
+  if (!isEditableJob(row)) {
+    const type = jobType(row)
+    if (type === 'mapping') return '字段映射不支持在此编辑，请到「更多功能 → 字段映射」查看'
+    if (type === 'indicator') return '指标作业不支持在此编辑，请到「更多功能 → 指标开发」操作'
+    return `${jobTypeLabel(type)}类型作业不是可编辑的同步作业`
+  }
   return ''
 }
 
@@ -701,19 +791,100 @@ function normalizeColumns(items: unknown): ColumnItem[] {
   return out
 }
 
+function sameNameList(a: string[], b: string[]): boolean {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false
+  }
+  return true
+}
+
+function autoKeyColumns(): string[] {
+  return autoKey.value ? uniqueNames(autoKey.value.columns) : []
+}
+
+// 当前主键是否仍是「自动识别填进去、用户没手动改过」的状态（空主键视为可被识别结果填充）
+function isKeyAutoOwned(): boolean {
+  if (keyManual.value) return false
+  const current = uniqueNames(form.key)
+  if (!current.length) return true
+  const auto = autoKeyColumns()
+  return auto.length > 0 && sameNameList(current, auto)
+}
+
+function onKeyChange() {
+  const current = uniqueNames(form.key)
+  if (!current.length) {
+    // 清空主键不算「手动改过自动值」：允许后续表字段识别重新填入
+    keyManual.value = false
+    return
+  }
+  keyManual.value = !sameNameList(current, autoKeyColumns())
+}
+
+function detectKeyColumns(r: ColumnsResponse | null | undefined): { from: 'pk' | 'unique'; columns: string[] } | null {
+  const pk = uniqueNames(r?.primary_key)
+  if (pk.length) return { from: 'pk', columns: pk }
+  const uniques = Array.isArray(r?.unique_keys) ? r.unique_keys : []
+  for (const raw of uniques) {
+    const cols = uniqueNames(raw)
+    if (cols.length) return { from: 'unique', columns: cols }
+  }
+  return null
+}
+
+function applyKeyDetection(detection: KeyDetection | null | undefined) {
+  if (!detection) return
+  const cols = uniqueNames(detection.columns)
+  if (!cols.length) return
+  // 用户手动改过主键（或编辑态回填的主键）时不自动覆盖
+  if (!isKeyAutoOwned()) return
+  autoKey.value = { kind: detection.kind, columns: cols }
+  keyManual.value = false
+  form.key = cols.slice()
+  // 识别出的主键必须同时在同步字段里：顺手补齐缺失列，避免一识别就报 keyOutsideColumns
+  const current = uniqueNames(form.columns)
+  const missing = cols.filter((name) => !current.includes(name))
+  if (missing.length) form.columns = [...current, ...missing]
+}
+
+function resetKeyDetection() {
+  autoKey.value = null
+  keyManual.value = false
+  sourceKeyDetection.value = null
+  targetKeyDetection.value = null
+  keyDetectionTried.value = false
+}
+
+// 目标表被清空/切换时：如果当前主键还是目标表自动识别的结果，回退到源表识别结果
+function revertTargetAutoKey() {
+  if (!autoKey.value || autoKey.value.kind !== 'target' || keyManual.value) return
+  const fallback = sourceKeyDetection.value
+  if (fallback) {
+    applyKeyDetection(fallback)
+    return
+  }
+  autoKey.value = null
+  keyManual.value = false
+  form.key = []
+}
+
 function invalidateCreateRequests() {
   connectionReq++
   sourceTablesReq++
   targetTablesReq++
   columnsReq++
+  targetKeyReq++
   connectionsLoading.value = false
   loadingSourceTables.value = false
   loadingTargetTables.value = false
   loadingColumns.value = false
+  targetKeyLoading.value = false
 }
 
 function resetCreateDialog() {
   invalidateCreateRequests()
+  resetKeyDetection()
   Object.assign(form, emptyCreateForm())
   connections.value = []
   connectionsError.value = ''
@@ -724,11 +895,14 @@ function resetCreateDialog() {
   sourceColumns.value = []
   columnsError.value = ''
   submitting.value = false
+  dialogMode.value = 'create'
+  editingName.value = ''
 }
 
-function onCreateDialogClosed() {
-  invalidateCreateRequests()
-  submitting.value = false
+function onJobDialogClosed() {
+  // 关闭动画期间如果已经重新打开（例如快速切到新建/编辑），不要清掉新表单
+  if (jobDialogVisible.value) return
+  resetCreateDialog()
 }
 
 function clearSourceColumns() {
@@ -739,6 +913,10 @@ function clearSourceColumns() {
   form.key = []
   form.columns = []
   form.shardColumn = ''
+  autoKey.value = null
+  keyManual.value = false
+  sourceKeyDetection.value = null
+  keyDetectionTried.value = false
 }
 
 async function loadConnectionOptions() {
@@ -794,27 +972,64 @@ async function loadTables(connection: string, side: 'source' | 'target') {
   }
 }
 
-async function loadColumns(connection: string, table: string) {
+async function loadColumns(connection: string, table: string, options: { keepSelection?: boolean } = {}) {
   const token = ++columnsReq
+  const keepSelection = options.keepSelection === true
   loadingColumns.value = true
   columnsError.value = ''
   sourceColumns.value = []
+  if (!keepSelection) keyDetectionTried.value = false
   try {
-    const r = await api<{ table?: string; columns?: any[] }>(
+    const r = await api<ColumnsResponse>(
       `/connections/${encodeURIComponent(connection)}/columns?table=${encodeURIComponent(table)}`
     )
     if (token !== columnsReq) return
     const cols = normalizeColumns(r?.columns)
     sourceColumns.value = cols
-    const fetched = cols.map((c) => c.name)
-    form.columns = uniqueNames([...fetched, ...form.columns])
-    if (!String(form.shardColumn || '').trim()) form.shardColumn = pickDefaultShard(cols)
+    if (!keepSelection) {
+      const fetched = cols.map((c) => c.name)
+      form.columns = uniqueNames([...fetched, ...form.columns])
+      if (!String(form.shardColumn || '').trim()) form.shardColumn = pickDefaultShard(cols)
+    }
+    const hit = detectKeyColumns(r)
+    sourceKeyDetection.value = hit
+      ? { kind: hit.from === 'pk' ? 'source-pk' : 'source-unique', columns: hit.columns }
+      : null
+    keyDetectionTried.value = true
+    // 源表识别只在尚未拿到目标表识别结果时生效（目标端唯一索引优先）
+    if (sourceKeyDetection.value && !(autoKey.value?.kind === 'target' && !keyManual.value)) {
+      applyKeyDetection(sourceKeyDetection.value)
+    }
+    // 目标表已选：用最近一次目标表识别结果兜底（目标优先）
+    if (form.targetConnection && form.targetTable) applyKeyDetection(targetKeyDetection.value)
   } catch (e: any) {
     if (token !== columnsReq) return
     sourceColumns.value = []
     columnsError.value = e?.message || '字段清单加载失败'
   } finally {
     if (token === columnsReq) loadingColumns.value = false
+  }
+}
+
+async function loadTargetKey(connection: string, table: string) {
+  const token = ++targetKeyReq
+  targetKeyLoading.value = true
+  targetKeyDetection.value = null
+  try {
+    const r = await api<ColumnsResponse>(
+      `/connections/${encodeURIComponent(connection)}/columns?table=${encodeURIComponent(table)}`
+    )
+    if (token !== targetKeyReq) return
+    keyDetectionTried.value = true
+    const hit = detectKeyColumns(r)
+    targetKeyDetection.value = hit ? { kind: 'target', columns: hit.columns } : null
+    applyKeyDetection(targetKeyDetection.value)
+  } catch {
+    // 目标表主键识别是辅助能力：失败时保留源表识别结果，提交时由后端校验兜底
+    if (token !== targetKeyReq) return
+    targetKeyDetection.value = null
+  } finally {
+    if (token === targetKeyReq) targetKeyLoading.value = false
   }
 }
 
@@ -838,22 +1053,86 @@ function onSourceTableChange() {
 
 function onTargetConnectionChange() {
   targetTablesReq++
+  targetKeyReq++
   targetTables.value = []
   targetTablesError.value = ''
   loadingTargetTables.value = false
+  targetKeyLoading.value = false
+  targetKeyDetection.value = null
   form.targetTable = ''
+  revertTargetAutoKey()
   const connection = String(form.targetConnection || '').trim()
   if (connection) void loadTables(connection, 'target')
 }
 
+function onTargetTableChange() {
+  targetKeyReq++
+  targetKeyLoading.value = false
+  targetKeyDetection.value = null
+  revertTargetAutoKey()
+  const connection = String(form.targetConnection || '').trim()
+  const table = String(form.targetTable || '').trim()
+  if (connection && table) void loadTargetKey(connection, table)
+}
+
 function openCreate() {
   if (!auth.canOperate) return
+  editDetailReq++
+  editingLoading.value = ''
   resetCreateDialog()
-  createVisible.value = true
+  jobDialogVisible.value = true
   void loadConnectionOptions()
 }
 
-function validateCreateForm(): string {
+async function openEdit(row: any) {
+  if (!auth.canOperate || isEditDisabled(row) || editingLoading.value) return
+  const name = jobKey(row)
+  if (!name) return
+  const token = ++editDetailReq
+  editingLoading.value = name
+  try {
+    const r = await api<{ job?: JobDetail }>(`/jobs/${encodeURIComponent(name)}`)
+    if (token !== editDetailReq) return
+    const job = r?.job
+    if (!job || typeof job !== 'object') throw new Error('后端未返回作业详情')
+    resetCreateDialog()
+    dialogMode.value = 'edit'
+    editingName.value = name
+    applyJobDetail(job)
+    jobDialogVisible.value = true
+    void loadConnectionOptions()
+    if (form.sourceConnection) void loadTables(form.sourceConnection, 'source')
+    if (form.targetConnection) void loadTables(form.targetConnection, 'target')
+    if (form.sourceConnection && form.sourceTable) {
+      // 编辑态预载源表字段：保留详情回填的 key / columns / shardColumn，不默认全选
+      void loadColumns(form.sourceConnection, form.sourceTable, { keepSelection: true })
+    }
+    if (form.targetConnection && form.targetTable) {
+      void loadTargetKey(form.targetConnection, form.targetTable)
+    }
+  } catch (e: any) {
+    if (token === editDetailReq) ElMessage.error(e?.message || '加载作业详情失败')
+  } finally {
+    if (editingLoading.value === name) editingLoading.value = ''
+  }
+}
+
+function applyJobDetail(job: JobDetail) {
+  form.name = String(job.name || editingName.value || '').trim()
+  form.description = String(job.description || '')
+  form.sourceConnection = String(job.source_connection || '').trim()
+  form.sourceTable = String(job.source_table || '').trim()
+  form.targetConnection = String(job.target_connection || '').trim()
+  form.targetTable = String(job.target_table || '').trim()
+  form.key = uniqueNames(job.key)
+  form.columns = uniqueNames(job.columns)
+  form.writeMode = job.write_mode === 'insert' ? 'insert' : 'upsert'
+  form.shardColumn = String(job.shard_column || '').trim()
+  const size = Number(job.shard_size)
+  form.shardSize = Number.isFinite(size) && size >= 1 ? Math.round(size) : 5000
+}
+
+function validateJobForm(): string {
   const name = String(form.name || '').trim()
   if (!name) return '请填写作业名称'
   if (!/^[A-Za-z0-9_\u3400-\u9fff-]+$/.test(name)) {
@@ -875,36 +1154,45 @@ function validateCreateForm(): string {
   return ''
 }
 
-async function submitCreate() {
-  if (submitting.value) return
-  const warning = validateCreateForm()
-  if (warning) {
-    ElMessage.warning(warning)
-    return
-  }
-  const key = uniqueNames(form.key)
-  const columns = uniqueNames(form.columns)
-  const payload = {
+function buildJobPayload() {
+  return {
     name: String(form.name || '').trim(),
     description: String(form.description || '').trim(),
     source_connection: String(form.sourceConnection || '').trim(),
     source_table: String(form.sourceTable || '').trim(),
     target_connection: String(form.targetConnection || '').trim(),
     target_table: String(form.targetTable || '').trim(),
-    key,
-    columns,
+    key: uniqueNames(form.key),
+    columns: uniqueNames(form.columns),
     write_mode: form.writeMode,
     shard_column: String(form.shardColumn || '').trim(),
     shard_size: Number(form.shardSize)
   }
+}
+
+async function submitJob() {
+  if (submitting.value) return
+  const warning = validateJobForm()
+  if (warning) {
+    ElMessage.warning(warning)
+    return
+  }
+  const payload = buildJobPayload()
+  const editing = isEditMode.value
+  const name = editing ? editingName.value || payload.name : payload.name
   submitting.value = true
   try {
-    await api<{ job: any }>('/jobs', { method: 'POST', json: payload })
-    ElMessage.success('作业已创建')
-    createVisible.value = false
+    if (editing) {
+      await api<{ job: any }>(`/jobs/${encodeURIComponent(name)}`, { method: 'PUT', json: payload })
+      ElMessage.success('作业已保存')
+    } else {
+      await api<{ job: any }>('/jobs', { method: 'POST', json: payload })
+      ElMessage.success('作业已创建')
+    }
+    jobDialogVisible.value = false
     await load()
   } catch (e: any) {
-    ElMessage.error(e?.message || '创建作业失败')
+    ElMessage.error(e?.message || (editing ? '保存作业失败' : '创建作业失败'))
   } finally {
     submitting.value = false
   }
@@ -917,8 +1205,22 @@ function stopPoll() {
   }
 }
 
+const MIN_LOADING_MS = 450
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    window.setTimeout(resolve, ms)
+  })
+}
+
+function formatClock(date: Date): string {
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
+}
+
 async function load() {
   const seq = ++loadSeq
+  const startedAt = performance.now()
   loading.value = true
   loadError.value = ''
   try {
@@ -928,12 +1230,19 @@ async function load() {
     if (activeType.value && !typeFilters.value.some((f) => f.type === activeType.value)) {
       activeType.value = ''
     }
+    lastRefreshedAt.value = formatClock(new Date())
   } catch (e: any) {
     if (seq !== loadSeq) return
     // 保留上次成功加载的数据，错误用持久提示，不伪装成“没有作业”
     loadError.value = e?.message || '作业列表加载失败'
   } finally {
-    if (seq === loadSeq) loading.value = false
+    if (seq === loadSeq) {
+      // 请求再快也让 loading 至少持续一小段时间，避免「点一下没反应」
+      const remain = MIN_LOADING_MS - (performance.now() - startedAt)
+      if (remain > 0) await sleep(remain)
+      // sleep 期间可能又发起了新的 load：过期请求不能关掉新请求的 loading
+      if (seq === loadSeq) loading.value = false
+    }
   }
 }
 
@@ -1051,6 +1360,7 @@ async function pollTask() {
 onMounted(load)
 onUnmounted(() => {
   stopPoll()
+  editDetailReq++
   invalidateCreateRequests()
 })
 </script>
@@ -1078,6 +1388,7 @@ onUnmounted(() => {
 .toolbar-link { color: var(--sg-primary); font-size: 13px; text-decoration: none; white-space: nowrap; }
 .toolbar-link:hover { text-decoration: underline; }
 .btn-icon { margin-right: 5px; }
+.refresh-stamp { color: var(--sg-muted); font-size: 11.5px; line-height: 1.4; white-space: nowrap; font-variant-numeric: tabular-nums; }
 
 .job-cell { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .job-name { color: var(--sg-text); font-size: 13px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1104,6 +1415,8 @@ onUnmounted(() => {
 .inline-error :deep(.el-alert) { flex: 1; }
 .field-hint { width: 100%; margin-top: 4px; color: var(--sg-muted); font-size: 11.5px; line-height: 1.5; }
 .field-warning { width: 100%; margin-top: 3px; color: var(--el-color-danger); font-size: 11.5px; line-height: 1.5; }
+.key-hint { width: 100%; margin-top: 3px; color: var(--el-color-warning); font-size: 11.5px; line-height: 1.5; }
+.key-hint.auto { color: var(--sg-primary); }
 .option-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; min-width: 0; }
 .option-name { color: inherit; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .option-meta { flex: none; color: var(--sg-muted); font-size: 11px; }

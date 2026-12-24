@@ -137,6 +137,59 @@ def _column_rows(kind: str, conn, t: dict) -> list[dict]:
     return [{"name": n, "type": ty, "nullable": nb} for n, ty, nb in rows]
 
 
+def _key_rows(kind: str, conn, t: dict) -> dict:
+    """识别主键与唯一索引：{"primary_key": [...], "unique_keys": [[...], ...]}。
+
+    顺序即索引列顺序；表达式索引、部分索引（WHERE）不算，因为它们不能直接给 ON CONFLICT 用。
+    """
+    cur = conn.cursor()
+    if kind == "postgres":
+        cur.execute(
+            "SELECT i.indisprimary, ic.relname, i.indnkeyatts, "
+            "       ARRAY(SELECT a.attname "
+            "               FROM unnest(i.indkey) WITH ORDINALITY AS k(attnum, ord) "
+            "               JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum "
+            "              WHERE k.ord <= i.indnkeyatts "
+            "              ORDER BY k.ord) AS cols "
+            "FROM pg_index i "
+            "JOIN pg_class c ON c.oid = i.indrelid "
+            "JOIN pg_class ic ON ic.oid = i.indexrelid "
+            "JOIN pg_namespace n ON n.oid = c.relnamespace "
+            "WHERE i.indisunique AND i.indisvalid AND i.indpred IS NULL "
+            "  AND n.nspname = %s AND c.relname = %s "
+            "ORDER BY i.indisprimary DESC, ic.relname",
+            (t["schema"], t["name"]))
+        rows = cur.fetchall()
+        cur.close()
+        primary: list[str] = []
+        uniques: list[list[str]] = []
+        for is_pk, _name, nkey, cols in rows:
+            cols = [str(c) for c in (cols or [])]
+            if len(cols) != int(nkey or 0) or not cols:
+                continue
+            if is_pk:
+                if not primary:
+                    primary = cols
+            else:
+                uniques.append(cols)
+        return {"primary_key": primary, "unique_keys": uniques}
+
+    cur.execute(
+        "SELECT index_name, seq_in_index, column_name FROM information_schema.statistics "
+        "WHERE table_schema = DATABASE() AND table_name = %s AND non_unique = 0 "
+        "ORDER BY index_name, seq_in_index",
+        (t["name"],))
+    rows = cur.fetchall()
+    cur.close()
+    by_index: dict[str, list] = {}
+    for name, _seq, col in rows:
+        by_index.setdefault(str(name), []).append(col)
+    primary = [str(c) for c in by_index.pop("PRIMARY", []) if c]
+    uniques = [[str(c) for c in cols if c] for cols in by_index.values()]
+    uniques = [cols for cols in uniques if cols]
+    return {"primary_key": primary, "unique_keys": uniques}
+
+
 def _resolve_table(kind: str, conn, ref: str) -> dict:
     ref = (ref or "").strip()
     if not ref:
@@ -236,10 +289,12 @@ def list_tables(dsn: str) -> list[dict]:
 
 
 def list_columns(dsn: str, table: str) -> dict:
-    """列出某张表的字段（顺序即建表顺序）。"""
+    """列出某张表的字段（顺序即建表顺序）+ 识别出的主键 / 唯一索引。"""
     with _open(dsn) as (kind, conn):
         t = _resolve_table(kind, conn, table)
-        return {"table": t["display"], "columns": _column_rows(kind, conn, t)}
+        out = {"table": t["display"], "columns": _column_rows(kind, conn, t)}
+        out.update(_key_rows(kind, conn, t))
+        return out
 
 
 def select_rows(dsn: str, table: str, fields: Sequence[str] | None = None,

@@ -80,6 +80,7 @@ python -m syncguard indicator --job examples/jobs/indicator_demo.yaml --do verif
 | v1.13.0 | 聚焦核心流程 + 业务表名 | 主导航收敛为 4 项（首页 / 同步作业 / 数据资产 / 更多功能）；首页明确“选择作业 → 预检 → 运行 → 对账”四步；新增表/作业中文业务名映射与「业务表 / 内部表」切换；README 清理经历相关表述 |
 | v1.14.0 | PostgreSQL-only | 彻底移除旧本地嵌入式库：数据层 / 查询 / 报表 / DDL / 方言 / 测试 / CI 统一 PostgreSQL；账号 / 调度 / 任务元数据改 JSON 文档；测试使用 `sg_test` 隔离 schema |
 | v1.14.1 | 文档收尾 | README / CHANGELOG 清理经历时长相关字样；全仓库无旧本地库引用 |
+| v1.16.0 | 作业更好用 | 主键自动识别（目标表唯一索引 / 源表主键，可改）；建好的作业可「编辑」（名称不可改）；刷新有最短 loading 与「最近刷新 HH:mm:ss」 |
 | v1.15.1 | 连接向导防呆 | 选 PostgreSQL 不再预填 postgres 用户/库名（改为留空 + 必填）；必须「测试连接」成功才能保存连接；作业对话框的表清单失败提示指向「数据连接」 |
 | v1.15.0 | 自建作业 | 应用只读用户作业目录 `SYNCGUARD_HOME/jobs`，8 个演示作业移到 `examples/jobs/` 只作参考；作业页「新建作业」选连接/表/字段/主键/写入模式 → 预检 / 初始化 / 运行 / 删除 |
 
@@ -145,8 +146,9 @@ python run_web.py        # 或 PyCharm 运行配置「⑨ 启动可视化」
 
 1. 在「数据连接」（`/app/connections`）配好源库 / 目标库连接
 2. 打开「同步作业 → 作业」，点右上角「新建作业」：选源连接与源表、目标连接与目标表（表清单从库里读，也可手输）
-3. 选主键（按顺序）、同步字段、分片列与写入模式（更新写入 `upsert` / 追加写入 `insert`）
-4. 回到列表：预检 → 初始化（非破坏性补建表结构）→ 运行（异步任务 + 实时日志）→「运行记录」对账；不需要的作业可删除
+3. 主键**自动识别**：选完源表先按源表主键 / 唯一键带出，选完目标表再按目标表主键 / 唯一索引覆盖（upsert 要目标端唯一索引）；可随时手改，改过之后不再自动覆盖
+4. 同步字段默认全选，分片列默认整数列 `row_id`，写入模式 `upsert`（更新写入）/ `insert`（追加写入）
+5. 回到列表：预检 → 初始化（非破坏性补建表结构）→ 运行（异步任务 + 实时日志）→「运行记录」对账；建好的作业可点「编辑」改配置（作业名不可改），不需要的作业可删除
 
 作业配置就是 `SYNCGUARD_HOME/jobs/<作业名>.yaml`，格式与 `examples/jobs/` 里的示例一致，可照着改。
 ### 表与字段注释
@@ -575,7 +577,7 @@ PG 对账把整表读进内存（→ 服务端游标 + 按主键归并）。
 │  ├─ import_standard.py 标准码值导入器（CSV/XLSX → std_code_item，支持 dry-run）
 │  ├─ gen_warehouse.py   采集目录建仓器（DOCX → DDL / lineages.yaml）
 │  └─ make_demo_rules.py 生成演示规则表（标准库 xlsx 写入）
-├─ tests/                226 个测试（PostgreSQL + sg_test 隔离 schema；少数环境相关用例自动跳过）
+├─ tests/                229 个测试（PostgreSQL + sg_test 隔离 schema；少数环境相关用例自动跳过）
 ├─ experiments/          对照实验矩阵（PostgreSQL）
 ├─ local_env.ps1         PG 环境变量（gitignored）
 ├─ docs/design.md        设计说明与面试讲解

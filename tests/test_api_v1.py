@@ -1355,3 +1355,119 @@ def test_new_job_init_preflight_run(client, monkeypatch, make_job, pg_dst_dsn):
     finally:
         tgt.close()
     assert load_job(cfg.path).target_table == "dwd_visit_diag"
+
+
+# ---------------- v1.16：主键识别 + 作业编辑 ----------------
+def test_columns_returns_detected_keys(client, pg_src_dsn, schema, monkeypatch):
+    """字段接口顺带识别主键 / 唯一索引（新建作业时自动带出主键）。"""
+    from syncguard.db import Db
+
+    _login(client)
+    h = {"X-CSRF-Token": _csrf(client)}
+    clean_dsn, password = _split_dsn_password(pg_src_dsn)
+    if password:
+        monkeypatch.setenv("PGPASSWORD", password)
+    db = Db(pg_src_dsn)
+    try:
+        db.execute("CREATE TABLE t_keys (id INTEGER PRIMARY KEY, code TEXT, name TEXT)")
+        db.execute("CREATE UNIQUE INDEX ux_t_keys_code ON t_keys(code)")
+    finally:
+        db.close()
+    r = client.post("/api/v1/connections", json={"name": "keys_src", "dsn": clean_dsn}, headers=h)
+    assert r.status_code == 201, r.text
+    body = client.get("/api/v1/connections/keys_src/columns",
+                      params={"table": f"{schema}.t_keys"}).json()
+    assert body["primary_key"] == ["id"]
+    assert body["unique_keys"] == [["code"]]
+    assert [c["name"] for c in body["columns"]] == ["id", "code", "name"]
+
+
+def test_job_detail_and_update(client, monkeypatch, workdir):
+    """GET /jobs/{name} 取详情；PUT /jobs/{name} 改配置（手写的 quality 规则保留）。"""
+    from syncguard.config import load_job
+    from webapp import api_tasks, api_v1
+
+    jobs_dir = os.path.join(workdir, "edit_jobs")
+    os.makedirs(jobs_dir, exist_ok=True)
+    monkeypatch.setattr(api_v1, "JOBS_DIR", jobs_dir)
+    monkeypatch.setattr(api_tasks, "JOBS_DIR", jobs_dir)
+    _login(client)
+    h = {"X-CSRF-Token": _csrf(client)}
+
+    payload = {
+        "name": "edit_me", "description": "改之前",
+        "source_connection": "demo_pg_src", "source_table": "src_visit_diag",
+        "target_connection": "demo_pg_dst", "target_table": "dwd_visit_diag",
+        "key": ["visit_id", "diag_seq"], "columns": ["row_id", "visit_id", "diag_seq", "amount"],
+        "write_mode": "upsert", "shard_column": "row_id", "shard_size": 1000,
+    }
+    r = client.post("/api/v1/jobs", json=payload, headers=h)
+    assert r.status_code == 201, r.text
+
+    # 手写一条 quality 规则：PUT 之后必须还在
+    yaml_path = os.path.join(jobs_dir, "edit_me.yaml")
+    with open(yaml_path, "a", encoding="utf-8") as f:
+        f.write("\nquality:\n  rules:\n    - id: pk_unique\n      type: unique\n"
+                "      columns: [visit_id, diag_seq]\n      severity: fail\n")
+
+    r = client.get("/api/v1/jobs/edit_me")
+    assert r.status_code == 200, r.text
+    assert r.json()["job"] == {
+        "name": "edit_me", "description": "改之前", "type": "sync",
+        "source_connection": "demo_pg_src", "source_table": "src_visit_diag",
+        "target_connection": "demo_pg_dst", "target_table": "dwd_visit_diag",
+        "key": ["visit_id", "diag_seq"],
+        "columns": ["row_id", "visit_id", "diag_seq", "amount"],
+        "shard_column": "row_id", "shard_size": 1000, "write_mode": "upsert",
+    }
+
+    updated = {**payload, "description": "改之后",
+               "columns": ["row_id", "visit_id", "diag_seq", "amount", "gender"],
+               "write_mode": "insert", "shard_size": 2000}
+    r = client.put("/api/v1/jobs/edit_me", json=updated, headers=h)
+    assert r.status_code == 200, r.text
+    job = r.json()["job"]
+    assert job["description"] == "改之后" and job["field_count"] == 5 and job["write_mode"] == "insert"
+
+    cfg = load_job(yaml_path)
+    assert cfg.columns[-1] == "gender" and cfg.write_mode == "insert" and cfg.unique_key is False
+    assert cfg.shard_size == 2000
+    assert cfg.quality_rules and cfg.quality_rules[0]["id"] == "pk_unique"   # 手写内容保留
+
+    # 校验失败 → 422，原文件不被改坏
+    r = client.put("/api/v1/jobs/edit_me",
+                   json={**updated, "key": ["visit_id"], "columns": ["row_id"]}, headers=h)
+    assert r.status_code == 422
+    assert load_job(yaml_path).columns == ["row_id", "visit_id", "diag_seq", "amount", "gender"]
+
+    assert client.get("/api/v1/jobs/nope").status_code == 404
+    assert client.put("/api/v1/jobs/nope", json=updated, headers=h).status_code == 404
+
+
+def test_job_detail_and_update_non_sync_and_viewer(client, monkeypatch, workdir):
+    """映射 / 指标作业不能编辑；viewer 不能 PUT。"""
+    from webapp import api_tasks, api_v1
+
+    jobs_dir = os.path.join(workdir, "ro_edit")
+    os.makedirs(jobs_dir, exist_ok=True)
+    monkeypatch.setattr(api_v1, "JOBS_DIR", jobs_dir)
+    monkeypatch.setattr(api_tasks, "JOBS_DIR", jobs_dir)
+    with open(os.path.join(jobs_dir, "map_x.yaml"), "w", encoding="utf-8") as f:
+        f.write("name: map_x\nsource: {table: src_visit_diag}\ntarget: {table: t_map}\n"
+                "fields:\n  - {target: a, source: b}\n")
+    with open(os.path.join(jobs_dir, "sync_x.yaml"), "w", encoding="utf-8") as f:
+        f.write("name: sync_x\nsource: {connection: demo_pg_src, table: src_visit_diag}\n"
+                "target: {connection: demo_pg_dst, table: dwd_visit_diag}\nkey: [visit_id]\ncolumns: [visit_id]\n")
+
+    _login(client)
+    r = client.get("/api/v1/jobs/map_x")
+    assert r.status_code == 422 and "只有同步作业" in r.json()["error"]
+    r = client.put("/api/v1/jobs/map_x", json={"name": "map_x"},
+                   headers={"X-CSRF-Token": _csrf(client)})
+    assert r.status_code == 422
+
+    client.post("/api/v1/auth/logout", headers={"X-CSRF-Token": _csrf(client)})
+    _login(client, "v_edit", "secret123", "viewer")
+    r = client.put("/api/v1/jobs/sync_x", json={"name": "sync_x"},
+                   headers={"X-CSRF-Token": _csrf(client)})
+    assert r.status_code == 403

@@ -10,6 +10,7 @@
           <el-option v-for="j in jobs" :key="j.id" :label="jobOptionLabel(j)" :value="j.id" />
         </el-select>
         <el-button :loading="loading" @click="load">刷新</el-button>
+        <span v-if="lastLoaded" class="last-loaded">最近刷新 {{ lastLoaded }}</span>
       </div>
     </div>
 
@@ -142,6 +143,8 @@ const job = ref('')
 const items = ref<any[]>([])
 const loading = ref(false)
 const warning = ref('')
+const lastLoaded = ref('')
+let loadSeq = 0
 
 const detailVisible = ref(false)
 const detail = ref<any>(null)
@@ -219,19 +222,35 @@ function onJobChange() {
   load()
 }
 
+function clockText(d: Date): string {
+  const p = (n: number) => String(n).padStart(2, '0')
+  return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
+}
+
 async function load() {
+  // 接口一般 <10ms 就回来了，给 loading 一个最短可见时长，刷新按钮才看得出「点过了」
+  const seq = ++loadSeq
+  const started = performance.now()
   loading.value = true
   warning.value = ''
+  let ok = false
   try {
     const r = await api<any>('/runs' + jobQuery())
+    if (seq !== loadSeq) return
     items.value = r.items || []
     warning.value = r.warning || ''
+    ok = !warning.value
   } catch (e: any) {
+    if (seq !== loadSeq) return
     items.value = []
     warning.value = e.message
-  } finally {
-    loading.value = false
   }
+  if (seq !== loadSeq) return
+  const rest = 450 - (performance.now() - started)
+  if (rest > 0) await new Promise((resolve) => setTimeout(resolve, rest))
+  if (seq !== loadSeq) return
+  loading.value = false
+  if (ok) lastLoaded.value = clockText(new Date())
 }
 
 async function openDetail(row: any) {
@@ -271,6 +290,7 @@ onMounted(async () => {
 
 <style scoped>
 .toolbar { display: flex; gap: 8px; align-items: center; }
+.last-loaded { color: var(--sg-muted); font-size: 12px; white-space: nowrap; }
 .detail-body { min-height: 200px; }
 .sec-head { display: flex; align-items: center; justify-content: space-between; margin: 18px 0 8px; }
 .empty-tip.small-tip { padding: 20px 0; font-size: 13px; }

@@ -610,6 +610,101 @@ async def connection_columns(request: Request, name: str, table: str = ""):
         return err(502, f"读取字段失败：{type(e).__name__}: {e}")
 
 
+def _build_job_cfg(body: dict, name: str):
+    """校验新建 / 编辑作业的请求体；返回 (cfg, None) 或 (None, 错误响应)。"""
+    if not _JOB_NAME_RE.match(name) or name in (".", ".."):
+        return None, err(422, "作业名称需为 1-64 位中英文、数字、下划线或短横线")
+
+    src_conn = str(body.get("source_connection") or "").strip()
+    dst_conn = str(body.get("target_connection") or "").strip()
+    for label, conn_name in (("源连接", src_conn), ("目标连接", dst_conn)):
+        try:
+            cs.find(conn_name)
+        except cs.ConnError as e:
+            return None, err(422, f"{label}不存在：{conn_name or '未选择'}（{e}）")
+
+    src_table = str(body.get("source_table") or "").strip()
+    dst_table = str(body.get("target_table") or "").strip()
+    for label, table in (("源表", src_table), ("目标表", dst_table)):
+        if not table:
+            return None, err(422, f"{label}不能为空")
+        if not _TABLE_RE.match(table):
+            return None, err(422, f"{label}名称不合法：{table}")
+    src_table = _norm_table(src_table)
+    dst_table = _norm_table(dst_table)
+
+    columns = _clean_list(body.get("columns"))
+    key = _clean_list(body.get("key"))
+    if not columns:
+        return None, err(422, "至少选择一个同步字段")
+    bad_cols = [c for c in columns if not _COLUMN_RE.match(c)]
+    if bad_cols:
+        return None, err(422, f"字段名不合法：{', '.join(bad_cols[:5])}")
+    if not key:
+        return None, err(422, "至少选择一个主键")
+    bad_keys = [k for k in key if not _COLUMN_RE.match(k)]
+    if bad_keys:
+        return None, err(422, f"主键名不合法：{', '.join(bad_keys[:5])}")
+    if not set(key).issubset(set(columns)):
+        return None, err(422, "主键必须包含在同步字段中")
+
+    write_mode = str(body.get("write_mode") or "upsert").strip().lower()
+    if write_mode == "append":
+        write_mode = "insert"  # 兼容旧措辞；引擎 write.mode 取值是 upsert | insert
+    if write_mode not in ("upsert", "insert"):
+        return None, err(422, "写入模式只能是 upsert 或 insert")
+    shard_column = str(body.get("shard_column") or "").strip()
+    if not shard_column:
+        shard_column = "row_id" if "row_id" in columns else key[0]
+    if shard_column not in columns:
+        return None, err(422, "分片列必须属于同步字段")
+    bad_shard = _shard_type_problem(src_conn, src_table, shard_column)
+    if bad_shard:
+        return None, err(422, bad_shard)
+    raw_shard = body.get("shard_size")
+    try:
+        shard_size = 5000 if raw_shard in (None, "") else int(raw_shard)
+    except (TypeError, ValueError):
+        return None, err(422, "分片大小必须是整数")
+    if shard_size < 1 or shard_size > 10000000:
+        return None, err(422, "分片大小需在 1 - 10000000 之间")
+
+    cfg = {
+        "name": name,
+        "description": str(body.get("description") or "").strip()[:500],
+        "layer": "存储层",
+        "source": {"connection": src_conn, "table": src_table},
+        "target": {"connection": dst_conn, "table": dst_table},
+        "key": key,
+        "columns": columns,
+        "shard": {"column": shard_column, "size": shard_size},
+        "page": {"size": 1000, "mode": "keyset"},
+        "write": {"mode": write_mode, "unique_key": write_mode == "upsert",
+                  "tech_columns": True, "empty_source": "abort"},
+        "commit": {"mode": "per_shard"},
+        "run_dir": os.path.join(cs.home_dir(), "runs"),
+    }
+    return cfg, None
+
+
+def _write_job_yaml(path: str, cfg: dict) -> None:
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        yaml.safe_dump(cfg, f, allow_unicode=True, sort_keys=False)
+
+
+def _editable_job_raw(path: str):
+    """读取可编辑的同步作业配置；不是同步作业时返回 (None, 说明)。"""
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            raw = yaml.safe_load(f) or {}
+    except Exception as e:
+        return None, f"作业配置无法解析：{type(e).__name__}: {e}"
+    kind = str(raw.get("kind") or "")
+    if "fields" in raw or kind in ("indicator", "aggregate", "join"):
+        return None, "只有同步作业可以编辑（映射 / 指标 / 聚合 / 融合作业请用对应页面或命令行）"
+    return raw, ""
+
+
 @router.post("/jobs")
 async def create_job(request: Request):
     """在当前用户的作业目录创建同步作业（不写仓库，不覆盖已有作业）。"""
@@ -627,79 +722,76 @@ async def create_job(request: Request):
     path = os.path.join(JOBS_DIR, f"{name}.yaml")
     if os.path.exists(path):
         return err(409, f"作业已存在：{name}")
-
-    src_conn = str(body.get("source_connection") or "").strip()
-    dst_conn = str(body.get("target_connection") or "").strip()
-    for label, conn_name in (("源连接", src_conn), ("目标连接", dst_conn)):
-        try:
-            cs.find(conn_name)
-        except cs.ConnError as e:
-            return err(422, f"{label}不存在：{conn_name or '未选择'}（{e}）")
-
-    src_table = str(body.get("source_table") or "").strip()
-    dst_table = str(body.get("target_table") or "").strip()
-    for label, table in (("源表", src_table), ("目标表", dst_table)):
-        if not table:
-            return err(422, f"{label}不能为空")
-        if not _TABLE_RE.match(table):
-            return err(422, f"{label}名称不合法：{table}")
-    src_table = _norm_table(src_table)
-    dst_table = _norm_table(dst_table)
-
-    columns = _clean_list(body.get("columns"))
-    key = _clean_list(body.get("key"))
-    if not columns:
-        return err(422, "至少选择一个同步字段")
-    bad_cols = [c for c in columns if not _COLUMN_RE.match(c)]
-    if bad_cols:
-        return err(422, f"字段名不合法：{', '.join(bad_cols[:5])}")
-    if not key:
-        return err(422, "至少选择一个主键")
-    bad_keys = [k for k in key if not _COLUMN_RE.match(k)]
-    if bad_keys:
-        return err(422, f"主键名不合法：{', '.join(bad_keys[:5])}")
-    if not set(key).issubset(set(columns)):
-        return err(422, "主键必须包含在同步字段中")
-
-    write_mode = str(body.get("write_mode") or "upsert").strip().lower()
-    if write_mode == "append":
-        write_mode = "insert"  # 兼容旧措辞；引擎 write.mode 取值是 upsert | insert
-    if write_mode not in ("upsert", "insert"):
-        return err(422, "写入模式只能是 upsert 或 insert")
-    shard_column = str(body.get("shard_column") or "").strip()
-    if not shard_column:
-        shard_column = "row_id" if "row_id" in columns else key[0]
-    if shard_column not in columns:
-        return err(422, "分片列必须属于同步字段")
-    bad_shard = _shard_type_problem(src_conn, src_table, shard_column)
-    if bad_shard:
-        return err(422, bad_shard)
-    raw_shard = body.get("shard_size")
-    try:
-        shard_size = 5000 if raw_shard in (None, "") else int(raw_shard)
-    except (TypeError, ValueError):
-        return err(422, "分片大小必须是整数")
-    if shard_size < 1 or shard_size > 10000000:
-        return err(422, "分片大小需在 1 - 10000000 之间")
-
-    cfg = {
-        "name": name,
-        "description": str(body.get("description") or "").strip()[:500],
-        "layer": "存储层",
-        "source": {"connection": src_conn, "table": src_table},
-        "target": {"connection": dst_conn, "table": dst_table},
-        "key": key,
-        "columns": columns,
-        "shard": {"column": shard_column, "size": shard_size},
-        "page": {"size": 1000, "mode": "keyset"},
-        "write": {"mode": write_mode, "unique_key": write_mode == "upsert",
-                  "tech_columns": True, "empty_source": "abort"},
-        "commit": {"mode": "per_shard"},
-        "run_dir": os.path.join(cs.home_dir(), "runs"),
-    }
-    with open(path, "w", encoding="utf-8", newline="\n") as f:
-        yaml.safe_dump(cfg, f, allow_unicode=True, sort_keys=False)
+    cfg, bad = _build_job_cfg(body, name)
+    if bad:
+        return bad
+    _write_job_yaml(path, cfg)
     return JSONResponse({"job": _job_summary(path)}, status_code=201)
+
+
+@router.get("/jobs/{name}")
+async def job_detail(request: Request, name: str):
+    """编辑用的作业详情（只支持同步作业）。"""
+    sess, bad = _need(request)
+    if bad:
+        return bad
+    path = _job_file(name)
+    if not path:
+        return err(404, f"找不到作业：{name}")
+    raw, msg = _editable_job_raw(path)
+    if raw is None:
+        return err(422, msg)
+    src = raw.get("source") or {}
+    tgt = raw.get("target") or {}
+    shard = raw.get("shard") or {}
+    write = raw.get("write") or {}
+    return {"job": {
+        "name": raw.get("name") or os.path.splitext(os.path.basename(path))[0],
+        "description": raw.get("description") or "",
+        "type": "sync",
+        "source_connection": src.get("connection") or "",
+        "source_table": src.get("table") or "",
+        "target_connection": tgt.get("connection") or "",
+        "target_table": tgt.get("table") or "",
+        "key": list(raw.get("key") or []),
+        "columns": list(raw.get("columns") or []),
+        "shard_column": shard.get("column") or "",
+        "shard_size": shard.get("size") or 5000,
+        "write_mode": write.get("mode") or "upsert",
+    }}
+
+
+@router.put("/jobs/{name}")
+async def update_job(request: Request, name: str):
+    """修改已有同步作业的配置（只改用户作业目录里的 YAML，手写的 quality / page 等保留）。"""
+    sess, bad = _need(request, "operator")
+    if bad:
+        return bad
+    bad = _need_csrf(request)
+    if bad:
+        return bad
+    path = _job_file(name)
+    if not path:
+        return err(404, f"找不到作业：{name}")
+    raw, msg = _editable_job_raw(path)
+    if raw is None:
+        return err(422, msg)
+    body = await request.json()
+    cfg, bad = _build_job_cfg(body, name)
+    if bad:
+        return bad
+    merged = dict(raw)                       # 保留手写的 quality / layer / page / commit 等
+    for k in ("description", "source", "target", "key", "columns", "shard"):
+        merged[k] = cfg[k]
+    write = dict(raw.get("write") or {})
+    write.update(cfg["write"])
+    merged["write"] = write
+    merged.setdefault("page", cfg["page"])
+    merged.setdefault("commit", cfg["commit"])
+    merged.setdefault("run_dir", cfg["run_dir"])
+    merged["name"] = name
+    _write_job_yaml(path, merged)
+    return {"job": _job_summary(path)}
 
 
 @router.delete("/jobs/{name}")
