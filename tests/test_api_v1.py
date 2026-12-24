@@ -1273,18 +1273,22 @@ def test_create_and_delete_job_require_operator(client, workdir, monkeypatch):
     assert client.delete("/api/v1/jobs/nope", headers=h).status_code == 403
 
 
-def test_connection_tables_and_columns_api(client, pg_src_dsn, schema):
+def test_connection_tables_and_columns_api(client, pg_src_dsn, schema, monkeypatch):
     """新建作业用的表清单 / 字段清单接口。"""
     from syncguard.db import Db
 
     _login(client)
     h = {"X-CSRF-Token": _csrf(client)}
+    # 连接档案不允许存密码：DSN 里带密码时（CI）拆出来走 PGPASSWORD
+    clean_dsn, password = _split_dsn_password(pg_src_dsn)
+    if password:
+        monkeypatch.setenv("PGPASSWORD", password)
     db = Db(pg_src_dsn)
     try:
         db.execute("CREATE TABLE t_demo (id INTEGER PRIMARY KEY, name TEXT)")
     finally:
         db.close()
-    r = client.post("/api/v1/connections", json={"name": "ui_src", "dsn": pg_src_dsn}, headers=h)
+    r = client.post("/api/v1/connections", json={"name": "ui_src", "dsn": clean_dsn}, headers=h)
     assert r.status_code == 201, r.text
 
     r = client.get("/api/v1/connections/ui_src/tables")
