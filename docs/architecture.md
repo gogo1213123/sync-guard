@@ -14,7 +14,7 @@
 | **应用层** | 角色适配、权限管理、数据安全管理；用户生命周期…等分析 | 登录 + 三角色（viewer / operator / admin）+ CSRF + 数据分级分类 / 脱敏（v0.11.0） | ✅ 角色 / 权限 / 分级脱敏；业务分析不做 |
 | **数据封装** | BI可视化工具、公共基础服务、服务开发管理、服务运维管理 | `/api/v1/*` JSON API + SPA 统计卡 + **BI 报表雏形**（v1.8.0：`reports/*.yaml` → `/app/report` 条形图 + 明细表）；不做通用拖拽式 BI | ✅ |
 | **信息子层** | 指标库 / BI报表 / 客户标签 / 知识库 / 数据模型库 | **指标库** = 指标开发（v0.8.0）；**数据模型库** = 数仓目录 + 采集目录 spec；**BI 报表** = 只读报表雏形（v1.8.0，`/app/report`） | ✅ 指标库 / 模型库 / 报表雏形；客户标签 / 知识库不做 |
-| **企业模型** | 个人用户汇总 / 产品信息汇总 / 渠道信息汇总 / 订单信息汇总 / 汇总1~5 | 医疗语义主题汇总：`aggregate.py`（group_by + count/sum/avg/min/max）；示例 `jobs/dm_visit_dept.yaml` → `dm_visit_dept`（按科室汇总） | ✅ |
+| **企业模型** | 个人用户汇总 / 产品信息汇总 / 渠道信息汇总 / 订单信息汇总 / 汇总1~5 | 医疗语义主题汇总：`aggregate.py`（group_by + count/sum/avg/min/max）；示例 `examples/jobs/dm_visit_dept.yaml` → `dm_visit_dept`（按科室汇总） | ✅ |
 | **数据层** | 接口层 / 存储层 / 轻度中间层 / 融合中间层 / 中度中间层数据 | 分层模型：作业 `layer:` 标注；接口层=源表，存储层=dwd_*，信息子层=crf_*（`/app/layers`）。**v1.5.0 补中间层示例作业**：轻度 `dws_visit_dept_diag`（aggregate 科室×诊断）、融合 `dwm_visit_lab`（`kind: join` 就诊诊断 ⋈ 血常规）、中度 `dwa_dept_lab`（融合宽表按科室汇总） | ✅ |
 | **获取层** | ETL 调度工具 | 同步引擎 + 作业 + 运行记录 + **cron 定时调度**（`scheduler.py` / `/app/schedule`） | ✅ |
 

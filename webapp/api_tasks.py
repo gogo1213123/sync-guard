@@ -15,17 +15,17 @@ import yaml
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
-from syncguard import taskq
+from syncguard import jobstore, taskq
 from webapp.api_v1 import _need, _need_csrf, err
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-JOBS_DIR = os.path.join(ROOT, "jobs")
+JOBS_DIR = jobstore.user_jobs_dir()
 
 router = APIRouter(prefix="/api/v1")
 
 
 def _job_file(name: str) -> str:
-    """按名称找 jobs/{name}.yaml；禁止路径穿越（逻辑同 api_v1._job_file）。"""
+    """按名称找用户作业目录下的 {name}.yaml；禁止路径穿越（逻辑同 api_v1._job_file）。"""
     if not name or "/" in name or "\\" in name or ".." in name:
         return ""
     path = os.path.join(JOBS_DIR, f"{name}.yaml")

@@ -78,16 +78,16 @@ $env:PGPASSWORD='<你的本地口令>'
 
 # 1. 先把码值整理成 CSV / XLSX，表头：code,name,note（也认 码值/名称/备注）
 # 2. 干跑，只看差异，不写库
-python tools/import_standard.py --job jobs/outpatient_diag_pg.yaml ^
+python tools/import_standard.py --job examples/jobs/outpatient_diag_pg.yaml ^
     --set VISIT_TYPE --file D:\data\visit_type.csv --dry-run
 
 # 3. 确认无误后写入，同时把核实状态改掉
-python tools/import_standard.py --job jobs/outpatient_diag_pg.yaml ^
+python tools/import_standard.py --job examples/jobs/outpatient_diag_pg.yaml ^
     --set VISIT_TYPE --file D:\data\visit_type.csv --verified 已核实 ^
     --note "按 WS/T 364-2023 第X部分 表Y 逐条核对，核对人：XXX，2026-12-05"
 
 # 4. 校验：WARN 应该变成 PASS（前提是数据本身没脏码）
-python main.py std --job jobs/outpatient_diag_pg.yaml --do check
+python main.py std --job examples/jobs/outpatient_diag_pg.yaml --do check
 ```
 
 导入器的几个安全设计：

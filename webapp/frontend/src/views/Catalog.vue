@@ -223,8 +223,7 @@ async function loadJobs() {
     if (!job.value && jobs.value.length) {
       const saved = localStorage.getItem('sg-catalog-job')
       const hit = jobs.value.find((j: any) => j.id === saved)
-      const def = jobs.value.find((j: any) => j.id === 'outpatient_diag_pg')
-      job.value = hit ? hit.id : (def ? def.id : jobs.value[0].id)
+      job.value = hit ? hit.id : (jobs.value[0]?.id || '')
     }
   } catch (e: any) {
     warning.value = e.message

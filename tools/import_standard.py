@@ -13,16 +13,16 @@ r"""标准码值导入器：把外部整理好的码表（CSV / TSV / Excel）�
 用法
 ----
     # 先看看文件里有什么、跟库里差在哪（不写库）
-    python tools/import_standard.py --job jobs/outpatient_diag_pg.yaml ^
+    python tools/import_standard.py --job examples/jobs/outpatient_diag_pg.yaml ^
         --set VISIT_TYPE --file D:\data\visit_type.csv --dry-run
 
     # 确认无误后写入，并把核实状态改成已核实
-    python tools/import_standard.py --job jobs/outpatient_diag_pg.yaml ^
+    python tools/import_standard.py --job examples/jobs/outpatient_diag_pg.yaml ^
         --set VISIT_TYPE --file D:\data\visit_type.xlsx --verified 已核实 ^
         --note "按 WS/T 364-2023 第X部分 表Y 逐条核对"
 
     # 只看库里现在有什么
-    python tools/import_standard.py --job jobs/outpatient_diag_pg.yaml --set GENDER --list
+    python tools/import_standard.py --job examples/jobs/outpatient_diag_pg.yaml --set GENDER --list
 
 文件格式
 --------

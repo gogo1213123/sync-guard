@@ -94,7 +94,7 @@ def check(cfg: JobConfig, batch_id: str | None = None, write: bool = True) -> di
     if not rules:
         return {"job": cfg.name, "batch_id": batch_id, "checked_rows": 0, "rules": [],
                 "summary": {"pass": 0, "warn": 0, "fail": 0}, "passed": None,
-                "message": "未配置质量规则（在 jobs/*.yaml 里加 quality.rules）"}
+                "message": "未配置质量规则（在作业 YAML 的 quality.rules 里加）"}
 
     tgt = Db(cfg.target_dsn)
     control.ensure_control(tgt)

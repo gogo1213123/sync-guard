@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 
+import yaml
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
@@ -22,6 +24,7 @@ from syncguard import dialect as dg
 from syncguard import engine
 from syncguard import indicator as ind
 from syncguard import interface as iface
+from syncguard import jobstore
 from syncguard import layers as lay
 from syncguard import lineage as lin
 from syncguard import mapping as mp
@@ -37,7 +40,8 @@ from syncguard.config import ConfigError, load_job
 from syncguard.db import Db
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-JOBS_DIR = os.path.join(ROOT, "jobs")
+# 应用只读取用户自己的作业目录（仓库外）；仓库里的 examples/jobs 只作参考示例。
+JOBS_DIR = jobstore.user_jobs_dir()
 
 router = APIRouter(prefix="/api/v1")
 
@@ -48,7 +52,27 @@ def err(status: int, msg: str, detail=None):
 
 
 def _job_path() -> str:
-    return os.environ.get("SYNCGUARD_JOB", os.path.join(JOBS_DIR, "outpatient_diag_pg.yaml"))
+    """默认作业：优先 SYNCGUARD_JOB，其次用户作业目录里的第一个同步作业。"""
+    env = os.environ.get("SYNCGUARD_JOB")
+    if env and os.path.isfile(env):
+        return env
+    try:
+        files = sorted(fn for fn in os.listdir(JOBS_DIR) if fn.endswith(".yaml"))
+    except OSError:
+        return ""
+    fallback = ""
+    for fn in files:
+        path = os.path.join(JOBS_DIR, fn)
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                raw = yaml.safe_load(f) or {}
+        except Exception:
+            continue
+        if str(raw.get("kind") or "") in ("", "sync"):
+            return path
+        if not fallback:
+            fallback = path
+    return fallback
 
 
 def _session(request: Request):
@@ -74,13 +98,31 @@ def _need_csrf(request: Request):
 
 
 def _job_file(name: str) -> str:
-    """按名称找 jobs/*.yaml；禁止路径穿越。"""
+    """按名称找用户作业目录下的 {name}.yaml；禁止路径穿越。"""
     if not name or "/" in name or "\\" in name or ".." in name:
         return ""
-    for fn in os.listdir(JOBS_DIR):
+    try:
+        files = os.listdir(JOBS_DIR)
+    except OSError:
+        return ""
+    for fn in files:
         if fn.endswith(".yaml") and os.path.splitext(fn)[0] == name:
             return os.path.join(JOBS_DIR, fn)
     return ""
+
+
+_JOB_NAME_RE = re.compile(r"^[A-Za-z0-9_\-\u4e00-\u9fff][A-Za-z0-9_.\-\u4e00-\u9fff]{0,63}$")
+
+
+def _clean_list(value) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    out: list[str] = []
+    for item in value:
+        text = str(item).strip()
+        if text and text not in out:
+            out.append(text)
+    return out
 
 
 def _job_summary(path: str) -> dict:
@@ -102,6 +144,8 @@ def _job_summary(path: str) -> dict:
         "target_table": tgt.get("table"),
         "source_ref": src.get("connection") or src.get("dsn"),
         "target_ref": tgt.get("connection") or tgt.get("dsn"),
+        "source_connection": src.get("connection") or "",
+        "target_connection": tgt.get("connection") or "",
         "write_mode": ((raw.get("write") or {}).get("mode")) if not is_mapping else None,
         "field_count": len(raw.get("fields") or []) if is_mapping else len(raw.get("columns") or []),
     }
@@ -476,6 +520,7 @@ async def list_jobs(request: Request):
     sess, bad = _need(request)
     if bad:
         return bad
+    os.makedirs(JOBS_DIR, exist_ok=True)
     items = []
     for fn in sorted(os.listdir(JOBS_DIR)):
         if not fn.endswith(".yaml"):
@@ -488,6 +533,216 @@ async def list_jobs(request: Request):
                           "error": f"{type(e).__name__}: {e}"})
     return {"items": items}
 
+
+def _connection_profile(name: str):
+    name = (name or "").strip()
+    if not name:
+        return None, err(422, "请选择连接")
+    try:
+        return cs.find(name), None
+    except cs.ConnError as e:
+        return None, err(422, f"连接不存在：{name}（{e}）")
+
+
+_TABLE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?$")
+_COLUMN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def _norm_table(name: str) -> str:
+    """``public.`` 是默认 schema，写配置时去掉前缀，和示例作业的写法保持一致。"""
+    if name.lower().startswith("public."):
+        return name.split(".", 1)[1]
+    return name
+
+
+_INT_TYPES = ("smallint", "integer", "bigint", "int", "int2", "int4", "int8",
+              "serial", "bigserial", "smallserial")
+
+
+def _shard_type_problem(conn_name: str, table: str, column: str) -> str:
+    """分片列必须是整数列（引擎按整数区间切片）；读不到源表元数据时不做判断。"""
+    try:
+        profile = cs.find(conn_name)
+        cols = qy.list_columns(profile.dsn, table).get("columns") or []
+    except Exception:
+        return ""
+    hit = next((c for c in cols if str(c.get("name")) == column), None)
+    if not hit:
+        return ""
+    tp = str(hit.get("type") or "").lower()
+    if any(k in tp for k in _INT_TYPES):
+        return ""
+    return (f"分片列必须是整数列（例如 row_id）：{column} 的类型是 "
+            f"{hit.get('type') or '未知'}")
+
+
+@router.get("/connections/{name}/tables")
+async def connection_tables(request: Request, name: str):
+    """读取连接下的表清单，用于新建作业时选择源表/目标表。"""
+    sess, bad = _need(request)
+    if bad:
+        return bad
+    profile, bad = _connection_profile(name)
+    if bad:
+        return bad
+    try:
+        return {"items": qy.list_tables(profile.dsn)}
+    except Exception as e:
+        return err(502, f"读取表清单失败：{type(e).__name__}: {e}")
+
+
+@router.get("/connections/{name}/columns")
+async def connection_columns(request: Request, name: str, table: str = ""):
+    """读取指定表的字段清单，用于新建作业时选择主键和同步字段。"""
+    sess, bad = _need(request)
+    if bad:
+        return bad
+    if not table.strip():
+        return err(422, "缺少 table")
+    profile, bad = _connection_profile(name)
+    if bad:
+        return bad
+    try:
+        return qy.list_columns(profile.dsn, table.strip())
+    except qy.QueryError as e:
+        return err(e.status, str(e))
+    except Exception as e:
+        return err(502, f"读取字段失败：{type(e).__name__}: {e}")
+
+
+@router.post("/jobs")
+async def create_job(request: Request):
+    """在当前用户的作业目录创建同步作业（不写仓库，不覆盖已有作业）。"""
+    sess, bad = _need(request, "operator")
+    if bad:
+        return bad
+    bad = _need_csrf(request)
+    if bad:
+        return bad
+    body = await request.json()
+    name = str(body.get("name") or "").strip()
+    if not _JOB_NAME_RE.match(name) or name in (".", ".."):
+        return err(422, "作业名称需为 1-64 位中英文、数字、下划线或短横线")
+    os.makedirs(JOBS_DIR, exist_ok=True)
+    path = os.path.join(JOBS_DIR, f"{name}.yaml")
+    if os.path.exists(path):
+        return err(409, f"作业已存在：{name}")
+
+    src_conn = str(body.get("source_connection") or "").strip()
+    dst_conn = str(body.get("target_connection") or "").strip()
+    for label, conn_name in (("源连接", src_conn), ("目标连接", dst_conn)):
+        try:
+            cs.find(conn_name)
+        except cs.ConnError as e:
+            return err(422, f"{label}不存在：{conn_name or '未选择'}（{e}）")
+
+    src_table = str(body.get("source_table") or "").strip()
+    dst_table = str(body.get("target_table") or "").strip()
+    for label, table in (("源表", src_table), ("目标表", dst_table)):
+        if not table:
+            return err(422, f"{label}不能为空")
+        if not _TABLE_RE.match(table):
+            return err(422, f"{label}名称不合法：{table}")
+    src_table = _norm_table(src_table)
+    dst_table = _norm_table(dst_table)
+
+    columns = _clean_list(body.get("columns"))
+    key = _clean_list(body.get("key"))
+    if not columns:
+        return err(422, "至少选择一个同步字段")
+    bad_cols = [c for c in columns if not _COLUMN_RE.match(c)]
+    if bad_cols:
+        return err(422, f"字段名不合法：{', '.join(bad_cols[:5])}")
+    if not key:
+        return err(422, "至少选择一个主键")
+    bad_keys = [k for k in key if not _COLUMN_RE.match(k)]
+    if bad_keys:
+        return err(422, f"主键名不合法：{', '.join(bad_keys[:5])}")
+    if not set(key).issubset(set(columns)):
+        return err(422, "主键必须包含在同步字段中")
+
+    write_mode = str(body.get("write_mode") or "upsert").strip().lower()
+    if write_mode == "append":
+        write_mode = "insert"  # 兼容旧措辞；引擎 write.mode 取值是 upsert | insert
+    if write_mode not in ("upsert", "insert"):
+        return err(422, "写入模式只能是 upsert 或 insert")
+    shard_column = str(body.get("shard_column") or "").strip()
+    if not shard_column:
+        shard_column = "row_id" if "row_id" in columns else key[0]
+    if shard_column not in columns:
+        return err(422, "分片列必须属于同步字段")
+    bad_shard = _shard_type_problem(src_conn, src_table, shard_column)
+    if bad_shard:
+        return err(422, bad_shard)
+    raw_shard = body.get("shard_size")
+    try:
+        shard_size = 5000 if raw_shard in (None, "") else int(raw_shard)
+    except (TypeError, ValueError):
+        return err(422, "分片大小必须是整数")
+    if shard_size < 1 or shard_size > 10000000:
+        return err(422, "分片大小需在 1 - 10000000 之间")
+
+    cfg = {
+        "name": name,
+        "description": str(body.get("description") or "").strip()[:500],
+        "layer": "存储层",
+        "source": {"connection": src_conn, "table": src_table},
+        "target": {"connection": dst_conn, "table": dst_table},
+        "key": key,
+        "columns": columns,
+        "shard": {"column": shard_column, "size": shard_size},
+        "page": {"size": 1000, "mode": "keyset"},
+        "write": {"mode": write_mode, "unique_key": write_mode == "upsert",
+                  "tech_columns": True, "empty_source": "abort"},
+        "commit": {"mode": "per_shard"},
+        "run_dir": os.path.join(cs.home_dir(), "runs"),
+    }
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        yaml.safe_dump(cfg, f, allow_unicode=True, sort_keys=False)
+    return JSONResponse({"job": _job_summary(path)}, status_code=201)
+
+
+@router.delete("/jobs/{name}")
+async def delete_job(request: Request, name: str):
+    """删除当前用户作业目录中的作业配置（不删除数据库表）。"""
+    sess, bad = _need(request, "operator")
+    if bad:
+        return bad
+    bad = _need_csrf(request)
+    if bad:
+        return bad
+    path = _job_file(name)
+    if not path:
+        return err(404, f"找不到作业：{name}")
+    try:
+        os.remove(path)
+    except OSError as e:
+        return err(500, f"删除作业失败：{e}")
+    return {"ok": True, "job": name}
+
+
+@router.post("/jobs/{name}/init")
+async def init_job(request: Request, name: str):
+    """为同步作业补建缺失的源表、目标表和控制表结构（非破坏性，不 DROP 已有表）。"""
+    sess, bad = _need(request, "operator")
+    if bad:
+        return bad
+    bad = _need_csrf(request)
+    if bad:
+        return bad
+    path = _job_file(name)
+    if not path:
+        return err(404, f"找不到作业：{name}")
+    with open(path, "r", encoding="utf-8") as f:
+        raw = yaml.safe_load(f) or {}
+    if str(raw.get("kind") or "") not in ("", "sync") or "fields" in raw:
+        return err(422, "只支持同步作业初始化表结构")
+    try:
+        cfg = load_job(path)
+        engine.init_all(cfg, force=False)
+    except Exception as e:
+        return err(502, f"{type(e).__name__}: {e}")
+    return {"ok": True, "job": name}
 
 @router.post("/jobs/{name}/preflight")
 async def job_preflight(request: Request, name: str):
@@ -568,7 +823,7 @@ async def job_run(request: Request, name: str):
 
 # ---------------- 运行记录 ----------------
 def _runs_job(name: str | None):
-    """按作业名找配置；不传就沿用默认作业（兼容 Dashboard 等旧调用）。"""
+    """按作业名找配置；不传就取默认作业；没有作业时返回空路径。"""
     if not name:
         return _job_path(), None
     path = _job_file(name)
@@ -585,6 +840,8 @@ async def list_runs(request: Request, limit: int = 20, job: str | None = None):
     path, bad = _runs_job(job)
     if bad:
         return bad
+    if not path:
+        return {"items": [], "job": ""}
     try:
         c = load_job(path)
         tgt = Db(c.target_dsn)
@@ -618,6 +875,8 @@ async def run_detail(request: Request, batch_id: str, job: str | None = None):
     path, bad = _runs_job(job)
     if bad:
         return bad
+    if not path:
+        return err(422, "还没有同步作业：请先在「作业」页新建一个作业")
     try:
         c = load_job(path)
         tgt = Db(c.target_dsn)
@@ -651,6 +910,8 @@ async def run_reconcile(request: Request, batch_id: str, job: str | None = None)
     path, bad = _runs_job(job)
     if bad:
         return bad
+    if not path:
+        return err(422, "还没有同步作业：请先在「作业」页新建一个作业")
     try:
         cfg = load_job(path)
         res = rc.reconcile(cfg, batch_id=batch_id)
@@ -664,7 +925,7 @@ async def run_reconcile(request: Request, batch_id: str, job: str | None = None)
 
 # ---------------- 指标开发 ----------------
 def _indicator_job(name: str | None):
-    """按作业名找指标作业；不传就取 jobs/ 下第一个 kind: indicator 的配置。"""
+    """按作业名找指标作业；不传就取用户作业目录下第一个 kind: indicator 的配置。"""
     if name:
         path = _job_file(name)
         if not path:
@@ -684,7 +945,7 @@ def _indicator_job(name: str | None):
                 path = p
                 break
         if not path:
-            return None, err(404, "没有指标作业（jobs/*.yaml 里 kind: indicator）")
+            return None, err(404, "没有指标作业（用户作业目录里 kind: indicator）")
     try:
         return ind.load_indicator_job(path), None
     except ind.IndicatorError as e:
@@ -769,17 +1030,21 @@ async def indicator_verify(request: Request, form: str, job: str | None = None):
 
 # ---------------- 数据质量（架构图：数据管理 / 数据质量管理） ----------------
 def _sync_job_cfg(job: str | None):
-    """按作业名取同步作业配置；不传就用默认作业（SYNCGUARD_JOB 或 outpatient_diag_pg）。"""
+    """按作业名取同步作业配置；不传就取用户作业目录里的默认同步作业。"""
     if job:
         path = _job_file(job)
         if not path:
             return None, err(404, f"找不到作业：{job}")
     else:
         path = _job_path()
+        if not path:
+            return None, err(422, "还没有同步作业：请先在「作业」页新建一个作业")
     try:
         return load_job(path), None
     except ConfigError as e:
         return None, err(422, str(e))
+    except FileNotFoundError:
+        return None, err(422, "还没有同步作业：请先在「作业」页新建一个作业")
 
 
 @router.get("/quality")
@@ -1010,7 +1275,7 @@ async def catalog_table(request: Request, schema: str = "public", table: str = "
 
 # ---------------- 字段映射（架构图：数据封装 / 映射规格） ----------------
 def _mapping_job(name: str | None):
-    """按名字找映射规格；不传就取 jobs/ 下第一个带 fields 的配置。"""
+    """按名字找映射规格；不传就取用户作业目录下第一个带 fields 的配置。"""
     if name:
         path = _job_file(name)
         if not path:
@@ -1030,7 +1295,7 @@ def _mapping_job(name: str | None):
                 path = p
                 break
         if not path:
-            return None, err(404, "没有映射规格（jobs/*.yaml 里带 fields 的配置）")
+            return None, err(404, "没有映射规格（用户作业目录里带 fields 的配置）")
     try:
         return mp.load_mapping(path), None
     except Exception as e:
@@ -1214,7 +1479,7 @@ async def metadata_storage(request: Request, job: str | None = None):
 # ---------------- 数据分层（架构图：数据服务 / 数据层） ----------------
 @router.get("/layers")
 async def get_layers(request: Request):
-    """数据分层：信息子层 → … → 接口层，各层表与作业（来自 jobs/*.yaml）。"""
+    """数据分层：信息子层 → … → 接口层，各层表与作业（来自用户作业目录）。"""
     sess, bad = _need(request)
     if bad:
         return bad
@@ -1263,7 +1528,7 @@ async def quality_interface(request: Request, job: str | None = None):
 
 # ---------------- 调度（架构图：获取层 / ETL 调度工具） ----------------
 def _sched_jobs() -> list[dict]:
-    """jobs/ 下的同步作业（排除映射规格与指标作业）。"""
+    """用户作业目录下的同步作业（排除映射规格与指标作业）。"""
     out = []
     for fn in sorted(os.listdir(JOBS_DIR)):
         if not fn.endswith(".yaml"):

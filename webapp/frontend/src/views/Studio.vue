@@ -35,7 +35,7 @@
       <div class="cbar">
         <div class="cbar-l">
           <b>{{ activeFlow || '全部作业' }}</b>
-          <span class="muted">{{ activeRoot ? '源表 ' + activeRoot + ' · ' : '' }}{{ laid.length }} 个作业 · 血缘来自 jobs/*.yaml</span>
+          <span class="muted">{{ activeRoot ? '源表 ' + activeRoot + ' · ' : '' }}{{ laid.length }} 个作业 · 血缘来自当前用户作业目录</span>
         </div>
         <div class="cbar-r">
           <span v-for="lg in legend" :key="lg.k" class="lg"><i :class="lg.k" />{{ lg.t }}</span>
@@ -74,7 +74,7 @@
         </div>
       </div>
 
-      <div class="cfoot muted">每个方块是一个作业（jobs/*.yaml）；连线 = 上游作业的目标表被下游作业当作源表；点方块看右侧属性。</div>
+      <div class="cfoot muted">每个方块是一个作业（用户作业目录）；连线 = 上游作业的目标表被下游作业当作源表；点方块看右侧属性。</div>
     </section>
 
     <!-- 右：属性 -->

@@ -41,7 +41,7 @@ def _write_job(dirpath, name, src, tgt):
 
 
 def test_connection_resolves_to_dsn(clean_home):
-    cfg = load_job(os.path.join(PROJECT, "jobs", "outpatient_diag_conn.yaml"))
+    cfg = load_job(os.path.join(PROJECT, "examples", "jobs", "outpatient_diag_conn.yaml"))
     assert cfg.source_dsn.endswith("/syncguard_src")
     assert cfg.target_dsn.endswith("/syncguard_dst")
 
@@ -77,7 +77,7 @@ def test_missing_both_raises(clean_home):
 
 
 def test_all_shipped_jobs_still_load(clean_home):
-    d = os.path.join(PROJECT, "jobs")
+    d = os.path.join(PROJECT, "examples", "jobs")
     checked = 0
     for fn in os.listdir(d):
         if not fn.endswith(".yaml"):

@@ -67,7 +67,7 @@
         </el-table-column>
       </el-table>
       <div v-else class="empty-tip">
-        没有指标作业。在 jobs/ 里放一个 kind: indicator 的配置（示例：jobs/indicator_demo.yaml）。
+        没有指标作业。可在用户作业目录（SYNCGUARD_HOME/jobs）中配置 kind: indicator（示例见 examples/jobs/indicator_demo.yaml）。
       </div>
     </el-card>
 

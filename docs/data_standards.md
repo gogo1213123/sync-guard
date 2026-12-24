@@ -51,7 +51,7 @@ if "待核对" in verified:
 ```
 
 **落地动作**：拿到标准全文后，改 `CODE_SETS` 里的 `verified` 和 `items`，重跑
-`python main.py std --job jobs/outpatient_diag_pg.yaml --do seed`，页面自动变绿。
+`python main.py std --job examples/jobs/outpatient_diag_pg.yaml --do seed`，页面自动变绿。
 
 ## 4. 三个真实坑
 

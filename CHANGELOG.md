@@ -1,5 +1,17 @@
 # Changelog
 
+## v1.15.0 — 2026-12-24
+
+作业不再“开箱就有一批演示配置”，改成用户自己建、自己用。
+
+- 用户作业目录：新增 `syncguard/jobstore.py`（`SYNCGUARD_JOBS_DIR` 覆盖，默认 `SYNCGUARD_HOME/jobs`）；`webapp/api_v1.py` / `webapp/api_tasks.py` / `run_web.py` 调度线程统一读写该目录
+- 示例作业：仓库 `jobs/*.yaml` 的 8 个演示配置移到 `examples/jobs/`，应用不再默认读取；作业里的相对路径（`rules/`、`runs*`）同步改为 `../../`
+- 新接口：`POST /api/v1/jobs`（新建同步作业，校验连接 / 表 / 主键 / 字段 / 写入模式后写`SYNCGUARD_HOME/jobs/<name>.yaml`）、`DELETE /api/v1/jobs/{name}`、`POST /api/v1/jobs/{name}/init`（非破坏性建表）、`GET /api/v1/connections/{name}/tables`、`GET /api/v1/connections/{name}/columns`（新建作业时选表 / 选字段）
+- 作业页重写：空列表给出「新建作业」引导；新建对话框按 连接 → 表 → 字段 → 主键 / 同步字段 / 分片列 / 写入模式 逐步选择；列表保留搜索、类型筛选、预检、运行（异步 + 实时日志）、初始化、删除；viewer 只读
+- 空作业目录：`/jobs` 返回 `[]`，`/runs` 返回空列表，`/quality` 等默认作业接口返回 422 明确提示，不再回退演示作业
+- 修复：带 schema 前缀的表名不再生成非法索引名（`sg_test.t` → `ix_sg_test_t_row_id`）；`POST /jobs` 的写入模式与引擎对齐为 `upsert | insert`（`append` 兼容映射为 `insert`）
+- 测试：新增 5 个接口测试（新建 / 校验 / 删除 / 初始化 / 预检 / 运行、表与字段清单、空作业目录）；全量 224 passed + 2 skipped（共 226 个用例）
+
 ## v1.14.1 — 2026-12-24
 
 - README / CHANGELOG 清理剩余的经历时长相关字样；全仓库确认无旧本地库引用

@@ -900,8 +900,8 @@ def test_mapping_api(client, monkeypatch, workdir, pg_src_dsn, pg_dst_dsn):
 def test_metadata_lineage_and_algorithms(client, monkeypatch):
     """元数据：表级血缘（jobs 推导）+ 指标算法（规则表）。"""
     from webapp import api_v1
-    # 血缘 / 分层只读仓库 jobs/*.yaml，不连接数据库，也不写演示 schema。
-    monkeypatch.setattr(api_v1, "JOBS_DIR", os.path.join(PROJECT, "jobs"))
+    # 血缘 / 分层只读示例作业目录 examples/jobs/*.yaml，不连接数据库，也不写演示 schema。
+    monkeypatch.setattr(api_v1, "JOBS_DIR", os.path.join(PROJECT, "examples", "jobs"))
     _login(client)
     r = client.get("/api/v1/metadata/lineage")
     assert r.status_code == 200, r.text
@@ -967,7 +967,7 @@ def test_metadata_storage_pg_snapshots(client, monkeypatch, make_job, schema):
 def test_layers_api(client, monkeypatch):
     """数据分层：信息子层 → … → 接口层；层从 jobs 的 layer 字段与源表推导。"""
     from webapp import api_v1
-    monkeypatch.setattr(api_v1, "JOBS_DIR", os.path.join(PROJECT, "jobs"))
+    monkeypatch.setattr(api_v1, "JOBS_DIR", os.path.join(PROJECT, "examples", "jobs"))
     _login(client)
     r = client.get("/api/v1/layers")
     assert r.status_code == 200, r.text
@@ -1157,3 +1157,197 @@ def test_join_job_api(client, monkeypatch, workdir, pg_src_dsn, pg_dst_dsn):
         assert tgt.scalar("SELECT COUNT(*) FROM t_join") == 1
     finally:
         tgt.close()
+
+
+# ---------------- v1.15：用户作业目录 / 新建作业 ----------------
+def test_jobs_start_empty_when_user_jobs_dir_empty(client, monkeypatch, workdir):
+    """用户作业目录为空：/jobs 返回空列表，默认作业接口给明确提示，不再回退演示作业。"""
+    from webapp import api_tasks, api_v1
+
+    empty = os.path.join(workdir, "empty_jobs")
+    os.makedirs(empty, exist_ok=True)
+    monkeypatch.setattr(api_v1, "JOBS_DIR", empty)
+    monkeypatch.setattr(api_tasks, "JOBS_DIR", empty)
+    monkeypatch.delenv("SYNCGUARD_JOB", raising=False)
+
+    _login(client)
+    r = client.get("/api/v1/jobs")
+    assert r.status_code == 200 and r.json()["items"] == []
+
+    r = client.get("/api/v1/runs")
+    assert r.status_code == 200 and r.json()["items"] == []
+
+    r = client.get("/api/v1/quality")
+    assert r.status_code == 422 and "还没有同步作业" in r.json()["error"]
+
+
+def test_create_job_writes_user_job_and_validates(client, monkeypatch, workdir):
+    """新建作业：校验入参 → 写入用户作业目录 → 可被 load_job 读取 → 删除只删配置。"""
+    from syncguard.config import load_job
+    from webapp import api_tasks, api_v1
+
+    jobs_dir = os.path.join(workdir, "user_jobs")
+    os.makedirs(jobs_dir, exist_ok=True)
+    monkeypatch.setattr(api_v1, "JOBS_DIR", jobs_dir)
+    monkeypatch.setattr(api_tasks, "JOBS_DIR", jobs_dir)
+    _login(client)
+    h = {"X-CSRF-Token": _csrf(client)}
+
+    payload = {
+        "name": "my_visit_sync",
+        "description": "我的门诊诊断同步",
+        "source_connection": "demo_pg_src",
+        "source_table": "public.src_visit_diag",
+        "target_connection": "demo_pg_dst",
+        "target_table": "public.dwd_visit_diag",
+        "key": ["visit_id", "diag_seq"],
+        "columns": ["row_id", "visit_id", "diag_seq", "amount"],
+        "write_mode": "upsert",
+        "shard_column": "row_id",
+        "shard_size": 1000,
+    }
+    r = client.post("/api/v1/jobs", json=payload, headers=h)
+    assert r.status_code == 201, r.text
+    job = r.json()["job"]
+    assert job["id"] == "my_visit_sync" and job["type"] == "sync"
+    assert job["source_table"] == "src_visit_diag"      # public. 前缀去掉
+    assert job["target_table"] == "dwd_visit_diag"
+    assert job["source_connection"] == "demo_pg_src"
+    assert job["target_connection"] == "demo_pg_dst"
+    assert job["write_mode"] == "upsert" and job["field_count"] == 4
+
+    yaml_path = os.path.join(jobs_dir, "my_visit_sync.yaml")
+    assert os.path.isfile(yaml_path)
+    cfg = load_job(yaml_path)
+    assert cfg.key == ["visit_id", "diag_seq"]
+    assert cfg.shard_column == "row_id" and cfg.shard_size == 1000
+    assert cfg.write_mode == "upsert" and cfg.unique_key is True and cfg.tech_columns is True
+
+    # 用户作业目录为空时，列表里只有自己新建的作业
+    r = client.get("/api/v1/jobs")
+    assert [j["id"] for j in r.json()["items"]] == ["my_visit_sync"]
+
+    # 重名 409
+    assert client.post("/api/v1/jobs", json=payload, headers=h).status_code == 409
+
+    # 非法入参 422
+    bad = [
+        {**payload, "name": "bad name!"},
+        {**payload, "name": "x_conn", "source_connection": "no_such_conn"},
+        {**payload, "name": "x_cols", "columns": []},
+        {**payload, "name": "x_key", "key": ["visit_id"], "columns": ["row_id", "amount"]},
+        {**payload, "name": "x_mode", "write_mode": "merge"},
+        {**payload, "name": "x_shard", "shard_column": "diag_name"},
+        {**payload, "name": "x_size", "shard_size": 0},
+        {**payload, "name": "x_table", "source_table": "public.src;drop"},
+    ]
+    for body in bad:
+        assert client.post("/api/v1/jobs", json=body, headers=h).status_code == 422, body
+
+    # 追加写入落成引擎的 insert（unique_key=false）
+    r = client.post("/api/v1/jobs",
+                    json={**payload, "name": "my_append", "write_mode": "insert"}, headers=h)
+    assert r.status_code == 201, r.text
+    cfg2 = load_job(os.path.join(jobs_dir, "my_append.yaml"))
+    assert cfg2.write_mode == "insert" and cfg2.unique_key is False
+
+    # 删除只删配置
+    r = client.delete("/api/v1/jobs/my_visit_sync", headers=h)
+    assert r.status_code == 200 and r.json()["ok"] is True
+    assert not os.path.exists(yaml_path)
+    assert client.delete("/api/v1/jobs/my_visit_sync", headers=h).status_code == 404
+    assert [j["id"] for j in client.get("/api/v1/jobs").json()["items"]] == ["my_append"]
+
+
+def test_create_and_delete_job_require_operator(client, workdir, monkeypatch):
+    from webapp import api_tasks, api_v1
+
+    jobs_dir = os.path.join(workdir, "ro_jobs")
+    os.makedirs(jobs_dir, exist_ok=True)
+    monkeypatch.setattr(api_v1, "JOBS_DIR", jobs_dir)
+    monkeypatch.setattr(api_tasks, "JOBS_DIR", jobs_dir)
+
+    _login(client, "v_ro", "secret123", "viewer")
+    h = {"X-CSRF-Token": _csrf(client)}
+    assert client.post("/api/v1/jobs", json={"name": "nope"}, headers=h).status_code == 403
+    assert client.delete("/api/v1/jobs/nope", headers=h).status_code == 403
+
+
+def test_connection_tables_and_columns_api(client, pg_src_dsn, schema):
+    """新建作业用的表清单 / 字段清单接口。"""
+    from syncguard.db import Db
+
+    _login(client)
+    h = {"X-CSRF-Token": _csrf(client)}
+    db = Db(pg_src_dsn)
+    try:
+        db.execute("CREATE TABLE t_demo (id INTEGER PRIMARY KEY, name TEXT)")
+    finally:
+        db.close()
+    r = client.post("/api/v1/connections", json={"name": "ui_src", "dsn": pg_src_dsn}, headers=h)
+    assert r.status_code == 201, r.text
+
+    r = client.get("/api/v1/connections/ui_src/tables")
+    assert r.status_code == 200, r.text
+    items = r.json()["items"]
+    hit = [t for t in items if t["display"] == f"{schema}.t_demo"]
+    assert hit and hit[0]["kind"] == "table"
+
+    r = client.get("/api/v1/connections/ui_src/columns", params={"table": f"{schema}.t_demo"})
+    assert r.status_code == 200, r.text
+    assert r.json()["table"] == f"{schema}.t_demo"
+    assert [c["name"] for c in r.json()["columns"]] == ["id", "name"]
+
+    assert client.get("/api/v1/connections/ui_src/columns").status_code == 422
+    assert client.get("/api/v1/connections/nope_conn/tables").status_code == 422
+
+    # 新建作业：分片列必须是整数列（name 是 text → 422；id 是 integer → 201）
+    payload = {
+        "name": "t_demo_sync",
+        "source_connection": "ui_src", "source_table": f"{schema}.t_demo",
+        "target_connection": "ui_src", "target_table": f"{schema}.t_demo_copy",
+        "key": ["id"], "columns": ["id", "name"], "write_mode": "upsert",
+        "shard_column": "name", "shard_size": 100,
+    }
+    r = client.post("/api/v1/jobs", json=payload, headers=h)
+    assert r.status_code == 422 and "整数列" in r.json()["error"], r.text
+    r = client.post("/api/v1/jobs", json={**payload, "shard_column": "id"}, headers=h)
+    assert r.status_code == 201, r.text
+
+
+def test_new_job_init_preflight_run(client, monkeypatch, make_job, pg_dst_dsn):
+    """新建的用户作业可以走通 初始化 → 预检 → 运行。"""
+    from syncguard.config import load_job
+    from syncguard.db import Db
+    from webapp import api_tasks, api_v1
+
+    cfg = make_job(name="ui_created", rows=60, shard_size=30, page_size=30)
+    jobs_dir = _publish_job(cfg, os.path.join(os.path.dirname(cfg.path), "user_jobs"))
+    monkeypatch.setattr(api_v1, "JOBS_DIR", jobs_dir)
+    monkeypatch.setattr(api_tasks, "JOBS_DIR", jobs_dir)
+
+    _login(client)
+    h = {"X-CSRF-Token": _csrf(client)}
+
+    r = client.post("/api/v1/jobs/ui_created/init", headers=h)
+    assert r.status_code == 200 and r.json()["ok"] is True, r.text
+
+    from syncguard.simulator import generate
+    src = Db(cfg.source_dsn)
+    generate(src, cfg.source_table, 60)
+    src.close()
+
+    r = client.post("/api/v1/jobs/ui_created/preflight", headers=h)
+    assert r.status_code == 200 and r.json()["passed"] is True, r.text
+
+    r = client.post("/api/v1/jobs/ui_created/run", headers=h)
+    assert r.status_code == 200, r.text
+    stats = r.json()["stats"]
+    assert stats["written"] == 60
+
+    tgt = Db(pg_dst_dsn)
+    try:
+        assert tgt.scalar("SELECT COUNT(*) FROM dwd_visit_diag") == 60
+    finally:
+        tgt.close()
+    assert load_job(cfg.path).target_table == "dwd_visit_diag"

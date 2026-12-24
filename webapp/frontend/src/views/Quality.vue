@@ -31,7 +31,7 @@
       </template>
 
       <div v-if="!rules.length" class="empty-tip">
-        这个作业没有配置质量规则（在 jobs/{{ job }}.yaml 的 quality.rules 里加）
+        这个作业没有配置质量规则（在对应作业 YAML 的 quality.rules 里加）
       </div>
 
       <el-table v-else :data="rows" size="small">
@@ -165,8 +165,7 @@ async function loadJobs() {
     if (!job.value && jobs.value.length) {
       const saved = localStorage.getItem('sg-quality-job')
       const hit = jobs.value.find((j: any) => j.id === saved)
-      const def = jobs.value.find((j: any) => j.id === 'outpatient_diag_pg')
-      job.value = hit ? hit.id : (def ? def.id : jobs.value[0].id)
+      job.value = hit ? hit.id : (jobs.value[0]?.id || '')
     }
   } catch (e: any) {
     warning.value = e.message

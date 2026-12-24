@@ -18,8 +18,8 @@ def _start_scheduler():
     if os.environ.get("SYNCGUARD_SCHEDULER", "1") == "0":
         return
     import threading
-    from syncguard import scheduler as sch
-    jobs_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "jobs")
+    from syncguard import jobstore, scheduler as sch
+    jobs_dir = jobstore.user_jobs_dir()
     threading.Thread(target=sch.loop, args=(jobs_dir,), daemon=True).start()
 
 

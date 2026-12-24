@@ -684,7 +684,7 @@ def build_parser():
 
     sp = sub.add_parser("schedule", help="ETL 调度：按 cron 定时运行作业")
     sp.add_argument("--do", choices=["list", "set", "rm", "enable", "disable", "run-due"], default="list")
-    sp.add_argument("--name", help="作业名（jobs/<name>.yaml 的文件名）")
+    sp.add_argument("--name", help="作业名（用户作业目录 SYNCGUARD_HOME/jobs 下的文件名）")
     sp.add_argument("--cron", help="5 段 cron，例：0 2 * * *")
     sp.set_defaults(func=cmd_schedule)
 

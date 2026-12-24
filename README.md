@@ -23,14 +23,14 @@ pip install -r requirements.txt psycopg2-binary
 
 # 先按下方「主目标：PostgreSQL」建库 + sg_test schema，并配置 SYNCGUARD_PG_SRC / SYNCGUARD_PG_DST
 python -m pytest                                          # 全量测试（PostgreSQL）
-python -m syncguard demo --job jobs/outpatient_diag_pg.yaml --rows 5000
+python -m syncguard demo --job examples/jobs/outpatient_diag_pg.yaml --rows 5000
 
 # 指标开发演示：规则表 xlsx → 三件套 → 装载 → 校验
-python -m syncguard gen --job jobs/indicator_demo.yaml --rows 500
-python -m syncguard indicator --job jobs/indicator_demo.yaml --do scan
-python -m syncguard indicator --job jobs/indicator_demo.yaml --do scaffold --form 血常规
-python -m syncguard indicator --job jobs/indicator_demo.yaml --do load --form 血常规
-python -m syncguard indicator --job jobs/indicator_demo.yaml --do verify --form 血常规
+python -m syncguard gen --job examples/jobs/indicator_demo.yaml --rows 500
+python -m syncguard indicator --job examples/jobs/indicator_demo.yaml --do scan
+python -m syncguard indicator --job examples/jobs/indicator_demo.yaml --do scaffold --form 血常规
+python -m syncguard indicator --job examples/jobs/indicator_demo.yaml --do load --form 血常规
+python -m syncguard indicator --job examples/jobs/indicator_demo.yaml --do verify --form 血常规
 ```
 
 `demo` 会自己走完一条完整链路：生成 5000 行模拟数据 → 分片同步 → 人为崩溃 → 断点恢复
@@ -80,6 +80,7 @@ python -m syncguard indicator --job jobs/indicator_demo.yaml --do verify --form 
 | v1.13.0 | 聚焦核心流程 + 业务表名 | 主导航收敛为 4 项（首页 / 同步作业 / 数据资产 / 更多功能）；首页明确“选择作业 → 预检 → 运行 → 对账”四步；新增表/作业中文业务名映射与「业务表 / 内部表」切换；README 清理经历相关表述 |
 | v1.14.0 | PostgreSQL-only | 彻底移除旧本地嵌入式库：数据层 / 查询 / 报表 / DDL / 方言 / 测试 / CI 统一 PostgreSQL；账号 / 调度 / 任务元数据改 JSON 文档；测试使用 `sg_test` 隔离 schema |
 | v1.14.1 | 文档收尾 | README / CHANGELOG 清理经历时长相关字样；全仓库无旧本地库引用 |
+| v1.15.0 | 自建作业 | 应用只读用户作业目录 `SYNCGUARD_HOME/jobs`，8 个演示作业移到 `examples/jobs/` 只作参考；作业页「新建作业」选连接/表/字段/主键/写入模式 → 预检 / 初始化 / 运行 / 删除 |
 
 ---
 
@@ -104,7 +105,7 @@ cd <项目目录>
 . .\local_env.ps1                                   # PGPASSWORD + 两个 DSN（该文件已 gitignore）
 python -m pytest -v                                 # 全量测试（使用 sg_test 隔离 schema）
 python -m pytest tests/test_pg.py -v               # 仅 PG 端到端回归
-python -m syncguard demo --job jobs/outpatient_diag_pg.yaml --rows 20000
+python -m syncguard demo --job examples/jobs/outpatient_diag_pg.yaml --rows 20000
 python experiments/run_matrix.py --backend pg       # 六场景矩阵（PG 版）
 ```
 
@@ -135,12 +136,24 @@ python run_web.py        # 或 PyCharm 运行配置「⑨ 启动可视化」
 
 演示动作同理走命令行（`gen` / `run` / `run --fault crash` / `reconcile` / `rollback`），
 界面本身不含业务逻辑。
+
+### 新建自己的同步作业
+
+应用只读**用户作业目录**（默认 `SYNCGUARD_HOME/jobs`，可用 `SYNCGUARD_JOBS_DIR` 覆盖）；
+仓库里的 `examples/jobs/*.yaml` 只是参考示例，不会出现在界面的作业列表里。
+
+1. 在「数据连接」（`/app/connections`）配好源库 / 目标库连接
+2. 打开「同步作业 → 作业」，点右上角「新建作业」：选源连接与源表、目标连接与目标表（表清单从库里读，也可手输）
+3. 选主键（按顺序）、同步字段、分片列与写入模式（更新写入 `upsert` / 追加写入 `insert`）
+4. 回到列表：预检 → 初始化（非破坏性补建表结构）→ 运行（异步任务 + 实时日志）→「运行记录」对账；不需要的作业可删除
+
+作业配置就是 `SYNCGUARD_HOME/jobs/<作业名>.yaml`，格式与 `examples/jobs/` 里的示例一致，可照着改。
 ### 表与字段注释
 
 源端 1 张 + 目标端 12 张，共 13 张表、116 个字段全部带中文注释，Navicat 设计表视图直接可见：
 
 ```powershell
-python -m syncguard comment --job jobs/outpatient_diag_pg.yaml
+python -m syncguard comment --job examples/jobs/outpatient_diag_pg.yaml
 ```
 
 `init` 建表时也会自动写入注释，重建表不会丢。
@@ -163,7 +176,7 @@ python -m syncguard comment --job jobs/outpatient_diag_pg.yaml
 不假装它们有国标（见 `syncguard/standards.py` 的 `FIELD_STANDARDS`）。
 
 ```powershell
-python main.py std --job jobs/outpatient_diag_pg.yaml --do all
+python main.py std --job examples/jobs/outpatient_diag_pg.yaml --do all
 ```
 
 - `--do seed` 写入码表（幂等，重复执行不产生重复行）
@@ -258,7 +271,7 @@ python run_web.py            # http://127.0.0.1:5000/app
 | 首页 | `/app/` | 产品说明 + 四步同步流程 + 数据源/可用作业/最近同步 + 最近一次同步 |
 | 更多功能 | `/app/more` | 数据开发、运维调度、数据治理、数据服务与系统管理的统一入口 |
 | 使用指南 | `/app/guide` | 四步上手 / 入口与页面（由导航自动生成）/ 名词解释 / 常见任务 |
-| 作业 | `/app/jobs` | 中文业务名 + 物理 ID / 搜索筛选 / 类型筛选；同步、聚合、关联可预检运行 |
+| 作业 | `/app/jobs` | 新建自己的同步作业（选源/目标连接与表、主键与字段、写入模式）→ 预检 / 初始化 / 运行 / 删除；搜索 + 类型筛选 |
 | 运行记录 | `/app/runs` | 批次列表 + 详情（指标 / 分片 / 四层对账 / 立即对账） |
 | 数据连接 | `/app/connections` | 测试连接（密码只进内存）、admin 可增删 |
 | 数据表 | `/app/catalog` | 业务表 / 内部表切换；中文业务名 + 分层 + 字段/注释覆盖/快照/结构变更 |
@@ -328,18 +341,18 @@ python run_web.py            # http://127.0.0.1:5000/app
 
 ```powershell
 # 1. 生成模拟检验报告（源表 src_lab_report）
-python -m syncguard gen --job jobs/indicator_demo.yaml --rows 2000
+python -m syncguard gen --job examples/jobs/indicator_demo.yaml --rows 2000
 
 # 2. 读规则表 → 模块清单（落 ctl_indicator）
-python -m syncguard indicator --job jobs/indicator_demo.yaml --do scan
+python -m syncguard indicator --job examples/jobs/indicator_demo.yaml --do scan
 
 # 3. 生成三件套（探查 / 提取 / 方案）
-python -m syncguard indicator --job jobs/indicator_demo.yaml --do scaffold --form 血常规
+python -m syncguard indicator --job examples/jobs/indicator_demo.yaml --do scaffold --form 血常规
 
 # 4. 装载到 crf_<表单>；5. 校验（非空率 / 主键重复 / 行数对账）
-python -m syncguard indicator --job jobs/indicator_demo.yaml --do load --form 血常规
-python -m syncguard indicator --job jobs/indicator_demo.yaml --do verify --form 血常规
-python -m syncguard indicator --job jobs/indicator_demo.yaml --do status
+python -m syncguard indicator --job examples/jobs/indicator_demo.yaml --do load --form 血常规
+python -m syncguard indicator --job examples/jobs/indicator_demo.yaml --do verify --form 血常规
+python -m syncguard indicator --job examples/jobs/indicator_demo.yaml --do status
 ```
 
 - 规则表列（演示契约）：`表单 | 目标表 | 字段编码 | 字段名称 | 字段类型 | 匹配字段 | 匹配值 | 取值列 | 是否开发 | 备注`
@@ -383,9 +396,9 @@ $env:SYNCGUARD_HOST = "0.0.0.0"; python run_web.py
 把"源表字段 → 目标表字段"写成一份规格，校验、生成建表语句、按映射同步：
 
 ```powershell
-python -m syncguard map --job jobs/map_outpatient_diag.yaml --do validate   # 校验字段/主键/码表/类型
-python -m syncguard map --job jobs/map_outpatient_diag.yaml --do ddl        # 只打印建表语句
-python -m syncguard map --job jobs/map_outpatient_diag.yaml --do sync --reset
+python -m syncguard map --job examples/jobs/map_outpatient_diag.yaml --do validate   # 校验字段/主键/码表/类型
+python -m syncguard map --job examples/jobs/map_outpatient_diag.yaml --do ddl        # 只打印建表语句
+python -m syncguard map --job examples/jobs/map_outpatient_diag.yaml --do sync --reset
 ```
 
 支持的 5 种转换：**直取 / 常量 / 类型转换 / 码值映射（查 `std_code_item`）/ 拼接**。
@@ -546,9 +559,10 @@ PG 对账把整表读进内存（→ 服务端游标 + 按主键归并）。
 │  ├─ security.py        安全：字段分级分类（L1~L4）+ 脱敏样例
 │  ├─ interface.py       接口质量校验：源表体检（行数 / 主键 / 时间列 / 空值率）
 │  ├─ scheduler.py       获取层 ETL 调度：cron 定时跑作业（scheduler.json）
+│  ├─ jobstore.py        用户作业目录（SYNCGUARD_HOME/jobs）
 │  ├─ simulator.py       模拟数据
 │  └─ cli.py             命令行
-├─ jobs/
+├─ examples/jobs/        示例作业（应用默认不读取，供 CLI demo / 参考）
 │  ├─ outpatient_diag_pg.yaml    PostgreSQL 版作业配置（dsn 直连）
 │  ├─ dws_visit_dept_diag.yaml   轻度中间层（aggregate：科室 × 诊断）
 │  ├─ dwm_visit_lab.yaml         融合中间层（join：就诊诊断 ⋈ 血常规）
@@ -560,7 +574,7 @@ PG 对账把整表读进内存（→ 服务端游标 + 按主键归并）。
 │  ├─ import_standard.py 标准码值导入器（CSV/XLSX → std_code_item，支持 dry-run）
 │  ├─ gen_warehouse.py   采集目录建仓器（DOCX → DDL / lineages.yaml）
 │  └─ make_demo_rules.py 生成演示规则表（标准库 xlsx 写入）
-├─ tests/                221 个测试（PostgreSQL + sg_test 隔离 schema；少数环境相关用例自动跳过）
+├─ tests/                226 个测试（PostgreSQL + sg_test 隔离 schema；少数环境相关用例自动跳过）
 ├─ experiments/          对照实验矩阵（PostgreSQL）
 ├─ local_env.ps1         PG 环境变量（gitignored）
 ├─ docs/design.md        设计说明与面试讲解

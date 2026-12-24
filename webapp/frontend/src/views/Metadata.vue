@@ -37,7 +37,7 @@
               </template>
             </el-table-column>
           </el-table>
-          <div v-else class="empty-tip">jobs/ 下还没有能推导出血缘的作业配置。</div>
+          <div v-else class="empty-tip">当前用户作业目录下还没有能推导出血缘的作业配置。</div>
         </el-card>
       </el-tab-pane>
 
@@ -184,8 +184,7 @@ async function loadJobs() {
     if (!job.value && jobs.value.length) {
       const saved = localStorage.getItem('sg-meta-job')
       const hit = jobs.value.find((j: any) => j.id === saved)
-      const def = jobs.value.find((j: any) => j.id === 'outpatient_diag_pg')
-      job.value = hit ? hit.id : (def ? def.id : jobs.value[0].id)
+      job.value = hit ? hit.id : (jobs.value[0]?.id || '')
     }
   } catch { /* ignore */ }
 }

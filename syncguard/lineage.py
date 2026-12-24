@@ -1,6 +1,6 @@
 """表级血缘 + 指标算法清单（架构图：数据管理 → 元数据管理）。
 
-血缘来源：jobs/*.yaml ——
+血缘来源：用户作业目录（SYNCGUARD_HOME/jobs）的 *.yaml ——
   - 同步作业：source.table → target.table
   - 映射规格：source.table → target.table（fields 型配置）
   - 指标作业：规则表里每个表单 → crf_<表单>（规则表 xlsx 的「目标表」列）

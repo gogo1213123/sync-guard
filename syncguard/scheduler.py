@@ -1,7 +1,7 @@
 """获取层 · ETL 调度：按 cron 定时跑作业（架构图：获取层 → ETL 调度工具）。
 
 调度配置存 SYNCGUARD_HOME/scheduler.json（本地 JSON 文档，仓库外，和账号 / 连接档案同目录）；
-作业本身仍由 jobs/*.yaml 定义。
+作业本身仍由用户作业目录（SYNCGUARD_HOME/jobs）的 *.yaml 定义。
 
 cron = 5 段：分 时 日 月 周（0/7 = 周日），支持 `*`、`*/n`、`a-b`、`a,b`。
 后台循环在 run_web.py 启动时开一个 daemon 线程跑 loop()；设 SYNCGUARD_SCHEDULER=0 可关闭。

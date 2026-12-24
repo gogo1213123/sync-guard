@@ -7,7 +7,7 @@
       </div>
       <div class="toolbar">
         <el-select v-model="job" style="width: 340px" placeholder="选择作业" @change="onJobChange">
-          <el-option v-for="j in jobs" :key="j.id" :label="`${jobLabel(j.id)}（${j.id}）`" :value="j.id" />
+          <el-option v-for="j in jobs" :key="j.id" :label="jobOptionLabel(j)" :value="j.id" />
         </el-select>
         <el-button :loading="loading" @click="load">刷新</el-button>
       </div>
@@ -23,8 +23,8 @@
         <el-table-column label="作业" min-width="150">
           <template #default="{ row }">
             <div class="job-cell">
-              <b class="job-name" :title="jobLabel(row.job)">{{ runJobLabel(row.job) }}</b>
-              <span class="job-id mono" :title="row.job">{{ row.job }}</span>
+              <b class="job-name" :title="row.job">{{ runJobLabel(row.job) }}</b>
+              <span v-if="runJobLabel(row.job) !== row.job" class="job-id mono" :title="row.job">{{ row.job }}</span>
             </div>
           </template>
         </el-table-column>
@@ -148,6 +148,12 @@ const detail = ref<any>(null)
 const detailLoading = ref(false)
 const reconciling = ref(false)
 
+function jobOptionLabel(j: any): string {
+  const id = String(j?.id || '')
+  const label = jobLabel(id)
+  return label && label !== id ? `${label}（${id}）` : id
+}
+
 function runJobLabel(id?: string | null): string {
   const label = jobLabel(id)
   if (label !== id) return label
@@ -201,8 +207,7 @@ async function loadJobs() {
     if (!job.value && jobs.value.length) {
       const saved = localStorage.getItem('sg-runs-job')
       const hit = jobs.value.find((j: any) => j.id === saved)
-      const def = jobs.value.find((j: any) => j.id === 'outpatient_diag_pg')
-      job.value = hit ? hit.id : (def ? def.id : jobs.value[0].id)
+      job.value = hit ? hit.id : (jobs.value[0]?.id || '')
     }
   } catch (e: any) {
     warning.value = e.message

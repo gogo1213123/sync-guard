@@ -52,7 +52,7 @@
           </template>
         </el-table-column>
       </el-table>
-      <div v-else class="empty-tip">jobs/ 下没有同步作业。</div>
+      <div v-else class="empty-tip">当前用户作业目录下没有同步作业。</div>
     </el-card>
 
     <el-card shadow="never" style="margin-top: 14px">

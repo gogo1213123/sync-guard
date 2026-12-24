@@ -28,11 +28,17 @@ BUSINESS_COLUMNS = [
 ]
 
 
+def _index_stem(table: str) -> str:
+    """索引名里不能带点：schema.table -> schema_table。"""
+    return table.replace(".", "_")
+
+
 def source_ddl(table: str) -> list[str]:
+    stem = _index_stem(table)
     return [
         f"CREATE TABLE IF NOT EXISTS {table} ({BUSINESS_DDL}, UNIQUE(visit_id, diag_seq))",
-        f"CREATE INDEX IF NOT EXISTS ix_{table}_row_id ON {table}(row_id)",
-        f"CREATE INDEX IF NOT EXISTS ix_{table}_visit_time ON {table}(visit_time)",
+        f"CREATE INDEX IF NOT EXISTS ix_{stem}_row_id ON {table}(row_id)",
+        f"CREATE INDEX IF NOT EXISTS ix_{stem}_visit_time ON {table}(visit_time)",
     ]
 
 
@@ -49,11 +55,12 @@ def target_ddl(cfg: JobConfig) -> list[str]:
             "\n    _row_hash   TEXT    NOT NULL,"
             "\n    _loaded_at  TIMESTAMPTZ NOT NULL"
         )
+    stem = _index_stem(t)
     stmts = [f"CREATE TABLE IF NOT EXISTS {t} ({BUSINESS_DDL}{tech})"]
     if cfg.unique_key:
-        stmts.append(f"CREATE UNIQUE INDEX IF NOT EXISTS ux_{t}_bk ON {t}(visit_id, diag_seq)")
+        stmts.append(f"CREATE UNIQUE INDEX IF NOT EXISTS ux_{stem}_bk ON {t}(visit_id, diag_seq)")
     if cfg.tech_columns:
-        stmts.append(f"CREATE INDEX IF NOT EXISTS ix_{t}_batch ON {t}(_batch_id, _shard_no)")
+        stmts.append(f"CREATE INDEX IF NOT EXISTS ix_{stem}_batch ON {t}(_batch_id, _shard_no)")
     return stmts
 
 
@@ -163,7 +170,7 @@ CONTROL_COMMENTS = {
         "同步批次登记表：一次执行一行，记录状态与分片总数",
         {
             "batch_id": "批次号（主键）",
-            "job": "作业名，对应 jobs/*.yaml 中的 name",
+            "job": "作业名，对应用户作业目录 jobs/*.yaml 中的 name",
             "status": "批次状态：running / committed / failed / rolled_back",
             "started_at": "批次开始时间（timestamptz）",
             "finished_at": "批次结束时间（timestamptz），未结束时为空",
@@ -205,7 +212,7 @@ CONTROL_COMMENTS = {
         "数据质量规则结果：每条规则每批次一行（batch_id 为空串表示全表口径）",
         {
             "batch_id": "批次号；空串表示未绑定批次的整表检查",
-            "rule_id": "规则 ID，对应 jobs/*.yaml 里 quality.rules[].id",
+            "rule_id": "规则 ID，对应作业 YAML 里 quality.rules[].id",
             "status": "结论：PASS / WARN / FAIL（severity=warn 的失败降级为 WARN）",
             "checked_rows": "本次检查的行数",
             "failed_rows": "命中规则（不合规）的行数",
@@ -238,7 +245,7 @@ CONTROL_COMMENTS = {
     "ctl_indicator": (
         "指标开发状态表：每个指标作业每个表单一行（规则表 → 三件套 → 装载 → 校验）",
         {
-            "job": "指标作业名，对应 jobs/*.yaml 里的 name（kind: indicator）",
+            "job": "指标作业名，对应用户作业目录 jobs/*.yaml 里的 name（kind: indicator）",
             "form": "表单（模块）名，来自规则表「表单」列",
             "disease": "病种 = 规则表 sheet 名",
             "target_table": "目标表名，例如 crf_xuechanggui",
@@ -298,13 +305,24 @@ def target_comment_map(cfg: JobConfig) -> dict:
     return out
 
 
+def _comment_or_skip(db, sql: str) -> bool:
+    try:
+        db.execute(sql)
+        return True
+    except Exception as e:
+        # 表/视图可能由 DBA 预建，应用账号有读写权但不是属主；COMMENT 42501 不应阻断。
+        if getattr(e, "pgcode", None) == "42501":
+            return False
+        raise
+
+
 def apply_comments(db, mapping: dict) -> int:
-    """写入表与字段注释（PostgreSQL COMMENT ON）。"""
+    """写入表与字段注释（PostgreSQL COMMENT ON）；非属主表跳过无权限注释。"""
     count = 0
     for table, spec in mapping.items():
-        db.execute(f"COMMENT ON TABLE {table} IS {_lit(spec['table'])}")
-        count += 1
-        for col, text in spec["columns"].items():
-            db.execute(f"COMMENT ON COLUMN {table}.{col} IS {_lit(text)}")
+        if _comment_or_skip(db, f"COMMENT ON TABLE {table} IS {_lit(spec['table'])}"):
             count += 1
+        for col, text in spec["columns"].items():
+            if _comment_or_skip(db, f"COMMENT ON COLUMN {table}.{col} IS {_lit(text)}"):
+                count += 1
     return count

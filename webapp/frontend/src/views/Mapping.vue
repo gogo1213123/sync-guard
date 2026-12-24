@@ -62,7 +62,7 @@
     </el-card>
 
     <div v-else-if="!warning" class="empty-tip">
-      没有映射规格（jobs/*.yaml 里带 fields 的配置，示例：jobs/map_outpatient_diag.yaml）。
+      没有映射规格（用户作业目录中带 fields 的配置；示例见 examples/jobs/map_outpatient_diag.yaml）。
     </div>
 
     <el-dialog v-model="checksVisible" :title="`映射校验：${job}`" width="640px">
