@@ -135,32 +135,30 @@ A：工具解决"跑得动"，不解决"跑得对、崩了能收敛"。
 A：三点，按严重程度：原地 UPSERT 无法回滚被覆盖的旧值；L3/L4 全表扫描
 在亿级表上不可行；没有并发与增量水位线。
 
-## 7. 移植到 PostgreSQL 暴露的四个问题
+## 7. PostgreSQL 工程化踩坑
 
-SQLite 版全绿，换到 PG 18 立刻炸了四处。这四类问题在 SQLite 测试里**永远暴露不出来**：
+开发过程中在 PostgreSQL 18 上真跑并修过四类问题，都是只靠 mock 或内存库发现不了的：
 
 | 问题 | 现象 | 根因 |
 |---|---|---|
-| 没有设 `autocommit` | 建完表其他连接看不见，DDL 挂在隐式事务里 | psycopg2 默认 `autocommit=False`；SQLite 用 `isolation_level=None` 是自动提交 |
+| 没有设 `autocommit` | 建完表其他连接看不见，DDL 挂在隐式事务里 | psycopg2 默认 `autocommit=False` |
 | 空参数也传给 `execute` | `ILIKE '%UNIQUE%'` 报 `unsupported format character` | psycopg2 只要收到第二个参数就做 `%` 展开 |
-| 金额列用 `REAL` | 行指纹算错、对账假失败 | PG 的 `REAL` 是 4 字节浮点，精度损失；SQLite 的 REAL 是 8 字节 |
-| 用 `rowid` 删样本行 | 语法错误 | `rowid` 是 SQLite 专有的隐式列 |
+| 金额列用 `REAL` | 行指纹算错、对账假失败 | PG 的 `REAL` 是 4 字节浮点，精度损失 |
+| 依赖隐式 `rowid` | 语法错误 | PostgreSQL 没有隐式 rowid，必须按业务主键定位 |
 
 对应的修法：连接后显式 `autocommit = True`；参数为空时不传第二个参数；
-金额列改 `DOUBLE PRECISION`（两边都认）；删除样本行改成按业务主键删。
+金额列改 `DOUBLE PRECISION`（或 `NUMERIC`）；删除样本行改成按业务主键删。
 
-**面试价值**：这四条能直接回答"你怎么保证方案可移植"——不是靠单元测试，
+**面试价值**：这四条能直接回答"你怎么保证方案在目标库上可靠"——不是靠单元测试，
 而是靠**在真实目标库上跑一遍**。
 
 ## 8. 复现实验
 
 ```powershell
-python experiments/run_matrix.py                 # SQLite
-python experiments/run_matrix.py --backend pg    # PostgreSQL
+python experiments/run_matrix.py --backend pg    # PostgreSQL（需先设 PGPASSWORD）
 ```
 
-六个场景各跑一次，含真实进程强杀。结果在 `experiments/results/matrix.md`
-与 `matrix_pg.md`，两套数字完全一致。
+六个场景各跑一次，含真实进程强杀。结果在 `experiments/results/matrix_pg.md`。
 
 ---
 
@@ -189,7 +187,7 @@ v0.1 的 L3/L4 在客户端把两侧主键/哈希都收进 `Counter`，复杂度
 v0.2 改成：两侧都 `ORDER BY` 业务主键后流式读取，逐组归并比较。
 - 缺失 / 多出 / 重复键按组计数；
 - 同一键两侧都在时，比较该键下业务列指纹的多重集（`content_mismatch`）；
-- PG 的文本主键加 `COLLATE "C"`，与 SQLite 的 BINARY 字节序对齐，保证两侧归并顺序一致；
+- PG 的文本主键加 `COLLATE "C"`，保证两侧归并顺序一致；
 - PG 侧用 named cursor（`itersize=5000`），结果集留在服务端。
 
 主键含 NULL 时直接报错，不猜排序语义（当前 schema 全为 NOT NULL）。
@@ -197,8 +195,7 @@ v0.2 改成：两侧都 `ORDER BY` 业务主键后流式读取，逐组归并比
 ### 4.3 多进程分片抢占
 
 `ctl_shard` 增加 `worker` 列，抢占用一条 CAS：
-- PG：`SELECT ... ORDER BY shard_no LIMIT 1 FOR UPDATE SKIP LOCKED` + `UPDATE ... WHERE status='pending'`；
-- SQLite：`BEGIN IMMEDIATE` 把"查 + 改"串行化。
+- `SELECT ... ORDER BY shard_no LIMIT 1 FOR UPDATE SKIP LOCKED` + `UPDATE ... WHERE status='pending'`。
 
 父进程只建一次批次，子进程各自 `claim_shard` 直到抢不到为止。恢复时父进程先把未完成分片
 重置为 `pending`（`SHARDS_RESET` 审计事件），避免多个进程同时处理同一个残片。

@@ -6,7 +6,7 @@ r"""数据采集目录（DOCX）解析 → 结构化 spec → 建仓 DDL / 链�
 一张表 = 一个数据集，字段、类型、长度、必填、主键全在表格里。手工誊抄 500+ 字段
 既慢又容易错，所以这里把「文档 → spec → DDL」做成可复现的一条链：
 
-    DOCX ──parse_docx──> Catalog(Dataset, Field) ──to_ddl──> CREATE TABLE (pg/mysql/sqlite)
+    DOCX ──parse_docx──> Catalog(Dataset, Field) ──to_ddl──> CREATE TABLE (pg/mysql)
                                                  └─lineages──> 溯源链路骨架
 
 只依赖标准库（zipfile + ElementTree），不引入 python-docx。
@@ -306,10 +306,9 @@ _TYPES = {
               "dt": "timestamp", "d": "date", "q": '"'},
     "mysql": {"char": "varchar({n})", "text": "text", "num": "decimal({p},{s})", "num0": "decimal({p})",
               "dt": "datetime", "d": "date", "q": "`"},
-    "sqlite": {"char": "TEXT", "text": "TEXT", "num": "NUMERIC", "num0": "NUMERIC",
-               "dt": "TEXT", "d": "TEXT", "q": '"'},
+
 }
-_CHAR_LIMIT = {"pg": 4000, "mysql": 2000, "sqlite": 0}
+_CHAR_LIMIT = {"pg": 4000, "mysql": 2000}
 
 
 def _num_len(raw: str) -> tuple[int, int] | None:
@@ -365,7 +364,7 @@ def _lit(s: str) -> str:
 def dataset_ddl(ds: Dataset, dialect: str = "pg", schema: str = "", prefix: str = "ods_") -> str:
     """生成单表 CREATE TABLE（含主键与注释）。"""
     if dialect not in _TYPES:
-        raise ValueError(f"不支持的方言：{dialect}（pg/mysql/sqlite）")
+        raise ValueError(f"不支持的方言：{dialect}（pg/mysql）")
     table = ds.table if (not prefix or ds.table.startswith(prefix)) else f"{prefix}{ds.table}"
     full = f"{schema}.{table}" if schema else table
     lines = [f"-- {ds.title}" + (f"（{ds.section}）" if ds.section else "")]

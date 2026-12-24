@@ -22,7 +22,6 @@ from xml.etree import ElementTree as ET
 import yaml
 
 from syncguard import control
-from syncguard.config import _resolve_dsn
 from syncguard.db import Db
 
 NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
@@ -258,11 +257,11 @@ def load_indicator_job(path: str) -> IndicatorJob:
             path=path,
             name=str(raw["name"]),
             description=raw.get("description", ""),
-            source_dsn=_resolve_dsn(src["dsn"], base),
+            source_dsn=src["dsn"],
             source_table=src["table"],
             entity_column=src.get("entity_column", "empi"),
             time_column=src.get("time_column", "report_time"),
-            target_dsn=_resolve_dsn(tgt["dsn"], base),
+            target_dsn=tgt["dsn"],
             rules_file=os.path.normpath(os.path.join(base, rules["file"])),
             rules_sheet=rules["sheet"],
             key=list(raw.get("key") or [ENTITY_ALIAS, TIME_ALIAS]),
@@ -486,12 +485,12 @@ def do_scaffold(job: IndicatorJob, form: str) -> dict:
     return {"form": m.form, "status": "scaffolded", "artifacts": paths}
 
 
-def _sql_type(kind: str, dtype: str) -> str:
+def _sql_type(dtype: str) -> str:
     dt = (dtype or "").strip().lower()
     if dt in ("numeric", "number", "float", "decimal", "real"):
-        return "DOUBLE PRECISION" if kind == "postgres" else "REAL"
+        return "DOUBLE PRECISION"
     if dt in ("int", "integer", "bigint"):
-        return "BIGINT" if kind == "postgres" else "INTEGER"
+        return "BIGINT"
     return "TEXT"
 
 
@@ -506,7 +505,7 @@ def do_load(job: IndicatorJob, form: str) -> dict:
         cols = [ENTITY_ALIAS, TIME_ALIAS] + [f.code for f in m.enabled_fields]
         ddl = ", ".join(
             [f"{ENTITY_ALIAS} TEXT", f"{TIME_ALIAS} TEXT"] +
-            [f"{f.code} {_sql_type(tgt.kind, f.dtype)}" for f in m.enabled_fields])
+            [f"{f.code} {_sql_type(f.dtype)}" for f in m.enabled_fields])
         tgt.execute(f"DROP TABLE IF EXISTS {m.target_table}")
         tgt.execute(f"CREATE TABLE {m.target_table} ({ddl})")
         if rows:

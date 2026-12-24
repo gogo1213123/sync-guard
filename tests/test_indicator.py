@@ -1,4 +1,4 @@
-"""指标开发模块（syncguard/indicator.py）测试：自造 SQLite 数据，不依赖外部服务。"""
+"""指标开发模块（syncguard/indicator.py）测试：在 PostgreSQL 隔离 schema 中生成检验数据。"""
 import os
 import shutil
 import uuid
@@ -12,19 +12,19 @@ from syncguard.simulator import generate_lab_report
 
 PROJECT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RULES = os.path.join(PROJECT, "rules", "demo_gcp_rules.xlsx")
-TMP = os.path.join(PROJECT, "_tmp", "indicator")
+TMP = os.path.join(PROJECT, "_tmp", "tests")
 
 
 @pytest.fixture()
-def job():
-    d = os.path.join(TMP, uuid.uuid4().hex[:8])
+def job(pg_src_dsn, pg_dst_dsn):
+    d = os.path.join(TMP, "indicator_" + uuid.uuid4().hex[:8])
     os.makedirs(d, exist_ok=True)
     cfg = {
         "name": "indicator_t",
         "kind": "indicator",
-        "source": {"dsn": f"sqlite:///{d}/src.db", "table": "src_lab_report",
+        "source": {"dsn": pg_src_dsn, "table": "src_lab_report",
                    "entity_column": "empi", "time_column": "report_time"},
-        "target": {"dsn": f"sqlite:///{d}/tgt.db"},
+        "target": {"dsn": pg_dst_dsn},
         "rules": {"file": RULES, "sheet": "演示病种"},
         "key": ["vid", "jcsj"],
         "run_dir": os.path.join(d, "runs"),
@@ -34,8 +34,11 @@ def job():
         yaml.safe_dump(cfg, f, allow_unicode=True, sort_keys=False)
     j = ind.load_indicator_job(path)
     src = Db(j.source_dsn)
-    generate_lab_report(src, j.source_table, 150, seed=7)
-    src.close()
+    try:
+        src.execute(f"DROP TABLE IF EXISTS {j.source_table}")
+        generate_lab_report(src, j.source_table, 150, seed=7)
+    finally:
+        src.close()
     yield j
     shutil.rmtree(d, ignore_errors=True)
 
@@ -56,11 +59,14 @@ def test_scaffold_artifacts(job):
     art = r["artifacts"]
     for k in ("probe", "extract", "plan"):
         assert os.path.exists(art[k])
-    ext = open(art["extract"], encoding="utf-8").read()
+    with open(art["extract"], encoding="utf-8") as f:
+        ext = f.read()
     assert "MAX(CASE WHEN" in ext and "血红蛋白测定" in ext and "AS hgb" in ext
-    probe = open(art["probe"], encoding="utf-8").read()
+    with open(art["probe"], encoding="utf-8") as f:
+        probe = f.read()
     assert "Q0" in probe and "血红蛋白测定" in probe and "Q2.hgb" in probe
-    plan = open(art["plan"], encoding="utf-8").read()
+    with open(art["plan"], encoding="utf-8") as f:
+        plan = f.read()
     assert "规则行" in plan and "未覆盖项" in plan and "note" in plan
 
 
@@ -79,10 +85,12 @@ def test_load_and_verify_pass(job):
 def test_verify_detects_bad_data(job):
     ind.do_load(job, "血常规")
     tgt = Db(job.target_dsn)
-    tgt.execute("UPDATE crf_xuechanggui SET hgb = NULL")
-    tgt.execute("INSERT INTO crf_xuechanggui(vid, jcsj, hgb, wbc, plt) "
-                "SELECT vid, jcsj, hgb, wbc, plt FROM crf_xuechanggui LIMIT 1")
-    tgt.close()
+    try:
+        tgt.execute("UPDATE crf_xuechanggui SET hgb = NULL")
+        tgt.execute("INSERT INTO crf_xuechanggui(vid, jcsj, hgb, wbc, plt) "
+                    "SELECT vid, jcsj, hgb, wbc, plt FROM crf_xuechanggui LIMIT 1")
+    finally:
+        tgt.close()
     v = ind.do_verify(job, "血常规")
     assert v["passed"] is False
     assert v["status"] == "failed"

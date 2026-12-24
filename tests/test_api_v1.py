@@ -1,9 +1,11 @@
-"""v1 API 测试。"""
+"""v1 API 测试（PostgreSQL 隔离 schema sg_test）。"""
 import os
 import shutil
 import uuid
+from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
 import pytest
+import yaml
 
 from syncguard import auth
 
@@ -11,18 +13,80 @@ PROJECT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TMP = os.path.join(PROJECT, "_tmp", "api")
 
 
+def _split_dsn_password(dsn):
+    """把 DSN 里的密码拆出来：连接档案不落盘密码，查询 API 在请求中临时传入。"""
+    u = urlsplit(dsn)
+    if u.password is None:
+        return dsn, None
+    user = quote(unquote(u.username or ""), safe="")
+    host = u.hostname or ""
+    netloc = f"{user}@{host}" + (f":{u.port}" if u.port else "")
+    clean = urlunsplit((u.scheme, netloc, u.path, u.query, u.fragment))
+    return clean, unquote(u.password)
+
+
+def _body_with_password(body, password):
+    if password:
+        body = dict(body)
+        body["password"] = password
+    return body
+
+
+def _publish_job(cfg, jobs_dir):
+    """把 make_job 生成的 YAML 复制到临时 jobs 目录，供 API 按名称查找。"""
+    os.makedirs(jobs_dir, exist_ok=True)
+    dst = os.path.join(jobs_dir, f"{cfg.name}.yaml")
+    if os.path.abspath(dst) != os.path.abspath(cfg.path):
+        shutil.copy(cfg.path, dst)
+    return jobs_dir
+
+
 @pytest.fixture()
-def client(monkeypatch):
+def workdir():
+    d = os.path.join(TMP, uuid.uuid4().hex[:8])
+    os.makedirs(d, exist_ok=True)
+    yield d
+    shutil.rmtree(d, ignore_errors=True)
+
+
+@pytest.fixture()
+def schema(pg_src_dsn):
+    """测试 DSN 实际生效的 schema（默认 sg_test，可由环境变量覆盖）。"""
+    from syncguard.db import Db
+
+    db = Db(pg_src_dsn)
+    try:
+        return db.scalar("SELECT current_schema()")
+    finally:
+        db.close()
+
+
+@pytest.fixture()
+def client(monkeypatch, make_job):
     pytest.importorskip("fastapi.testclient")
     pytest.importorskip("httpx")
     d = os.path.join(TMP, uuid.uuid4().hex[:8])
-    os.makedirs(d, exist_ok=True)
+    jobs_dir = os.path.join(d, "jobs")
+    os.makedirs(jobs_dir, exist_ok=True)
     monkeypatch.setenv("SYNCGUARD_HOME", d)
-    monkeypatch.setenv("SYNCGUARD_JOB", os.path.join(PROJECT, "jobs", "outpatient_diag_pg.yaml"))
+
+    cfg = make_job(name="api_default", rows=50, shard_size=25, page_size=25)
+    job_path = os.path.join(jobs_dir, "api_default.yaml")
+    shutil.copy(cfg.path, job_path)
+    monkeypatch.setenv("SYNCGUARD_JOB", job_path)
+
     from fastapi.testclient import TestClient
+    from webapp import api_tasks, api_v1
     from webapp.app import app
+
+    monkeypatch.setattr(api_v1, "JOBS_DIR", jobs_dir)
+    monkeypatch.setattr(api_tasks, "JOBS_DIR", jobs_dir)
+    api_v1._DB_SESSIONS.clear()
     yield TestClient(app, follow_redirects=False)
+    api_v1._DB_SESSIONS.clear()
     shutil.rmtree(d, ignore_errors=True)
+
+
 
 
 def _user(name="admin", pwd="secret123", role="admin"):
@@ -74,13 +138,13 @@ def test_connections_list_masks_password(client):
     items = r.json()["items"]
     assert items
     assert all("password" not in k for it in items for k in it)
-    assert not any("@" in it["dsn"] and ":***@" in it["dsn"] and "demo" not in it["name"] for it in items) or True
+    assert any(it["name"] == "demo_pg_src" for it in items)
 
 
 def test_create_connection_requires_admin(client):
     _login(client, "op1", "secret123", "operator")
     r = client.post("/api/v1/connections",
-                    json={"name": "x", "dsn": "sqlite:///D:/tmp/x.db"},
+                    json={"name": "x", "dsn": "postgresql://u@127.0.0.1:5432/db"},
                     headers={"X-CSRF-Token": _csrf(client)})
     assert r.status_code == 403
 
@@ -107,17 +171,24 @@ def test_create_connection_rejects_password_in_dsn(client):
 def test_write_requires_csrf(client):
     _login(client)
     r = client.post("/api/v1/connections",
-                    json={"name": "no_csrf", "dsn": "sqlite:///D:/tmp/y.db"})
+                    json={"name": "no_csrf", "dsn": "postgresql://u@127.0.0.1:5432/db"})
     assert r.status_code == 403
 
 
 def test_jobs_list(client):
     _login(client)
+    from webapp import api_v1
+    with open(os.path.join(api_v1.JOBS_DIR, "map_demo.yaml"), "w",
+              encoding="utf-8", newline="\n") as f:
+        yaml.safe_dump({"name": "map_demo", "fields": [{"from": "a", "to": "b"}]},
+                       f, allow_unicode=True, sort_keys=False)
     r = client.get("/api/v1/jobs")
     assert r.status_code == 200
-    ids = {it["id"] for it in r.json()["items"]}
-    assert "outpatient_diag_pg" in ids
-    assert any(it["type"] == "mapping" for it in r.json()["items"])
+    items = r.json()["items"]
+    ids = {it["id"] for it in items}
+    assert "api_default" in ids
+    assert any(it["id"] == "api_default" and it["type"] == "sync" for it in items)
+    assert any(it["id"] == "map_demo" and it["type"] == "mapping" for it in items)
 
 
 def test_preflight_as_operator(client, monkeypatch, make_job):
@@ -131,8 +202,7 @@ def test_preflight_as_operator(client, monkeypatch, make_job):
     db = Db(cfg.source_dsn)
     generate(db, cfg.source_table, 50)
     db.close()
-    jobs_dir = os.path.dirname(cfg.run_dir)
-    shutil.copy(cfg.path, os.path.join(jobs_dir, "pf_api.yaml"))
+    jobs_dir = _publish_job(cfg, os.path.dirname(cfg.run_dir))
     monkeypatch.setattr(api_v1, "JOBS_DIR", jobs_dir)
 
     _login(client, "op2", "secret123", "operator")
@@ -144,7 +214,7 @@ def test_preflight_as_operator(client, monkeypatch, make_job):
 
 def test_run_forbidden_for_viewer(client):
     _login(client, "vw1", "secret123", "viewer")
-    r = client.post("/api/v1/jobs/outpatient_diag_pg/run",
+    r = client.post("/api/v1/jobs/api_default/run",
                     headers={"X-CSRF-Token": _csrf(client)})
     assert r.status_code == 403
 
@@ -197,6 +267,30 @@ def test_probe_requires_operator(client):
     assert r.status_code == 403
 
 
+def test_connection_test_endpoint(client, pg_src_dsn):
+    """已保存连接测试：operator+ 可连，viewer 403；DSN 密码只在请求时临时传入。"""
+    clean_dsn, password = _split_dsn_password(pg_src_dsn)
+    _login(client)
+    h = {"X-CSRF-Token": _csrf(client)}
+    r = client.post("/api/v1/connections", json={"name": "pg_live", "dsn": clean_dsn},
+                    headers=h)
+    assert r.status_code == 201, r.text
+
+    _login(client, "op_conn", "secret123", "operator")
+    h = {"X-CSRF-Token": _csrf(client)}
+    r = client.post("/api/v1/connections/pg_live/test",
+                    json=_body_with_password({}, password), headers=h)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["ok"] is True and body["dialect"] == "postgres"
+
+    _login(client, "vw_conn", "secret123", "viewer")
+    r = client.post("/api/v1/connections/pg_live/test",
+                    json=_body_with_password({}, password),
+                    headers={"X-CSRF-Token": _csrf(client)})
+    assert r.status_code == 403
+
+
 def test_create_connection_from_fields(client):
     _login(client)
     body = {"name": "pg_fields", "type": "postgres", "host": "127.0.0.1",
@@ -236,7 +330,7 @@ def test_delete_local_connection_ok(client):
     """本机档案照旧可删。"""
     _login(client)
     r = client.post("/api/v1/connections",
-                    json={"name": "tmp_local", "dsn": "sqlite:///D:/tmp/tmp_local.db"},
+                    json={"name": "tmp_local", "dsn": "postgresql://u@127.0.0.1:5432/tmp_local"},
                     headers={"X-CSRF-Token": _csrf(client)})
     assert r.status_code == 201, r.text
     r2 = client.delete("/api/v1/connections/tmp_local",
@@ -247,56 +341,63 @@ def test_delete_local_connection_ok(client):
         cs.find("tmp_local")
 
 
+def _make_query_conn(client, pg_src_dsn, name="q_pg"):
+    """在测试 schema 建 t_demo，并把无密码 DSN 登记成 local 连接档案。"""
+    from syncguard.db import Db
 
-def _make_sqlite_conn(client, name="q_sqlite"):
-    """建一个带数据的临时 SQLite 库，并登记成连接档案（local）。"""
-    import sqlite3
-    d = os.path.join(TMP, uuid.uuid4().hex[:8])
-    os.makedirs(d, exist_ok=True)
-    path = os.path.join(d, "q.db")
-    conn = sqlite3.connect(path)
-    conn.execute("CREATE TABLE t_demo (id INTEGER PRIMARY KEY, name TEXT)")
-    conn.executemany("INSERT INTO t_demo VALUES (?,?)", [(1, "甲"), (2, "乙")])
-    conn.commit()
-    conn.close()
+    clean_dsn, password = _split_dsn_password(pg_src_dsn)
+    db = Db(pg_src_dsn)
+    try:
+        db.execute("CREATE TABLE t_demo (id INTEGER PRIMARY KEY, name TEXT)")
+        db.bulk_write("INSERT INTO t_demo (id, name)", "", 2, [(1, "甲"), (2, "乙")])
+    finally:
+        db.close()
     r = client.post("/api/v1/connections",
-                    json={"name": name, "dsn": f"sqlite:///{path}"},
+                    json={"name": name, "dsn": clean_dsn},
                     headers={"X-CSRF-Token": _csrf(client)})
     assert r.status_code == 201, r.text
-    return name
+    return name, password
 
 
 def test_query_requires_login(client):
-    r = client.post("/api/v1/query/tables", json={"connection": "demo_pg_src"})
+    r = client.post("/api/v1/query/tables", json={"connection": "no_such_conn"})
     assert r.status_code == 401
 
 
 def test_query_requires_csrf(client):
     _login(client)
-    r = client.post("/api/v1/query/tables", json={"connection": "demo_pg_src"})
+    r = client.post("/api/v1/query/tables", json={"connection": "no_such_conn"})
     assert r.status_code == 403
 
 
-def test_query_tables_columns_rows(client):
+def test_query_tables_columns_rows(client, pg_src_dsn, schema):
     _login(client)
-    name = _make_sqlite_conn(client)
+    name, password = _make_query_conn(client, pg_src_dsn)
     h = {"X-CSRF-Token": _csrf(client)}
+    table = f"{schema}.t_demo"
 
-    r = client.post("/api/v1/query/tables", json={"connection": name}, headers=h)
+    r = client.post("/api/v1/query/tables",
+                    json=_body_with_password({"connection": name}, password), headers=h)
     assert r.status_code == 200, r.text
-    assert [t["display"] for t in r.json()["items"]] == ["t_demo"]
+    items = r.json()["items"]
+    assert [t["display"] for t in items if t["schema"] == schema] == [table]
 
-    r = client.post("/api/v1/query/columns", json={"connection": name, "table": "t_demo"}, headers=h)
+    r = client.post("/api/v1/query/columns",
+                    json=_body_with_password({"connection": name, "table": table}, password),
+                    headers=h)
     assert r.status_code == 200, r.text
+    assert r.json()["table"] == table
     assert [c["name"] for c in r.json()["columns"]] == ["id", "name"]
 
     r = client.post("/api/v1/query/rows",
-                    json={"connection": name, "table": "t_demo", "fields": ["name"], "limit": 10},
+                    json=_body_with_password(
+                        {"connection": name, "table": table, "fields": ["name"], "limit": 10},
+                        password),
                     headers=h)
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["columns"] == ["name"]
-    assert body["rows"] == [["甲"], ["乙"]]
+    assert {row[0] for row in body["rows"]} == {"甲", "乙"}
     assert body["row_count"] == 2
 
 
@@ -307,65 +408,50 @@ def test_query_unknown_connection_404(client):
     assert r.status_code == 404
 
 
-def test_query_unknown_table_404(client):
+def test_query_unknown_table_404(client, pg_src_dsn):
     _login(client)
-    name = _make_sqlite_conn(client)
+    name, password = _make_query_conn(client, pg_src_dsn)
+    missing = "nope_" + uuid.uuid4().hex[:8]
     r = client.post("/api/v1/query/rows",
-                    json={"connection": name, "table": "nope"},
+                    json=_body_with_password({"connection": name, "table": missing}, password),
                     headers={"X-CSRF-Token": _csrf(client)})
     assert r.status_code == 404
 
 
-def test_query_allows_viewer(client):
+def test_query_allows_viewer(client, pg_src_dsn):
     """查询是只读操作，viewer 也能用。"""
     _login(client)
-    name = _make_sqlite_conn(client)
+    name, password = _make_query_conn(client, pg_src_dsn)
     client.post("/api/v1/auth/logout", headers={"X-CSRF-Token": _csrf(client)})
     _login(client, "v1", "secret123", "viewer")
-    r = client.post("/api/v1/query/tables", json={"connection": name},
+    r = client.post("/api/v1/query/tables",
+                    json=_body_with_password({"connection": name}, password),
                     headers={"X-CSRF-Token": _csrf(client)})
     assert r.status_code == 200, r.text
 
 
-
-def _make_run_job(name="api_run"):
-    """临时 jobs 目录下的 SQLite 作业 + 一条已提交批次（只给 /runs 接口用）。"""
-    import yaml
+def _make_run_job(make_job):
+    """临时 PG 作业 + 一条已提交批次（只给 /runs 接口用）。"""
     from syncguard import control
     from syncguard.db import Db
 
-    d = os.path.join(TMP, uuid.uuid4().hex[:8])
-    jobs_dir = os.path.join(d, "jobs")
-    os.makedirs(jobs_dir, exist_ok=True)
-    tgt = os.path.join(d, "tgt.db")
-    cfg = {
-        "name": name,
-        "source": {"dsn": f"sqlite:///{os.path.join(d, 'src.db')}", "table": "s"},
-        "target": {"dsn": f"sqlite:///{tgt}", "table": "t"},
-        "key": ["id"],
-        "columns": ["id", "name"],
-        "shard": {"column": "id", "size": 10},
-        "page": {"size": 10, "mode": "keyset"},
-        "write": {"mode": "upsert", "unique_key": True, "tech_columns": True, "empty_source": "abort"},
-        "commit": {"mode": "per_shard"},
-        "run_dir": os.path.join(d, "runs"),
-    }
-    with open(os.path.join(jobs_dir, f"{name}.yaml"), "w", encoding="utf-8") as f:
-        yaml.safe_dump(cfg, f, allow_unicode=True, sort_keys=False)
-
-    db = Db(f"sqlite:///{tgt}")
-    control.ensure_control(db)
-    bid = control.create_batch(db, name, [{"shard_no": 0, "lo": 1, "hi": 10}], {})
-    control.set_batch_status(db, bid, "committed")
-    db.close()
-    return name, bid, jobs_dir
+    cfg = make_job(name="api_run")
+    jobs_dir = _publish_job(cfg, os.path.dirname(cfg.run_dir))
+    tgt = Db(cfg.target_dsn)
+    try:
+        control.ensure_control(tgt)
+        bid = control.create_batch(tgt, cfg.name, [{"shard_no": 0, "lo": 1, "hi": 10}], {})
+        control.set_batch_status(tgt, bid, "committed")
+    finally:
+        tgt.close()
+    return cfg.name, bid, jobs_dir
 
 
-def test_runs_job_param_and_detail(client, monkeypatch):
+def test_runs_job_param_and_detail(client, monkeypatch, make_job):
     """v0.7.8：/runs 支持按作业查；不再只认默认作业。"""
     from webapp import api_v1
     _login(client)
-    name, bid, jobs_dir = _make_run_job()
+    name, bid, jobs_dir = _make_run_job(make_job)
     monkeypatch.setattr(api_v1, "JOBS_DIR", jobs_dir)
 
     r = client.get(f"/api/v1/runs?job={name}")
@@ -399,8 +485,7 @@ def test_validation_error_unified_json(client):
 
 def test_runs_reconcile_endpoint(client, make_job, monkeypatch):
     """在真跑出来的批次上点「立即对账」：viewer 403，operator 200 且四层 PASS。"""
-    import shutil
-    from syncguard import engine, control
+    from syncguard import engine
     from syncguard.db import Db
     from syncguard.simulator import generate
     from webapp import api_v1
@@ -413,8 +498,7 @@ def test_runs_reconcile_endpoint(client, make_job, monkeypatch):
     stats = engine.run(cfg, log=lambda *a, **k: None)
     bid = stats["batch_id"]
 
-    jobs_dir = os.path.dirname(cfg.run_dir)
-    shutil.copy(os.path.join(jobs_dir, "job.yaml"), os.path.join(jobs_dir, "rec_api.yaml"))
+    jobs_dir = _publish_job(cfg, os.path.dirname(cfg.run_dir))
     monkeypatch.setattr(api_v1, "JOBS_DIR", jobs_dir)
 
     _login(client, "v_rec", "secret123", "viewer")
@@ -431,37 +515,39 @@ def test_runs_reconcile_endpoint(client, make_job, monkeypatch):
     r = client.get(f"/api/v1/runs/{bid}?job=rec_api")
     assert len(r.json()["recon"]) == 4
 
-def _make_indicator_job():
-    """临时指标作业：临时 sqlite + 仓库里的演示规则表。"""
-    import yaml
-    d = os.path.join(TMP, uuid.uuid4().hex[:8])
-    jobs_dir = os.path.join(d, "jobs")
+def _make_indicator_job(workdir, pg_src_dsn, pg_dst_dsn):
+    """临时指标作业：测试 schema 的 PG 源 / 目标 + 仓库里的演示规则表。"""
+    from syncguard.db import Db
+    from syncguard.simulator import generate_lab_report
+
+    jobs_dir = os.path.join(workdir, "jobs")
     os.makedirs(jobs_dir, exist_ok=True)
+    src = Db(pg_src_dsn)
+    try:
+        generate_lab_report(src, "src_lab_report", 80, seed=3)
+    finally:
+        src.close()
     cfg = {
         "name": "ind_api",
         "kind": "indicator",
-        "source": {"dsn": f"sqlite:///{d}/src.db", "table": "src_lab_report",
+        "source": {"dsn": pg_src_dsn, "table": "src_lab_report",
                    "entity_column": "empi", "time_column": "report_time"},
-        "target": {"dsn": f"sqlite:///{d}/tgt.db"},
+        "target": {"dsn": pg_dst_dsn},
         "rules": {"file": os.path.join(PROJECT, "rules", "demo_gcp_rules.xlsx"),
                   "sheet": "演示病种"},
         "key": ["vid", "jcsj"],
-        "run_dir": os.path.join(d, "runs"),
+        "run_dir": os.path.join(workdir, "runs"),
     }
-    with open(os.path.join(jobs_dir, "ind_api.yaml"), "w", encoding="utf-8") as f:
+    with open(os.path.join(jobs_dir, "ind_api.yaml"), "w",
+              encoding="utf-8", newline="\n") as f:
         yaml.safe_dump(cfg, f, allow_unicode=True, sort_keys=False)
-    from syncguard.db import Db
-    from syncguard.simulator import generate_lab_report
-    src = Db(f"sqlite:///{d}/src.db")
-    generate_lab_report(src, "src_lab_report", 80, seed=3)
-    src.close()
     return "ind_api", jobs_dir
 
 
-def test_indicators_api_flow(client, monkeypatch):
+def test_indicators_api_flow(client, monkeypatch, workdir, pg_src_dsn, pg_dst_dsn):
     from webapp import api_v1
     _login(client, "op_ind", "secret123", "operator")
-    name, jobs_dir = _make_indicator_job()
+    name, jobs_dir = _make_indicator_job(workdir, pg_src_dsn, pg_dst_dsn)
     monkeypatch.setattr(api_v1, "JOBS_DIR", jobs_dir)
     h = {"X-CSRF-Token": _csrf(client)}
 
@@ -487,9 +573,10 @@ def test_indicators_api_flow(client, monkeypatch):
     assert any(c["check"].startswith("非空率") for c in d["checks"])
 
 
-def test_indicators_requires_operator_for_writes(client, monkeypatch):
+def test_indicators_requires_operator_for_writes(client, monkeypatch, workdir,
+                                                pg_src_dsn, pg_dst_dsn):
     from webapp import api_v1
-    name, jobs_dir = _make_indicator_job()
+    name, jobs_dir = _make_indicator_job(workdir, pg_src_dsn, pg_dst_dsn)
     monkeypatch.setattr(api_v1, "JOBS_DIR", jobs_dir)
     _login(client, "v_ind", "secret123", "viewer")
     h = {"X-CSRF-Token": _csrf(client)}
@@ -499,52 +586,61 @@ def test_indicators_requires_operator_for_writes(client, monkeypatch):
 
 
 
-def test_query_rows_with_filters(client):
+def test_query_rows_with_filters(client, pg_src_dsn, schema):
     _login(client)
-    name = _make_sqlite_conn(client)
+    name, password = _make_query_conn(client, pg_src_dsn)
+    table = f"{schema}.t_demo"
     h = {"X-CSRF-Token": _csrf(client)}
 
     r = client.post("/api/v1/query/rows",
-                    json={"connection": name, "table": "t_demo", "fields": ["id", "name"],
-                          "limit": 10, "filters": [{"field": "id", "op": "=", "value": "2"}]},
+                    json=_body_with_password(
+                        {"connection": name, "table": table, "fields": ["id", "name"],
+                         "limit": 10,
+                         "filters": [{"field": "id", "op": "=", "value": "2"}]},
+                        password),
                     headers=h)
     assert r.status_code == 200, r.text
     assert r.json()["rows"] == [[2, "乙"]]
 
     r = client.post("/api/v1/query/rows",
-                    json={"connection": name, "table": "t_demo",
-                          "filters": [{"field": "name", "op": "contains", "value": "甲"}]},
+                    json=_body_with_password(
+                        {"connection": name, "table": table,
+                         "filters": [{"field": "name", "op": "contains", "value": "甲"}]},
+                        password),
                     headers=h)
     assert r.status_code == 200, r.text
     assert r.json()["rows"] == [[1, "甲"]]
 
     r = client.post("/api/v1/query/rows",
-                    json={"connection": name, "table": "t_demo",
-                          "filters": [{"field": "nope", "op": "=", "value": "1"}]},
+                    json=_body_with_password(
+                        {"connection": name, "table": table,
+                         "filters": [{"field": "nope", "op": "=", "value": "1"}]},
+                        password),
                     headers=h)
     assert r.status_code == 422
 
 
-
-def test_query_login_session_persists(client):
+def test_query_login_session_persists(client, pg_src_dsn, schema):
     """数据库登录态放在服务端内存会话：登录一次，后面的请求不用再带密码。"""
     from webapp import api_v1
     api_v1._DB_SESSIONS.clear()
     _login(client)
-    name = _make_sqlite_conn(client)
+    name, password = _make_query_conn(client, pg_src_dsn)
+    table = f"{schema}.t_demo"
     h = {"X-CSRF-Token": _csrf(client)}
 
-    r = client.post("/api/v1/query/login", json={"connection": name}, headers=h)
+    r = client.post("/api/v1/query/login",
+                    json=_body_with_password({"connection": name}, password), headers=h)
     assert r.status_code == 200, r.text
-    assert [t["display"] for t in r.json()["items"]] == ["t_demo"]
+    assert table in [t["display"] for t in r.json()["items"]]
 
     assert client.get("/api/v1/query/session").json()["connection"] == name
 
-    # 不带 password 也能查
+    # 不带 password 也能查（服务端内存会话已保存口令）
     r = client.post("/api/v1/query/rows",
-                    json={"connection": name, "table": "t_demo", "fields": ["id"]}, headers=h)
+                    json={"connection": name, "table": table, "fields": ["id"]}, headers=h)
     assert r.status_code == 200, r.text
-    assert r.json()["rows"] == [[1], [2]]
+    assert sorted(row[0] for row in r.json()["rows"]) == [1, 2]
 
     # 断开后会话清空
     r = client.post("/api/v1/query/logout", headers=h)
@@ -552,13 +648,14 @@ def test_query_login_session_persists(client):
     assert client.get("/api/v1/query/session").json()["connection"] is None
 
 
-def test_query_session_cleared_on_web_logout(client):
+def test_query_session_cleared_on_web_logout(client, pg_src_dsn):
     from webapp import api_v1
     api_v1._DB_SESSIONS.clear()
     _login(client)
-    name = _make_sqlite_conn(client)
+    name, password = _make_query_conn(client, pg_src_dsn)
     h = {"X-CSRF-Token": _csrf(client)}
-    client.post("/api/v1/query/login", json={"connection": name}, headers=h)
+    client.post("/api/v1/query/login",
+                json=_body_with_password({"connection": name}, password), headers=h)
     assert client.get("/api/v1/query/session").json()["connection"] == name
 
     client.post("/api/v1/auth/logout", headers=h)
@@ -569,7 +666,6 @@ def test_query_session_cleared_on_web_logout(client):
 
 def test_quality_api(client, make_job, monkeypatch):
     """数据质量接口：规则来自作业配置，结果来自 ctl_quality（全表口径）。"""
-    import yaml
     from syncguard import engine
     from syncguard.config import load_job
     from syncguard.db import Db
@@ -594,8 +690,7 @@ def test_quality_api(client, make_job, monkeypatch):
     db.close()
     engine.run(cfg, log=lambda *a, **k: None)
 
-    jobs_dir = os.path.dirname(cfg.run_dir)
-    shutil.copy(cfg.path, os.path.join(jobs_dir, "qual_api.yaml"))
+    jobs_dir = _publish_job(cfg, os.path.dirname(cfg.run_dir))
     monkeypatch.setattr(api_v1, "JOBS_DIR", jobs_dir)
 
     _login(client, "op_q", "secret123", "operator")
@@ -616,7 +711,7 @@ def test_quality_api(client, make_job, monkeypatch):
 
 
 def test_standards_api(client, make_job, monkeypatch):
-    """数据标准接口：码表 / 字段标准校验 / 码值明细 / 标准视图（SQLite 跳过）。"""
+    """数据标准接口：码表 / 字段标准校验 / 码值明细 / 标准视图。"""
     from syncguard import engine
     from syncguard.db import Db
     from syncguard.simulator import generate
@@ -629,8 +724,7 @@ def test_standards_api(client, make_job, monkeypatch):
     db.close()
     engine.run(cfg, log=lambda *a, **k: None)
 
-    jobs_dir = os.path.dirname(cfg.run_dir)
-    shutil.copy(cfg.path, os.path.join(jobs_dir, "std_api.yaml"))
+    jobs_dir = _publish_job(cfg, os.path.dirname(cfg.run_dir))
     monkeypatch.setattr(api_v1, "JOBS_DIR", jobs_dir)
 
     _login(client, "op_s", "secret123", "operator")
@@ -656,7 +750,12 @@ def test_standards_api(client, make_job, monkeypatch):
     assert r.status_code == 200 and len(r.json()["items"]) == 4
 
     r = client.post("/api/v1/standards/view?job=std_api", headers=h)
-    assert r.status_code == 200 and r.json()["ok"] is False   # SQLite 不支持视图
+    assert r.status_code == 200 and r.json()["ok"] is True
+    tgt = Db(cfg.target_dsn)
+    try:
+        assert tgt.scalar("SELECT COUNT(*) FROM v_dwd_visit_diag_std") == 100
+    finally:
+        tgt.close()
 
 
 def test_quality_standards_require_operator(client):
@@ -668,36 +767,37 @@ def test_quality_standards_require_operator(client):
 
 
 
-def _make_mapping_job():
-    """临时映射规格（sqlite 源 / 目标）+ 已写入的 GENDER 码表。"""
-    import yaml
+def _make_mapping_job(workdir, pg_src_dsn, pg_dst_dsn):
+    """临时映射规格（PG 测试 schema）+ 已写入的 GENDER 码表。"""
     from syncguard import standards as std_mod
     from syncguard.db import Db
 
-    d = os.path.join(TMP, uuid.uuid4().hex[:8])
-    jobs_dir = os.path.join(d, "jobs")
+    jobs_dir = os.path.join(workdir, "jobs")
     os.makedirs(jobs_dir, exist_ok=True)
-    src_db = os.path.join(d, "src.db")
-    tgt_db = os.path.join(d, "tgt.db")
+    src = Db(pg_src_dsn)
+    try:
+        src.execute("CREATE TABLE t_src (row_id INTEGER, id INTEGER, name TEXT, gender TEXT)")
+        src.bulk_write("INSERT INTO t_src (row_id, id, name, gender)", "", 4,
+                       [(1, 1, "张三", "1"), (2, 2, "李四", "2")])
+    finally:
+        src.close()
 
-    db = Db(f"sqlite:///{src_db}")
-    db.execute("CREATE TABLE t_src (row_id INTEGER, id INTEGER, name TEXT, gender TEXT)")
-    db.bulk_write("INSERT INTO t_src (row_id, id, name, gender)", "", 4,
-                  [(1, 1, "张三", "1"), (2, 2, "李四", "2")])
-    db.close()
+    tgt = Db(pg_dst_dsn)
+    try:
+        std_mod.seed_standards(tgt)
+    finally:
+        tgt.close()
 
-    tgt = Db(f"sqlite:///{tgt_db}")
-    std_mod.seed_standards(tgt)
-    tgt.close()
-
+    run_dir = os.path.join(workdir, "runs_map")
+    os.makedirs(run_dir, exist_ok=True)
     spec = {
         "name": "map_api",
-        "source": {"dsn": f"sqlite:///{src_db}", "table": "t_src"},
-        "target": {"dsn": f"sqlite:///{tgt_db}", "table": "t_dst"},
+        "source": {"dsn": pg_src_dsn, "table": "t_src"},
+        "target": {"dsn": pg_dst_dsn, "table": "t_dst"},
         "key": ["id"],
         "shard": {"column": "row_id", "size": 10},
         "page": {"size": 10},
-        "run_dir": os.path.join(d, "runs_map"),
+        "run_dir": run_dir,
         "fields": [
             {"target": "id", "source": "id", "type": "integer", "not_null": True},
             {"target": "name", "source": "name", "type": "text"},
@@ -705,30 +805,71 @@ def _make_mapping_job():
             {"target": "src_system", "const": "outpatient", "type": "text"},
         ],
     }
-    with open(os.path.join(jobs_dir, "map_api.yaml"), "w", encoding="utf-8") as f:
+    with open(os.path.join(jobs_dir, "map_api.yaml"), "w",
+              encoding="utf-8", newline="\n") as f:
         yaml.safe_dump(spec, f, allow_unicode=True, sort_keys=False)
     return "map_api", jobs_dir
 
 
-def test_catalog_api_sqlite_rejected(client, monkeypatch, make_job):
-    """数仓目录只支持 PostgreSQL：SQLite 作业明确报 422，而不是 500。"""
+def test_catalog_api_pg(client, monkeypatch, make_job, schema):
+    """数仓目录在 PG 测试 schema 上扫描 / 单表详情 / 快照；不碰 public。"""
+    from syncguard import catalog as cat
+    from syncguard import engine
+    from syncguard.db import Db
+    from syncguard.simulator import generate
     from webapp import api_v1
 
-    cfg = make_job(name="cat_sqlite")
-    jobs_dir = os.path.dirname(cfg.run_dir)
-    shutil.copy(cfg.path, os.path.join(jobs_dir, "cat_sqlite.yaml"))
+    cfg = make_job(name="cat_pg", rows=20, shard_size=20, page_size=20)
+    engine.init_all(cfg, force=True)
+    src = Db(cfg.source_dsn)
+    try:
+        generate(src, cfg.source_table, 20)
+    finally:
+        src.close()
+    engine.run(cfg, log=lambda *a, **k: None)
+
+    jobs_dir = _publish_job(cfg, os.path.dirname(cfg.run_dir))
     monkeypatch.setattr(api_v1, "JOBS_DIR", jobs_dir)
+    # catalog.scan 默认扫描 public；本测试把入口限定到隔离 schema，避免触碰演示库。
+    orig_scan = cat.scan
+    monkeypatch.setattr(cat, "scan", lambda db, schemas=None: orig_scan(db, (schema,)))
 
     _login(client)
-    r = client.get("/api/v1/catalog?job=cat_sqlite")
-    assert r.status_code == 422, r.text
-    assert "PostgreSQL" in r.json()["error"]
+    h = {"X-CSRF-Token": _csrf(client)}
+
+    r = client.get("/api/v1/catalog?job=cat_pg")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    by_table = {t["table"]: t for t in body["tables"]}
+    assert "dwd_visit_diag" in by_table
+    assert by_table["dwd_visit_diag"]["schema"] == schema
+    assert body["coverage"]["total_cols"] > 0
+    assert body["latest"] is None
+
+    r = client.get("/api/v1/catalog/table",
+                   params={"schema": schema, "table": "dwd_visit_diag", "job": "cat_pg"})
+    assert r.status_code == 200, r.text
+    detail = r.json()
+    assert detail["row_count"] == 20
+    assert detail["indexes"]
+
+    r = client.get("/api/v1/catalog/table",
+                   params={"schema": schema, "table": "no_such_table", "job": "cat_pg"})
+    assert r.status_code == 404
+
+    r = client.post("/api/v1/catalog/snapshot?job=cat_pg", headers=h)
+    assert r.status_code == 200, r.text
+    snap = r.json()
+    assert snap["first_snapshot"] is True
+    assert snap["tables"] >= 1
+    r = client.get("/api/v1/catalog?job=cat_pg")
+    assert r.json()["latest"] is not None
 
 
-def test_mapping_api(client, monkeypatch):
+def test_mapping_api(client, monkeypatch, workdir, pg_src_dsn, pg_dst_dsn):
     from webapp import api_v1
     _login(client, "op_m", "secret123", "operator")
-    name, jobs_dir = _make_mapping_job()
+    name, jobs_dir = _make_mapping_job(workdir, pg_src_dsn, pg_dst_dsn)
     monkeypatch.setattr(api_v1, "JOBS_DIR", jobs_dir)
     h = {"X-CSRF-Token": _csrf(client)}
 
@@ -756,8 +897,11 @@ def test_mapping_api(client, monkeypatch):
 
 
 
-def test_metadata_lineage_and_algorithms(client):
+def test_metadata_lineage_and_algorithms(client, monkeypatch):
     """元数据：表级血缘（jobs 推导）+ 指标算法（规则表）。"""
+    from webapp import api_v1
+    # 血缘 / 分层只读仓库 jobs/*.yaml，不连接数据库，也不写演示 schema。
+    monkeypatch.setattr(api_v1, "JOBS_DIR", os.path.join(PROJECT, "jobs"))
     _login(client)
     r = client.get("/api/v1/metadata/lineage")
     assert r.status_code == 200, r.text
@@ -777,23 +921,53 @@ def test_metadata_lineage_and_algorithms(client):
     assert any(x["code"] == "note" and x["enabled"] is False for x in items)
 
 
-def test_metadata_storage_sqlite_rejected(client, monkeypatch, make_job):
+def test_metadata_storage_pg_snapshots(client, monkeypatch, make_job, schema):
+    """存储周期接口：从测试 schema 的目录快照计算用量和增量。"""
+    from syncguard import catalog as cat
+    from syncguard.db import Db
     from webapp import api_v1
 
-    cfg = make_job(name="sto_sqlite")
-    jobs_dir = os.path.dirname(cfg.run_dir)
-    shutil.copy(cfg.path, os.path.join(jobs_dir, "sto_sqlite.yaml"))
+    cfg = make_job(name="sto_pg")
+    jobs_dir = _publish_job(cfg, os.path.dirname(cfg.run_dir))
     monkeypatch.setattr(api_v1, "JOBS_DIR", jobs_dir)
 
+    tgt = Db(cfg.target_dsn)
+    try:
+        cat.ensure_catalog(tgt)
+        for snap, taken, rows, size in (
+            ("S1", "2026-01-01T00:00:00Z", 100, 1000),
+            ("S2", "2026-01-02T00:00:00Z", 140, 1500),
+        ):
+            tgt.execute(
+                "INSERT INTO ctl_catalog_snapshot(snap_id, taken_at, db_name, schema_name, "
+                "table_name, relkind, row_estimate, total_bytes, column_count, table_comment) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (snap, taken, "syncguard_dst", schema, "dwd_visit_diag", "r",
+                 rows, size, 13, "test"),
+            )
+    finally:
+        tgt.close()
+
     _login(client)
-    r = client.get("/api/v1/metadata/storage?job=sto_sqlite")
-    assert r.status_code == 422, r.text
-    assert "PostgreSQL" in r.json()["error"]
+    r = client.get("/api/v1/metadata/storage?job=sto_pg")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["snapshot_count"] == 2
+    assert body["total_rows"] == 140
+    assert body["total_bytes"] == 1500
+    assert len(body["tables"]) == 1
+    t = body["tables"][0]
+    assert t["table"] == f"{schema}.dwd_visit_diag"
+    assert t["rows"] == 140 and t["bytes"] == 1500
+    assert t["growth_rows"] == 40 and t["growth_size"] == "500 B"
+    assert t["pct"] == 100.0
 
 
 
-def test_layers_api(client):
+def test_layers_api(client, monkeypatch):
     """数据分层：信息子层 → … → 接口层；层从 jobs 的 layer 字段与源表推导。"""
+    from webapp import api_v1
+    monkeypatch.setattr(api_v1, "JOBS_DIR", os.path.join(PROJECT, "jobs"))
     _login(client)
     r = client.get("/api/v1/layers")
     assert r.status_code == 200, r.text
@@ -824,8 +998,7 @@ def test_security_and_interface(client, make_job, monkeypatch):
     db.close()
     engine.run(cfg, log=lambda *a, **k: None)
 
-    jobs_dir = os.path.dirname(cfg.run_dir)
-    shutil.copy(cfg.path, os.path.join(jobs_dir, "sec_api.yaml"))
+    jobs_dir = _publish_job(cfg, os.path.dirname(cfg.run_dir))
     monkeypatch.setattr(api_v1, "JOBS_DIR", jobs_dir)
 
     _login(client)
@@ -848,57 +1021,69 @@ def test_security_and_interface(client, make_job, monkeypatch):
 
 
 def test_schedules_api(client):
-    """调度接口：列出同步作业 + 设置/校验/删除 cron。"""
+    """调度接口：列出同步作业 + 设置/校验/删除 cron（隔离 jobs 目录）。"""
+    from webapp import api_v1
+
     _login(client, "op_sch", "secret123", "operator")
     h = {"X-CSRF-Token": _csrf(client)}
+    with open(os.path.join(api_v1.JOBS_DIR, "indicator_demo.yaml"), "w",
+              encoding="utf-8", newline="\n") as f:
+        yaml.safe_dump({"name": "indicator_demo", "kind": "indicator"},
+                       f, allow_unicode=True, sort_keys=False)
 
     r = client.get("/api/v1/schedules")
     assert r.status_code == 200, r.text
     names = [j["name"] for j in r.json()["jobs"]]
-    assert "outpatient_diag_pg" in names and "indicator_demo" not in names
+    assert "api_default" in names and "indicator_demo" not in names
 
-    r = client.post("/api/v1/schedules/outpatient_diag_pg", json={"cron": "0 2 * * *"}, headers=h)
+    r = client.post("/api/v1/schedules/api_default", json={"cron": "0 2 * * *"}, headers=h)
     assert r.status_code == 200, r.text
     assert r.json()["cron"] == "0 2 * * *" and r.json()["next_run_at"]
 
     r = client.get("/api/v1/schedules")
-    it = [j for j in r.json()["jobs"] if j["name"] == "outpatient_diag_pg"][0]
+    it = [j for j in r.json()["jobs"] if j["name"] == "api_default"][0]
     assert it["schedule"]["cron"] == "0 2 * * *"
 
-    r = client.post("/api/v1/schedules/outpatient_diag_pg", json={"cron": "bad"}, headers=h)
+    r = client.post("/api/v1/schedules/api_default", json={"cron": "bad"}, headers=h)
     assert r.status_code == 422
 
     r = client.post("/api/v1/schedules/nope", json={"cron": "0 2 * * *"}, headers=h)
     assert r.status_code == 404
 
-    r = client.delete("/api/v1/schedules/outpatient_diag_pg", headers=h)
+    r = client.delete("/api/v1/schedules/api_default", headers=h)
     assert r.status_code == 200
 
 
 
-def test_aggregate_job_api(client, monkeypatch):
+def _make_aggregate_job(workdir, pg_src_dsn, pg_dst_dsn):
+    from syncguard.db import Db
+
+    jobs_dir = os.path.join(workdir, "jobs")
+    os.makedirs(jobs_dir, exist_ok=True)
+    src = Db(pg_src_dsn)
+    try:
+        src.execute("CREATE TABLE t_detail (id INTEGER, dept TEXT, amount DOUBLE PRECISION)")
+        src.bulk_write("INSERT INTO t_detail (id, dept, amount)", "", 3,
+                       [(1, "D1", 10.0), (2, "D1", 20.0), (3, "D2", 5.0)])
+    finally:
+        src.close()
+    spec = {"name": "agg_api", "kind": "aggregate", "layer": "企业模型",
+            "source": {"dsn": pg_src_dsn, "table": "t_detail"},
+            "target": {"dsn": pg_dst_dsn, "table": "dm_t"},
+            "group_by": ["dept"],
+            "metrics": [{"name": "cnt", "fn": "count", "column": "*", "dtype": "integer"}]}
+    with open(os.path.join(jobs_dir, "agg_api.yaml"), "w",
+              encoding="utf-8", newline="\n") as f:
+        yaml.safe_dump(spec, f, allow_unicode=True, sort_keys=False)
+    return jobs_dir
+
+
+def test_aggregate_job_api(client, monkeypatch, workdir, pg_src_dsn, pg_dst_dsn):
     """聚合作业：/jobs/{name}/run 跑 aggregate；type=aggregate；预检放行。"""
-    import yaml
     from syncguard.db import Db
     from webapp import api_v1
 
-    d = os.path.join(TMP, uuid.uuid4().hex[:8])
-    jobs_dir = os.path.join(d, "jobs")
-    os.makedirs(jobs_dir, exist_ok=True)
-    src = os.path.join(d, "src.db")
-    tgt = os.path.join(d, "tgt.db")
-    db = Db(f"sqlite:///{src}")
-    db.execute("CREATE TABLE t_detail (id INTEGER, dept TEXT, amount REAL)")
-    db.bulk_write("INSERT INTO t_detail (id, dept, amount)", "", 3,
-                  [(1, "D1", 10.0), (2, "D1", 20.0), (3, "D2", 5.0)])
-    db.close()
-    spec = {"name": "agg_api", "kind": "aggregate", "layer": "企业模型",
-            "source": {"dsn": f"sqlite:///{src}", "table": "t_detail"},
-            "target": {"dsn": f"sqlite:///{tgt}", "table": "dm_t"},
-            "group_by": ["dept"],
-            "metrics": [{"name": "cnt", "fn": "count", "column": "*", "dtype": "integer"}]}
-    with open(os.path.join(jobs_dir, "agg_api.yaml"), "w", encoding="utf-8") as f:
-        yaml.safe_dump(spec, f, allow_unicode=True, sort_keys=False)
+    jobs_dir = _make_aggregate_job(workdir, pg_src_dsn, pg_dst_dsn)
     monkeypatch.setattr(api_v1, "JOBS_DIR", jobs_dir)
 
     _login(client, "op_agg", "secret123", "operator")
@@ -914,36 +1099,44 @@ def test_aggregate_job_api(client, monkeypatch):
     assert r.status_code == 200, r.text
     s = r.json()["stats"]
     assert s["aggregate"] is True and s["written"] == 2
+    tgt = Db(pg_dst_dsn)
+    try:
+        assert tgt.scalar("SELECT COUNT(*) FROM dm_t") == 2
+    finally:
+        tgt.close()
 
 
-def test_join_job_api(client, monkeypatch):
+def _make_join_job(workdir, pg_src_dsn, pg_dst_dsn):
+    from syncguard.db import Db
+
+    jobs_dir = os.path.join(workdir, "jobs")
+    os.makedirs(jobs_dir, exist_ok=True)
+    src = Db(pg_src_dsn)
+    try:
+        src.execute("CREATE TABLE t_left (id INTEGER, pid TEXT)")
+        src.bulk_write("INSERT INTO t_left (id, pid)", "", 2, [(1, "P1"), (2, "P2")])
+        src.execute("CREATE TABLE t_right (vid TEXT, hgb DOUBLE PRECISION)")
+        src.bulk_write("INSERT INTO t_right (vid, hgb)", "", 2, [("P1", 120.0)])
+    finally:
+        src.close()
+    spec = {"name": "join_api", "kind": "join", "layer": "融合中间层",
+            "left": {"dsn": pg_src_dsn, "table": "t_left", "alias": "l"},
+            "right": {"dsn": pg_src_dsn, "table": "t_right", "alias": "r"},
+            "on": ["pid", "vid"], "how": "inner",
+            "columns": ["l.id", "r.hgb"],
+            "target": {"dsn": pg_dst_dsn, "table": "t_join"}}
+    with open(os.path.join(jobs_dir, "join_api.yaml"), "w",
+              encoding="utf-8", newline="\n") as f:
+        yaml.safe_dump(spec, f, allow_unicode=True, sort_keys=False)
+    return jobs_dir
+
+
+def test_join_job_api(client, monkeypatch, workdir, pg_src_dsn, pg_dst_dsn):
     """融合作业：/jobs/{name}/run 跑 join；type=join；预检放行。"""
-    import yaml as _yaml
     from syncguard.db import Db
     from webapp import api_v1
 
-    d = os.path.join(TMP, uuid.uuid4().hex[:8])
-    jobs_dir = os.path.join(d, "jobs")
-    os.makedirs(jobs_dir, exist_ok=True)
-    la = os.path.join(d, "a.db")
-    rb = os.path.join(d, "b.db")
-    tg = os.path.join(d, "t.db")
-    db = Db(f"sqlite:///{la}")
-    db.execute("CREATE TABLE t_left (id INTEGER, pid TEXT)")
-    db.bulk_write("INSERT INTO t_left (id, pid)", "", 2, [(1, "P1"), (2, "P2")])
-    db.close()
-    db = Db(f"sqlite:///{rb}")
-    db.execute("CREATE TABLE t_right (vid TEXT, hgb REAL)")
-    db.bulk_write("INSERT INTO t_right (vid, hgb)", "", 2, [("P1", 120.0)])
-    db.close()
-    spec = {"name": "join_api", "kind": "join", "layer": "融合中间层",
-            "left": {"dsn": f"sqlite:///{la}", "table": "t_left", "alias": "l"},
-            "right": {"dsn": f"sqlite:///{rb}", "table": "t_right", "alias": "r"},
-            "on": ["pid", "vid"], "how": "inner",
-            "columns": ["l.id", "r.hgb"],
-            "target": {"dsn": f"sqlite:///{tg}", "table": "t_join"}}
-    with open(os.path.join(jobs_dir, "join_api.yaml"), "w", encoding="utf-8") as f:
-        _yaml.safe_dump(spec, f, allow_unicode=True, sort_keys=False)
+    jobs_dir = _make_join_job(workdir, pg_src_dsn, pg_dst_dsn)
     monkeypatch.setattr(api_v1, "JOBS_DIR", jobs_dir)
 
     _login(client, "op_join", "secret123", "operator")
@@ -959,3 +1152,8 @@ def test_join_job_api(client, monkeypatch):
     assert r.status_code == 200, r.text
     s = r.json()["stats"]
     assert s["join"] is True and s["written"] == 1
+    tgt = Db(pg_dst_dsn)
+    try:
+        assert tgt.scalar("SELECT COUNT(*) FROM t_join") == 1
+    finally:
+        tgt.close()

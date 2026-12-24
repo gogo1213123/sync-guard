@@ -15,7 +15,9 @@
         <el-table-column label="任务ID" min-width="210">
           <template #default="{ row }"><span class="mono">{{ row.id }}</span></template>
         </el-table-column>
-        <el-table-column prop="job" label="作业" min-width="160" />
+        <el-table-column label="作业" min-width="180">
+          <template #default="{ row }"><div class="job-cell"><b>{{ jobLabel(row.job) }}</b><span v-if="jobLabel(row.job) !== row.job" class="mono">{{ row.job }}</span></div></template>
+        </el-table-column>
         <el-table-column label="状态" width="100">
           <template #default="{ row }">
             <el-tag size="small" :type="taskStatusType(row.status)">{{ taskStatusLabel(row.status) }}</el-tag>
@@ -41,7 +43,7 @@
 
     <el-dialog v-model="logVisible" :title="`任务 ${logTask?.id || ''}`" width="760px">
       <div v-if="logTask" class="log-meta">
-        <span>作业：<b class="mono">{{ logTask.job }}</b></span>
+        <span>作业：<b>{{ jobLabel(logTask.job) }}</b><span v-if="jobLabel(logTask.job) !== logTask.job" class="mono muted">（{{ logTask.job }}）</span></span>
         <el-tag size="small" :type="taskStatusType(logTask.status)">{{ taskStatusLabel(logTask.status) }}</el-tag>
         <span v-if="logTask.message" class="log-msg">{{ logTask.message }}</span>
       </div>
@@ -57,6 +59,7 @@
 import { onMounted, onUnmounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { api } from '@/api'
+import { jobLabel } from '@/domainNames'
 import { formatDateTime, taskStatusLabel, taskStatusType } from '@/labels'
 
 interface TaskRow {
@@ -144,6 +147,9 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
+.job-cell { display: flex; flex-direction: column; gap: 2px; line-height: 1.35; }
+.job-cell b { font-size: 13px; font-weight: 600; }
+.job-cell .mono { color: var(--sg-muted); font-size: 11px; }
 :deep(.el-table__row) { cursor: pointer; }
 .log-meta { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; font-size: 13px; color: var(--sg-text-2); }
 .log-msg { color: var(--sg-muted); word-break: break-all; }

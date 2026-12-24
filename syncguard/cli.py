@@ -163,10 +163,7 @@ def cmd_comment(a):
     cfg = load_job(a.job)
     src, tgt = Db(cfg.source_dsn), Db(cfg.target_dsn)
     n = apply_comments(src, source_comment_map(cfg)) + apply_comments(tgt, target_comment_map(cfg))
-    if n == 0:
-        print("当前后端不支持原生表/字段注释（SQLite），未做任何修改；请用 PostgreSQL 作业配置")
-    else:
-        print(f"已写入 {n} 条注释（表 + 字段）")
+    print(f"已写入 {n} 条注释（表 + 字段）")
     return 0
 
 
@@ -189,7 +186,7 @@ def cmd_user(a):
             print(f"{'用户名':<16}{'角色':<10}{'状态':<6}创建时间")
             for u in users:
                 print(f"{u['username']:<16}{u['role']:<10}{'启用' if u['active'] else '停用':<6}{u['created_at']}")
-            print(f"\n账号文件：{auth.app_db_path()}")
+            print(f"\n账号文件：{auth.users_path()}")
             return 0
 
         if a.user_cmd == "init":
@@ -273,7 +270,7 @@ def cmd_conn(a):
             print(f"连接     : {p.name}（{p.dialect.display}，store={p.store}）")
             print(f"DSN      : {dg.mask_dsn(p.dsn)}")
             dsn = p.dsn
-            needs_pw = p.dialect.name != "sqlite" and urlsplit(dsn).password is None
+            needs_pw = urlsplit(dsn).password is None
             if needs_pw and not a.no_prompt and sys.stdin.isatty():
                 import getpass
                 pw = getpass.getpass(f"请输入 {p.name} 的密码（不落盘，直接回车=用环境变量/免密）：")
@@ -503,8 +500,6 @@ def cmd_std(a):
         ok = standards.ensure_std_view(tgt, cfg.target_table, cfg.tech_columns)
         if ok:
             print(f"标准视图已创建：{standards.STD_VIEW}")
-        else:
-            print("当前后端是 SQLite，不支持 CREATE OR REPLACE VIEW，已跳过视图")
     if a.do in ("check", "all"):
         rep = standards.check_report(tgt, cfg.target_table)
         for line in standards.report_lines(rep):
@@ -604,7 +599,7 @@ def build_parser():
     sp.add_argument("--fault", choices=["none", "hard-exit", "crash"], default="none")
     sp.add_argument("--fault-shard", type=int, default=3)
     sp.add_argument("--workers", type=int, default=1,
-                    help="并发进程数，>1 时按 ctl_shard 抢占分片（SQLite 单写者无收益，建议只在 PG 用）")
+                    help="并发进程数，>1 时按 ctl_shard 抢占分片")
     sp.set_defaults(func=cmd_run)
 
     sp = sub.add_parser("status", help="查看批次与分片状态")

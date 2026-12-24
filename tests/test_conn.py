@@ -101,7 +101,7 @@ def _fake_repo(monkeypatch):
     os.makedirs(d, exist_ok=True)
     path = os.path.join(d, "connections.yaml")
     with open(path, "w", encoding="utf-8") as f:
-        f.write(mod.REPO_HEADER + "connections:\n  - name: demo_x\n    dsn: sqlite:///x.db\n")
+        f.write(mod.REPO_HEADER + "connections:\n  - name: demo_x\n    dsn: postgresql://u@127.0.0.1:5432/x\n")
     monkeypatch.setattr(mod, "REPO_FILE", path)
     return path, d
 
@@ -124,7 +124,7 @@ def test_repo_write_keeps_header(store_home, monkeypatch):
     """往仓库内新增 demo 时，文件开头的注释头要保留。"""
     path, d = _fake_repo(monkeypatch)
     try:
-        cs.add("demo_y", "sqlite:///y.db", store="repo")
+        cs.add("demo_y", "postgresql://u@127.0.0.1:5432/y", store="repo")
         text = open(path, encoding="utf-8").read()
         assert text.startswith(cs.REPO_HEADER)
         assert "demo_x" in text and "demo_y" in text

@@ -10,7 +10,7 @@ from syncguard.config import JobConfig
 from syncguard.db import Db
 
 BEFORE_IMAGE_TABLE = "ctl_before_image"
-CAPTURE_CHUNK = 300       # 每次按主键回查的行数（SQLite 默认变量上限 999）
+CAPTURE_CHUNK = 300       # 每次按主键回查的行数，避免单条语句绑定过多参数
 
 
 def _canon(v):
@@ -20,7 +20,7 @@ def _canon(v):
         # PG 的 numeric 读出来是 Decimal，统一成定点字符串（123.40 而不是 123.4）
         return format(v, "f")
     if isinstance(v, float):
-        # SQLite 侧金额是浮点，统一到 6 位
+        # 浮点数统一到 6 位，避免跨驱动表示差异
         return round(v, 6)
     return v
 

@@ -1,6 +1,6 @@
 # 示例报表：科室就诊量 Top 10
 # 来源：企业模型表 dm_visit_dept（jobs/dm_visit_dept.yaml 聚合产出）
-# 数据源：本机 PostgreSQL 目标库 syncguard_dst（v1.10.0 起去 SQLite，内置报表统一查 PG）
+# 数据源：本机 PostgreSQL 目标库 syncguard_dst
 name: dept_visit_report
 title: 科室就诊量 Top 10
 description: 按科室汇总的门诊就诊量与费用合计，按就诊量倒序取前 10（数据源：企业模型 dm_visit_dept）

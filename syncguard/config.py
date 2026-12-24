@@ -54,17 +54,7 @@ class JobConfig:
         return p
 
 
-def _resolve_dsn(dsn: str, base_dir: str) -> str:
-    prefix = "sqlite:///"
-    if dsn.startswith(prefix):
-        p = dsn[len(prefix):]
-        if not os.path.isabs(p):
-            p = os.path.normpath(os.path.join(base_dir, p))
-        return prefix + p
-    return dsn
-
-
-def _pick_dsn(side: dict, base_dir: str, side_name: str) -> str:
+def _pick_dsn(side: dict, side_name: str) -> str:
     """source/target 的连接来源：dsn 与 connection 二选一。"""
     dsn = side.get("dsn")
     conn = side.get("connection")
@@ -80,7 +70,7 @@ def _pick_dsn(side: dict, base_dir: str, side_name: str) -> str:
             ) from e
     if not dsn:
         raise ConfigError(f"{side_name} 必须提供 dsn 或 connection")
-    return _resolve_dsn(dsn, base_dir)
+    return dsn
 
 def load_job(path: str) -> JobConfig:
     path = os.path.abspath(path)
@@ -98,9 +88,9 @@ def load_job(path: str) -> JobConfig:
             path=path,
             name=raw["name"],
             description=raw.get("description", ""),
-            source_dsn=_pick_dsn(src, base, "source"),
+            source_dsn=_pick_dsn(src, "source"),
             source_table=src["table"],
-            target_dsn=_pick_dsn(tgt, base, "target"),
+            target_dsn=_pick_dsn(tgt, "target"),
             target_table=tgt["table"],
             key=list(raw["key"]),
             columns=list(raw["columns"]),

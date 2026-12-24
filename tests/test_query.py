@@ -1,96 +1,122 @@
-"""可视化查询（syncguard/query.py）测试：自建 SQLite，不依赖外部服务。"""
+"""可视化查询（syncguard/query.py）测试：PostgreSQL 隔离 schema，不依赖外部服务。"""
 import datetime as dt
 import decimal
-import os
-import shutil
-import sqlite3
-import uuid
+from contextlib import closing
 
 import pytest
 
+from syncguard import dialect as dg
 from syncguard import query as qy
-
-PROJECT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-TMP = os.path.join(PROJECT, "_tmp", "query")
+from syncguard.db import Db
 
 
 @pytest.fixture()
-def dsn():
-    d = os.path.join(TMP, uuid.uuid4().hex[:8])
-    os.makedirs(d, exist_ok=True)
-    path = os.path.join(d, "demo.db")
-    conn = sqlite3.connect(path)
-    conn.execute("CREATE TABLE t_patient (id INTEGER PRIMARY KEY, name TEXT NOT NULL, note TEXT)")
-    conn.execute("CREATE TABLE t_visit (vid TEXT PRIMARY KEY, amount REAL)")
-    conn.executemany("INSERT INTO t_patient(id, name, note) VALUES (?,?,?)",
-                     [(1, "张三", None), (2, "李四", "复诊"), (3, "王五", None)])
-    conn.commit()
-    conn.close()
-    yield f"sqlite:///{path}"
-    shutil.rmtree(d, ignore_errors=True)
+def dsn(pg_src_dsn):
+    """在 pg_src_dsn 指向的 sg_test schema 中建测试表（不碰 public）。"""
+    with closing(Db(pg_src_dsn)) as db, db.transaction():
+        db.execute(
+            "CREATE TABLE t_patient ("
+            "id INTEGER PRIMARY KEY, name TEXT NOT NULL, note TEXT)"
+        )
+        db.execute(
+            "CREATE TABLE t_visit (vid TEXT PRIMARY KEY, amount DOUBLE PRECISION)"
+        )
+        db.executemany(
+            "INSERT INTO t_patient(id, name, note) VALUES (?,?,?)",
+            [(1, "张三", None), (2, "李四", "复诊"), (3, "王五", None)],
+        )
+    yield pg_src_dsn
 
 
-def test_list_tables(dsn):
-    items = qy.list_tables(dsn)
-    assert [t["display"] for t in items] == ["t_patient", "t_visit"]
+@pytest.fixture()
+def schema(pg_src_dsn):
+    """当前连接实际生效的 schema（默认 sg_test，可通过环境变量覆盖）。"""
+    with closing(Db(pg_src_dsn)) as db:
+        return db.scalar("SELECT current_schema()")
+
+
+def _table(schema: str, name: str) -> str:
+    return f"{schema}.{name}"
+
+
+def test_list_tables(dsn, schema):
+    items = [t for t in qy.list_tables(dsn) if t["schema"] == schema]
+    assert [t["display"] for t in items] == [
+        _table(schema, "t_patient"),
+        _table(schema, "t_visit"),
+    ]
     assert all(t["kind"] == "table" for t in items)
 
 
-def test_list_columns(dsn):
-    r = qy.list_columns(dsn, "t_patient")
-    assert r["table"] == "t_patient"
+def test_list_columns(dsn, schema):
+    r = qy.list_columns(dsn, _table(schema, "t_patient"))
+    assert r["table"] == _table(schema, "t_patient")
     assert [c["name"] for c in r["columns"]] == ["id", "name", "note"]
     assert r["columns"][1]["nullable"] == "NO"      # name TEXT NOT NULL
 
 
-def test_select_all_fields_and_limit(dsn):
-    r = qy.select_rows(dsn, "t_patient", limit=2)
+def test_select_all_fields_and_limit(dsn, schema):
+    r = qy.select_rows(dsn, _table(schema, "t_patient"), limit=2)
+    expected = {
+        (1, "张三", None),
+        (2, "李四", "复诊"),
+        (3, "王五", None),
+    }
     assert r["columns"] == ["id", "name", "note"]
     assert r["row_count"] == 2
     assert r["truncated"] is True
-    assert r["rows"][0] == [1, "张三", None]
+    assert len(r["rows"]) == 2
+    # 查询没有 ORDER BY；LIMIT 只保证返回任意 2 行，不假设物理顺序。
+    assert all(tuple(row) in expected for row in r["rows"])
     assert r["elapsed_ms"] >= 0
 
 
-def test_select_subset_fields_keeps_order(dsn):
-    r = qy.select_rows(dsn, "t_patient", fields=["note", "id"], limit=10)
+def test_select_subset_fields_keeps_order(dsn, schema):
+    r = qy.select_rows(dsn, _table(schema, "t_patient"),
+                       fields=["note", "id"], limit=10)
     assert r["columns"] == ["note", "id"]
     assert r["truncated"] is False
     assert r["row_count"] == 3
-    assert r["rows"][0] == [None, 1]
+    rows = sorted(r["rows"], key=lambda row: row[1])
+    assert rows == [[None, 1], ["复诊", 2], [None, 3]]
 
 
-def test_unknown_table(dsn):
+def test_unknown_table(dsn, schema):
     with pytest.raises(qy.QueryError) as e:
-        qy.select_rows(dsn, "nope")
+        qy.select_rows(dsn, _table(schema, "nope"))
     assert e.value.status == 404
 
 
-def test_unknown_field(dsn):
+def test_unknown_field(dsn, schema):
     with pytest.raises(qy.QueryError) as e:
-        qy.select_rows(dsn, "t_patient", fields=["id", "nope"])
+        qy.select_rows(dsn, _table(schema, "t_patient"), fields=["id", "nope"])
     assert "字段不存在" in str(e.value)
 
 
-def test_injection_is_rejected(dsn):
+def test_injection_is_rejected(dsn, schema):
     with pytest.raises(qy.QueryError):
-        qy.select_rows(dsn, "t_patient; DROP TABLE t_visit")
+        qy.select_rows(dsn, f"{_table(schema, 't_patient')}; DROP TABLE t_visit")
     with pytest.raises(qy.QueryError):
-        qy.select_rows(dsn, "t_patient", fields=['id" , "note'])
+        qy.select_rows(dsn, _table(schema, "t_patient"),
+                       fields=['id" , "note'])
     # 表还在
-    assert qy.select_rows(dsn, "t_visit")["row_count"] == 0
+    assert qy.select_rows(dsn, _table(schema, "t_visit"))["row_count"] == 0
 
 
-def test_limit_is_clamped(dsn):
-    assert qy.select_rows(dsn, "t_patient", limit=999999)["limit"] == qy.MAX_LIMIT
-    assert qy.select_rows(dsn, "t_patient", limit=0)["limit"] == 1
+def test_limit_is_clamped(dsn, schema):
+    table = _table(schema, "t_patient")
+    assert qy.select_rows(dsn, table, limit=999999)["limit"] == qy.MAX_LIMIT
+    assert qy.select_rows(dsn, table, limit=0)["limit"] == 1
 
 
-def test_missing_sqlite_file_is_not_created():
-    p = os.path.join(TMP, "no_such_" + uuid.uuid4().hex[:6] + ".db")
-    with pytest.raises(qy.QueryError):
-        qy.list_tables(f"sqlite:///{p}")
-    assert not os.path.exists(p)
+
+def test_query_connection_is_readonly(dsn):
+    """查询连接必须是只读会话：即使拿到连接也不能写。"""
+    with qy._open(dsn) as (kind, conn):
+        assert kind == "postgres"
+        with pytest.raises(Exception) as e:
+            conn.cursor().execute("CREATE TABLE should_not_exist (id INTEGER)")
+    assert getattr(e.value, "pgcode", None) == "25006" or "read-only" in str(e.value).lower()
 
 
 def test_jsonable():
@@ -101,10 +127,8 @@ def test_jsonable():
     assert qy._jsonable(b"\x00\x01") == "<binary 2 bytes>"
 
 
-
 def test_decode_gbk_connect_error():
     """Windows 中文版 PG 的报错是 GBK，psycopg2 会抛 UnicodeDecodeError；要还原成人话。"""
-    from syncguard import dialect as dg
     raw = 'connection failed: 致命错误: 用户 "syncguard" Password 认证失败'.encode("gbk")
     with pytest.raises(UnicodeDecodeError) as e:
         raw.decode("utf-8")
@@ -128,49 +152,58 @@ def test_pg_connect_error_is_readable(monkeypatch):
     assert "0xd6" not in str(e.value)
     assert e.value.status == 502
 
-def test_filter_equals(dsn):
-    r = qy.select_rows(dsn, "t_patient", filters=[{"field": "id", "op": "=", "value": "2"}])
+
+def test_filter_equals(dsn, schema):
+    r = qy.select_rows(dsn, _table(schema, "t_patient"),
+                       filters=[{"field": "id", "op": "=", "value": "2"}])
     assert r["row_count"] == 1
     assert r["rows"][0] == [2, "李四", "复诊"]
 
 
-def test_filter_contains_and_compare(dsn):
-    r = qy.select_rows(dsn, "t_patient", fields=["name"],
+def test_filter_contains_and_compare(dsn, schema):
+    table = _table(schema, "t_patient")
+    r = qy.select_rows(dsn, table, fields=["name"],
                        filters=[{"field": "name", "op": "contains", "value": "张"}])
     assert r["rows"] == [["张三"]]
-    r2 = qy.select_rows(dsn, "t_patient", fields=["id"],
+    r2 = qy.select_rows(dsn, table, fields=["id"],
                         filters=[{"field": "id", "op": ">=", "value": "2"}])
-    assert [row[0] for row in r2["rows"]] == [2, 3]
+    assert sorted(row[0] for row in r2["rows"]) == [2, 3]
 
 
-def test_filter_null_and_multi(dsn):
-    r = qy.select_rows(dsn, "t_patient", fields=["id"],
+def test_filter_null_and_multi(dsn, schema):
+    table = _table(schema, "t_patient")
+    r = qy.select_rows(dsn, table, fields=["id"],
                        filters=[{"field": "note", "op": "is_null"}])
-    assert [row[0] for row in r["rows"]] == [1, 3]
-    r2 = qy.select_rows(dsn, "t_patient", fields=["id"], filters=[
+    assert sorted(row[0] for row in r["rows"]) == [1, 3]
+    r2 = qy.select_rows(dsn, table, fields=["id"], filters=[
         {"field": "id", "op": ">", "value": "1"},
         {"field": "note", "op": "not_null"},
     ])
     assert [row[0] for row in r2["rows"]] == [2]
 
 
-def test_filter_values_are_parameterized(dsn):
+def test_filter_values_are_parameterized(dsn, schema):
     """值不拼进 SQL：注入文本只会当普通字符串；字段/运算符走白名单。"""
-    r = qy.select_rows(dsn, "t_patient", fields=["id"],
+    table = _table(schema, "t_patient")
+    r = qy.select_rows(dsn, table, fields=["id"],
                        filters=[{"field": "name", "op": "=", "value": "' OR 1=1 --"}])
     assert r["row_count"] == 0
     with pytest.raises(qy.QueryError):
-        qy.select_rows(dsn, "t_patient", filters=[{"field": "nope", "op": "=", "value": "x"}])
+        qy.select_rows(dsn, table,
+                       filters=[{"field": "nope", "op": "=", "value": "x"}])
     with pytest.raises(qy.QueryError):
-        qy.select_rows(dsn, "t_patient", filters=[{"field": "id", "op": "drop", "value": "1"}])
+        qy.select_rows(dsn, table,
+                       filters=[{"field": "id", "op": "drop", "value": "1"}])
 
 
-def test_filter_requires_value(dsn):
+def test_filter_requires_value(dsn, schema):
     with pytest.raises(qy.QueryError):
-        qy.select_rows(dsn, "t_patient", filters=[{"field": "id", "op": "=", "value": ""}])
+        qy.select_rows(dsn, _table(schema, "t_patient"),
+                       filters=[{"field": "id", "op": "=", "value": ""}])
 
-def test_filter_contains_on_numeric_column(dsn):
-    """数值列用「包含」也要能查（SQLite 下同样走 CAST AS TEXT）。"""
-    r = qy.select_rows(dsn, "t_patient", fields=["id"],
+
+def test_filter_contains_on_numeric_column(dsn, schema):
+    """数值列用「包含」也要能查（PG 下先 CAST 成 TEXT，再 LIKE）。"""
+    r = qy.select_rows(dsn, _table(schema, "t_patient"), fields=["id"],
                        filters=[{"field": "id", "op": "contains", "value": "1"}])
     assert [row[0] for row in r["rows"]] == [1]

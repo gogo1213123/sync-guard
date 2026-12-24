@@ -328,10 +328,9 @@ def code_map(db: Db, set_code: str) -> dict:
 # ---------------------------------------------------------------
 
 def _table_exists(db: Db, name: str) -> bool:
-    if db.kind == "sqlite":
-        return bool(db.scalar("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)))
     return bool(db.scalar(
-        "SELECT 1 FROM information_schema.tables WHERE table_schema='public' AND table_name=?",
+        "SELECT 1 FROM information_schema.tables "
+        "WHERE table_schema = current_schema() AND table_name = ?",
         (name,)))
 
 
@@ -502,7 +501,7 @@ def _relation_owned_by_current_user(db: Db, name: str) -> bool:
 
 
 def ensure_std_view(db: Db, table: str, tech_columns: bool = True) -> bool:
-    """建/刷新标准化视图。SQLite 不支持 CREATE OR REPLACE VIEW，返回 False。"""
+    """建/刷新标准化视图；仅支持 PostgreSQL。"""
     if db.kind != "postgres":
         return False
     ensure_standards(db)

@@ -935,8 +935,7 @@ async def get_catalog(request: Request, job: str | None = None):
         return bad
     tgt = Db(cfg.target_dsn)
     try:
-        if tgt.kind != "postgres":
-            return err(422, "数仓目录只支持 PostgreSQL（当前作业的目标端是 SQLite）")
+
         cat.ensure_catalog(tgt)
         tables = cat.scan(tgt)
         for t in tables:
@@ -973,8 +972,7 @@ async def catalog_snapshot(request: Request, job: str | None = None):
         return bad
     tgt = Db(cfg.target_dsn)
     try:
-        if tgt.kind != "postgres":
-            return err(422, "数仓目录只支持 PostgreSQL（当前作业的目标端是 SQLite）")
+
         return cat.take_snapshot(tgt)
     except Exception as e:
         return err(502, f"{type(e).__name__}: {e}")
@@ -996,8 +994,7 @@ async def catalog_table(request: Request, schema: str = "public", table: str = "
         return bad
     tgt = Db(cfg.target_dsn)
     try:
-        if tgt.kind != "postgres":
-            return err(422, "数仓目录只支持 PostgreSQL（当前作业的目标端是 SQLite）")
+
         found = [t for t in cat.scan(tgt) if t["schema"] == schema and t["table"] == table]
         if not found:
             return err(404, f"表不存在：{schema}.{table}")
@@ -1172,8 +1169,7 @@ async def metadata_storage(request: Request, job: str | None = None):
         return bad
     tgt = Db(cfg.target_dsn)
     try:
-        if tgt.kind != "postgres":
-            return err(422, "数据存储周期分析基于数仓目录快照，只支持 PostgreSQL")
+
         cat.ensure_catalog(tgt)
         rows = tgt.rows(
             "SELECT snap_id, taken_at, schema_name, table_name, row_estimate, total_bytes "

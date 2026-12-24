@@ -34,13 +34,6 @@ class Dialect:
 
 
 # 能力清单（用字符串而不是枚举，方便在输出里直接打印）
-SQLITE = Dialect(
-    name="sqlite", display="SQLite", schemes=("sqlite",),
-    placeholder="?", quote='"', driver=None,
-    capabilities=frozenset({"on_conflict", "insert_or_ignore", "executemany_bulk",
-                            "named_cursor_unsupported", "comments_unsupported"}),
-)
-
 POSTGRES = Dialect(
     name="postgres", display="PostgreSQL", schemes=("postgres", "postgresql"),
     placeholder="%s", quote='"', driver="psycopg2",
@@ -57,7 +50,7 @@ MYSQL = Dialect(
                             "server_side_cursor"}),
 )
 
-ALL: tuple[Dialect, ...] = (SQLITE, POSTGRES, MYSQL)
+ALL: tuple[Dialect, ...] = (POSTGRES, MYSQL)
 BY_NAME = {d.name: d for d in ALL}
 
 
@@ -115,8 +108,6 @@ def family_of(raw_version: str | None) -> str | None:
         return "mysql"
     if "postgresql" in s or "postgres" in s:
         return "postgres"
-    if "sqlite" in s:
-        return "sqlite"
     return None
 
 
@@ -132,15 +123,7 @@ def probe(dsn: str) -> dict:
     """探测层：连库取版本。失败抛 DialectError（含"缺哪个驱动"这类可执行信息）。"""
     d = detect(dsn)
 
-    if d.name == "sqlite":
-        import sqlite3
-        conn = sqlite3.connect(":memory:")      # 不落文件，只读库版本
-        try:
-            raw = conn.execute("select sqlite_version()").fetchone()[0]
-        finally:
-            conn.close()
-
-    elif d.name == "postgres":
+    if d.name == "postgres":
         try:
             import psycopg2
         except ImportError as e:

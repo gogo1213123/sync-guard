@@ -223,20 +223,16 @@ def _hash_col_mismatch(rows, cols, tech) -> int:
 
 def _column_types(db: Db, table: str) -> dict:
     try:
-        if db.kind == "postgres":
-            rows = db.rows(
-                "SELECT column_name AS c, data_type AS t FROM information_schema.columns "
-                "WHERE table_schema = current_schema() AND table_name = ?", (table,))
-            return {r["c"]: (r["t"] or "") for r in rows}
-        return {r["name"]: (r["type"] or "") for r in db.rows(f"PRAGMA table_info({table})")}
+        rows = db.rows(
+            "SELECT column_name AS c, data_type AS t FROM information_schema.columns "
+            "WHERE table_schema = current_schema() AND table_name = ?", (table,))
+        return {r["c"]: (r["t"] or "") for r in rows}
     except Exception:
         return {}
 
 
 def _order_expr(db: Db, table: str, cols: list[str]) -> str:
-    """文本主键在 PG 上用 C collation，与 SQLite BINARY 的字节序对齐，保证两侧归并顺序一致。"""
-    if db.kind != "postgres":
-        return ", ".join(cols)
+    """文本主键在 PG 上用 C collation，保证两侧归并顺序一致。"""
     types = _column_types(db, table)
     parts = []
     for c in cols:

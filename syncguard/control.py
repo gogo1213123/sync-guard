@@ -130,17 +130,11 @@ def claim_shard(db: Db, batch_id: str, worker: str) -> dict | None:
     """原子抢占一个 pending 分片。
 
     PostgreSQL：SELECT ... FOR UPDATE SKIP LOCKED，多进程互不阻塞也不会抢到同一个分片。
-    SQLite：BEGIN IMMEDIATE 把整个"查 + 改"串行化（单写者，够用）。
     """
     with db.transaction():
-        if db.kind == "postgres":
-            row = db.one(
-                "SELECT shard_no FROM ctl_shard WHERE batch_id=? AND status='pending' "
-                "ORDER BY shard_no LIMIT 1 FOR UPDATE SKIP LOCKED", (batch_id,))
-        else:
-            row = db.one(
-                "SELECT shard_no FROM ctl_shard WHERE batch_id=? AND status='pending' "
-                "ORDER BY shard_no LIMIT 1", (batch_id,))
+        row = db.one(
+            "SELECT shard_no FROM ctl_shard WHERE batch_id=? AND status='pending' "
+            "ORDER BY shard_no LIMIT 1 FOR UPDATE SKIP LOCKED", (batch_id,))
         if not row:
             return None
         no = row["shard_no"]

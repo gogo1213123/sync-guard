@@ -7,30 +7,13 @@ on:
     branches: [main]
 
 jobs:
-  # 主 job：SQLite 路径 + 不含任何外部依赖，两个 Python 版本都跑
+  # 主 job：PostgreSQL 服务 + 两种 Python 版本跑全量测试
   test:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         python-version: ["3.10", "3.12"]
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: ${{ matrix.python-version }}
-      - name: Install
-        run: pip install -r requirements.txt
-      - name: Show environment
-        run: |
-          python -V
-          pip freeze
-      - name: Run tests (SQLite path; PG tests auto-skip)
-        run: python -m pytest
-
-  # PG job：真起一个 PostgreSQL 18，跑前镜像回滚、归并对账、多进程抢占、映射
-  test-pg:
-    runs-on: ubuntu-latest
     services:
       postgres:
         image: postgres:18
@@ -52,22 +35,22 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
-      - name: Install (with PG driver)
+          python-version: ${{ matrix.python-version }}
+      - name: Install
         run: pip install -r requirements.txt psycopg2-binary
-      # 用容器自带的 psql 建库：不依赖 runner 上是否装了客户端
-      - name: Create test databases
+      - name: Show environment
+        run: |
+          python -V
+          pip freeze
+      - name: Create test databases and isolated schema
         run: |
           docker exec ${{ job.services.postgres.id }} psql -U syncguard -d postgres -c "CREATE DATABASE syncguard_src"
           docker exec ${{ job.services.postgres.id }} psql -U syncguard -d postgres -c "CREATE DATABASE syncguard_dst"
+          docker exec ${{ job.services.postgres.id }} psql -U syncguard -d syncguard_src -c "CREATE SCHEMA sg_test"
+          docker exec ${{ job.services.postgres.id }} psql -U syncguard -d syncguard_dst -c "CREATE SCHEMA sg_test"
           docker exec ${{ job.services.postgres.id }} psql -U syncguard -d postgres -c "\l"
-      - name: Check connection
-        run: python -c "import os, psycopg2; c=psycopg2.connect(os.environ['SYNCGUARD_PG_SRC']); print('pg server_version =', c.server_version)"
-      - name: Run PostgreSQL tests
-        run: python -m pytest tests/test_pg.py tests/test_mapping.py -v --tb=short
-      - name: Dump PostgreSQL logs on failure
-        if: failure()
-        run: docker logs ${{ job.services.postgres.id }} 2>&1 || true
+      - name: Run tests
+        run: python -m pytest
 
   # 前端 job：类型检查 + 构建 + 断言产物与源码同步
   test-web:

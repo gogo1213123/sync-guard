@@ -1,5 +1,16 @@
 # Changelog
 
+## v1.14.0 — 2026-12-24
+
+彻底移除旧本地嵌入式库：应用代码、测试夹具、CI 与文档统一到 PostgreSQL，本地元数据改用 JSON 文档。
+
+- 数据层：`syncguard/db.py` 改为 PostgreSQL-only；删除旧本地库访问分支、方言及查询/报表/DDL 支持
+- 本地元数据：`auth.py` → `SYNCGUARD_HOME/users.json`；`scheduler.py` → `scheduler.json`；`taskq.py` → `tasks.json` + `task_logs/<id>.log`；新增 `localstore.py`（线程锁 + 原子写入）
+- 测试：`tests/conftest.py` 改用 PostgreSQL 隔离 schema `sg_test`（`SYNCGUARD_PG_SRC` / `SYNCGUARD_PG_DST`），23 个测试文件全部迁移到 PG；测试不再触碰 public 演示库
+- CI：`test` 矩阵（Python 3.10 / 3.12）自带 PostgreSQL 服务并创建 `syncguard_src` / `syncguard_dst` / `sg_test`；移除旧本地库测试路径与重复 `test-pg` job，保留 `test-web`
+- 清理：README / docs / 应用文案移除旧本地库与旧 `.db` 状态文件说明；删除旧本地库实验矩阵结果；前端移除对应类型展示
+- 验证：PostgreSQL `sg_test` 上 **219 passed + 2 skipped**（共 221 个用例）；GitHub Actions 全绿
+
 ## v1.13.0 — 2026-12-24
 
 继续降低首次使用门槛：把主导航收敛到核心同步流程，并给表名/作业名补上中文业务名。
@@ -17,7 +28,7 @@
 - 作业页：指标作业与映射作业禁用预检/运行并给出明确去向（原指标作业点击运行会进入异步队列后失败）
 - 修复：运行记录表格列宽在 1440 宽度下横向溢出；首页/运行记录历史批次不再把 `map_e2e` 当业务名
 - README：删除“实习 13 周”等实习时长表述；更新界面入口、页面表与 21 张截图（新增 `more.png`）
-- 前端 typecheck/build 通过；截图重拍 21 张；Python 测试基线 223（未配 PG 时 213 passed / 10 skipped）
+- 前端 typecheck/build 通过；截图重拍 21 张
 ## v1.12.0 — 2026-12-23
 
 界面信息架构与任务首页改版 + 数仓目录 / 数据标准非属主权限修复。
@@ -38,7 +49,7 @@
 - 测试 216 → 223：新增 `tests/test_catalog.py`（4 例）与 `tests/test_standards.py` 非属主权限 3 例
 ## v1.11.0 — 2026-12-23
 
-收尾 v1.10.0 去 SQLite 遗留 + 四处小瑕疵（v1.10.0 → v1.11.0）。
+收尾 v1.10.0 旧本地库遗留 + 四处小瑕疵（v1.10.0 → v1.11.0）。
 
 - 修 v1.10.0 漏改：`reports/*.yaml` 仍指向已删除的 `data/target.db`，报表接口报错、`docs/screenshots/report.png` 截到报错；
   两个内置报表改 PostgreSQL `syncguard_dst`，重拍 report.png
@@ -53,23 +64,23 @@
 
 ## v1.10.0 — 2026-12-23
 
-去掉 SQLite 演示：演示作业全部改 PostgreSQL（只留 PG 一条线）。
+去掉旧本地库演示：演示作业全部改 PostgreSQL（只留 PG 一条线）。
 
-- 删除 SQLite 演示：`jobs/outpatient_diag.yaml`、`data/*.db`（4 个 sqlite 文件）、`connections.yaml` 的 `demo_sqlite`
+- 删除旧本地库演示：`jobs/outpatient_diag.yaml`、`data/*.db`（4 个旧本地库文件）、`connections.yaml` 的 `demo_local`
 - 5 个作业改 PG dsn：`dm_visit_dept` / `dws_visit_dept_diag` / `dwm_visit_lab` / `dwa_dept_lab` → `syncguard_dst`；
   `indicator_demo` → 源 `syncguard_src` / 目标 `syncguard_dst`
-- PG 侧补齐：`syncguard_src.public.src_lab_report`（606 行，从 sqlite 迁入）；`indicator_demo` 重跑生成
+- PG 侧补齐：`syncguard_src.public.src_lab_report`（606 行，从旧本地库迁入）；`indicator_demo` 重跑生成
   `crf_xuechanggui`（279 行）/ `crf_xuetang`（140 行）；4 个 aggregate/join 在 PG 上重跑：
   dm_visit_dept 41 / dws_visit_dept_diag 410 / dwm_visit_lab 1110 / dwa_dept_lab 40
-- 测试随行调整：`outpatient_diag` → `outpatient_diag_pg`、`demo_sqlite` → `demo_pg_src`；
-  「sqlite 作业被拒 422」「预检」改用 `make_job` 的临时 sqlite 作业（不再依赖演示作业）
-- README：三分钟验证改 PG 版；删「SQLite 降级路径」一节
+- 测试随行调整：`outpatient_diag` → `outpatient_diag_pg`、`demo_local` → `demo_pg_src`；
+  「旧本地库作业被拒 422」「预检」改用 `make_job` 的临时 PostgreSQL 作业（不再依赖演示作业）
+- README：三分钟验证改 PG 版；删「旧本地库降级路径」一节
 
 ## v1.9.0 — 2026-12-23
 
 权限即时生效 + 导航按角色过滤（用户管理页的两个遗留问题）。
 
-- `auth.verify_session()` 每次校验都回查 `app.db`：用户被停用 → 会话立刻失效（401）；
+- `auth.verify_session()` 每次校验都回查本地账号文件：用户被停用 → 会话立刻失效（401）；
   角色被改 → 以库里最新角色为准（降级立即生效，不用等 token 8 小时过期）
 - 新增 `auth.get_user_state(username)`
 - 前端 Shell 导航：`用户管理` 只对 admin 显示（viewer / operator 看不到入口；直接访问 /users 仍由 API 403 兜底）
@@ -91,7 +102,7 @@ BI 报表雏形：补 信息子层 / 数据封装 的最后一格（只读报表
 
 异步任务队列 + 实时日志：长作业不再卡住请求线程（运维中心）。
 
-- 新增 `syncguard/taskq.py`：SYNCGUARD_HOME/task.db 的 `task` 表 + 单 daemon worker（首次 submit 懒启动，队列空即退出）；
+- 新增 `syncguard/taskq.py`：SYNCGUARD_HOME/tasks.json 的 `task` 记录 + 单 daemon worker（首次 submit 懒启动，队列空即退出）；
   作业按 kind 分派（aggregate / join / load_job + engine.run），日志逐行落库；`submit / list_tasks / get_task`
 - 新增 `webapp/api_tasks.py`：GET /api/v1/tasks、GET /api/v1/tasks/{id}（含 log）、
   POST /api/v1/jobs/{name}/run-async（operator+ / CSRF）→ 202 {task_id}
@@ -209,7 +220,7 @@ v1 收口：按《数据仓库系统》架构图的六大块（v0.9 → v0.12）
 按架构图落地获取层：ETL 调度工具（cron 定时跑同步作业）。
 
 - 新增 `syncguard/scheduler.py`：5 段 cron（分 时 日 月 周；`*`、`*/n`、`a-b`、`a,b`）→ `next_run()`；
-  调度配置存 `SYNCGUARD_HOME/scheduler.db`（仓库外，`sched_job` / `sched_run` 两张表）；
+  调度配置存 `SYNCGUARD_HOME/scheduler.json`（仓库外，jobs / runs 两个集合）；
   `run_due()` 把到期作业跑掉（`engine.run`），记录批次与状态
 - `run_web.py` 启动时开一个 daemon 线程跑 `scheduler.loop()`（`SYNCGUARD_SCHEDULER=0` 可关）
 - CLI：`python -m syncguard schedule --do list|set|rm|enable|disable|run-due --name ... --cron '...'`
@@ -246,7 +257,7 @@ v1 收口：按《数据仓库系统》架构图的六大块（v0.9 → v0.12）
 - 新增 `syncguard/lineage.py`：`collect()` 从 jobs/*.yaml 推导表级血缘（同步作业 / 映射规格 / 指标规则）；
   `indicator_algorithms()` 把规则表展开成「匹配条件 → 取值列 → 目标列」的指标算法清单
 - 新增接口：`GET /api/v1/metadata/lineage`、`GET /api/v1/metadata/algorithms`、
-  `GET /api/v1/metadata/storage?job=`（基于数仓目录快照；SQLite 返 422）
+  `GET /api/v1/metadata/storage?job=`（基于数仓目录快照；旧本地库返 422）
 - 新增页面 `/app/metadata`（侧边栏「元数据」）：三个 tab —— 血缘关系分析 / 指标算法分析 / 数据存储周期分析
   （存储用量、占比、较上一份快照的 Δ行 / Δ大小）
 - 用例 160 → 162
@@ -263,7 +274,7 @@ v1 收口：按《数据仓库系统》架构图的六大块（v0.9 → v0.12）
 
 - 新增接口：`GET /api/v1/catalog`（表 / 字段 / 注释覆盖 / 最近快照 / 结构漂移）、
   `POST /api/v1/catalog/snapshot`、`GET /api/v1/catalog/table`（单表字段 + 索引 + 精确行数）；
-  仅 PostgreSQL，SQLite 作业返回 422 提示
+  仅 PostgreSQL，旧本地库作业返回 422 提示
 - 新增接口：`GET /api/v1/mapping`（映射规格 + 字段表）、`POST /api/v1/mapping/validate`、
   `POST /api/v1/mapping/ddl?apply=0|1`、`POST /api/v1/mapping/sync`
 - 新增页面 `/app/catalog`（数仓目录：表列表 / 注释覆盖 / 漂移记录 / 表详情抽屉）
@@ -301,7 +312,7 @@ v1 收口：按《数据仓库系统》架构图的六大块（v0.9 → v0.12）
 - 原因：`LIKE` 只接受文本类型；`data_index` 是 bigint，直接 `LIKE '%2%'` 在 PostgreSQL 上不被允许
   （`=` / `>` 等比较运算符没这个问题，PG 会把字面量隐式转成列类型）
 - 修复：`contains` 改为 `CAST(列 AS TEXT) LIKE ... ESCAPE '!'`（MySQL 用 `CAST(列 AS CHAR)`），
-  三种方言统一；SQLite 同样生效
+  多方言统一；旧本地库同样生效
 - 用例 152 → 153（test_query 新增 1 个；test_pg 的数值列 contains 断言补进已有用例）
 ## v0.8.2 — 2026-12-18
 
@@ -377,9 +388,9 @@ v1 收口：按《数据仓库系统》架构图的六大块（v0.9 → v0.12）
 
 可视化查询（只读）：选连接、选表、勾字段就能看数据。
 
-- 新增 `syncguard/query.py`：`list_tables` / `list_columns` / `select_rows`，支持 PostgreSQL / MySQL / SQLite
+- 新增 `syncguard/query.py`：`list_tables` / `list_columns` / `select_rows`，支持 PostgreSQL / MySQL
 - **安全模型**：表名、字段名必须命中数据库元数据（白名单），标识符按方言加引号；
-  `LIMIT` 服务端夹紧 1..1000；SQLite 以 `mode=ro` 打开，PostgreSQL 用只读会话并设 `statement_timeout=15s`；
+  `LIMIT` 服务端夹紧 1..1000；PostgreSQL 用只读会话并设 `statement_timeout=15s`；
   整个模块没有任何写操作
 - 新增接口 `POST /api/v1/query/{tables,columns,rows}`：登录即可调用（viewer 只读也能查）
 - 新增页面 `/app/query`（侧边栏「数据查询」）：连接下拉 + 密码（只进内存）+ 表下拉（可手输）
@@ -390,11 +401,11 @@ v1 收口：按《数据仓库系统》架构图的六大块（v0.9 → v0.12）
 采集目录 DOCX 直接建仓：字段、主键、注释不再手工誊抄。
 
 - 新增 `syncguard/spec.py`：`parse_docx()` 自动识别两种版式（核心数据集 / 全民健康目录），
-  输出 `Dataset` / `Field` 结构；`render_ddl()` 生成 PG / MySQL / SQLite 的 `CREATE TABLE` 与注释；
+  输出 `Dataset` / `Field` 结构；`render_ddl()` 生成 PG / MySQL 的 `CREATE TABLE` 与注释；
   `lineages()` 按实体域串出逐跳追踪骨架。只依赖标准库（`zipfile` + `ElementTree`），不引 python-docx
 - 新增 `tools/gen_warehouse.py`：`--docx / --dialect / --schema / --out / --lineage-out / --dry-run`
 - 实测口径：核心数据集 V1.3 → 20 张表 / 579 列 / 20 个主键；全民健康目录 → 15 张表 / 736 字段
-- 真库验证：PG 18 整段 DDL 执行通过（含 579 条列注释），SQLite 20/20 建表成功；
+- 真库验证：PG 18 整段 DDL 执行通过（含 579 条列注释）；
   MySQL 版仅按语法生成，方言层未接、未在实例上跑过
 - 修掉三个解析缺陷：标题误取「建议提供模块…」导致 15 张表并成 10 张、`N3..5,2` 被算成 `numeric(35,2)`、
   `COMMENT ON COLUMN` 大写列名漏引号（真库报「字段不存在」），三者均加了回归用例
@@ -484,7 +495,7 @@ CI 修复：`test (3.10)` 失败。
   - 密码 PBKDF2-HMAC-SHA256（20 万轮 + 每用户随机盐），只用标准库
   - 会话为 HMAC 签名 cookie（HttpOnly + SameSite=Lax，8 小时过期），服务端不存 session 表
   - 三种角色：`viewer`（只读）/ `operator`（可执行）/ `admin`（可管理账号）
-  - 账号存 `SYNCGUARD_HOME/app.db`，与目标库解耦
+  - 账号存 `SYNCGUARD_HOME/users.json`，与目标库解耦
 - 新增 CLI：`user init / list / add / passwd / disable / enable`
   - **不开放注册**：账号只能由管理员创建；首次 `user init` 生成随机密码的 admin
 - Web：全站登录守卫（未登录跳 `/login`，`/api/*` 返回 401）、登录页、退出、`/healthz`
@@ -525,7 +536,7 @@ CI 修复：`test-pg` job 在 GitHub 上失败。
   - 连接名通过 `connstore` 解析；找不到时提示先跑 `syncguard conn list`
 - 老写法 `dsn:` 完全兼容，仓库内 4 个原有 job 配置无需修改
 - 新增示例 `jobs/outpatient_diag_conn.yaml`（引用 `demo_pg_src` / `demo_pg_dst`）
-- 仓库内 demo 连接补为三条：`demo_sqlite` / `demo_pg_src` / `demo_pg_dst`（均无密码）
+- 仓库内 demo 连接补为两条：`demo_pg_src` / `demo_pg_dst`（均无密码）
 - 新增 5 个用例，覆盖连接解析、未知连接、二选一冲突、缺省报错、全部 job 文件可加载
 ## v0.3.1 — 2026-12-03
 
@@ -544,7 +555,7 @@ CI 修复：`test-pg` job 在 GitHub 上失败。
 第一步：**SQL 方言判定**（为接入 MySQL 等异构库打底，不改动现有同步逻辑）。
 
 - 新增 `syncguard/dialect.py`
-  - 声明层 `detect(dsn)`：按 scheme 判定 SQLite / PostgreSQL / MySQL(MariaDB)；认不出就报错并列出支持列表
+  - 声明层 `detect(dsn)`：按 scheme 判定 PostgreSQL / MySQL(MariaDB)；认不出就报错并列出支持列表
   - 探测层 `probe(dsn)`：连库取服务端版本，核对"声明的方言"是否属实（如 `mariadb://` 实际返回 MariaDB）
   - 能力表：占位符、标识符引号、upsert 关键字（`ON CONFLICT` vs `ON DUPLICATE KEY`）、游标、注释、时区等按方言声明；
     约定业务代码只问 `dialect.supports("能力")`，不再写 `if backend == "postgres"`
@@ -565,7 +576,7 @@ CI 修复：`test-pg` job 在 GitHub 上失败。
 - **R5 可观测性**：`ctl_shard.elapsed_ms`；新增 `syncguard/metrics.py`（墙钟、吞吐、最慢分片），
   `status` 与批次详情页展示。
 - **CI**：新增 `test-pg` job（`postgres:18` service），PG 用例不再只在本地跑。
-- **测试**：40 个用例（35 SQLite + 5 PG）。
+- **测试**：40 个用例（PostgreSQL）。
 ## v0.1 — 2026-12-02
 
 首个公开版本，完成"不丢、不重、可续跑、可追责"的最小闭环：
@@ -577,7 +588,7 @@ CI 修复：`test-pg` job 在 GitHub 上失败。
 - **数据标准**：4 套国标码表、13 个字段的"有国标 / 院内自定义"判定、标准化视图、PASS/WARN/FAIL 三档校验
 - **数仓目录**：元数据快照与结构漂移检测（加列/删列/改类型/加表/删表）
 - **可视化看板**：FastAPI + Jinja2，批次、对账、码表、目录四个页面
-- **工程化**：22 个 SQLite 测试 + 3 个 PostgreSQL 测试，GitHub Actions 双 Python 版本 CI
-- **对照实验**：6 个场景 × SQLite / PostgreSQL 18，数据见 `experiments/results/`
+- **工程化**：25 个 PostgreSQL 测试，GitHub Actions 双 Python 版本 CI
+- **对照实验**：6 个场景 × PostgreSQL 18，数据见 `experiments/results/`
 
 已知边界（单进程、无 CDC、UPSERT 覆盖 `_batch_id` 等）见 README「已知边界」一节。

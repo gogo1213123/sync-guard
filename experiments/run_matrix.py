@@ -1,12 +1,11 @@
-"""对照实验矩阵（SQLite / PostgreSQL 通用）。
+"""对照实验矩阵（PostgreSQL）。
 
 把"批次标识 + 分片提交 + 幂等写"拆成单变量对照，每个场景都真实地杀一次进程，
 再按最常见的运维动作恢复，最后直接查库统计。
 
-    python experiments/run_matrix.py                 # SQLite
     python experiments/run_matrix.py --backend pg    # PostgreSQL（需先设 PGPASSWORD）
 
-输出：experiments/results/matrix[_pg].md 与 .csv
+输出：experiments/results/matrix_pg.md 与 .csv
 """
 from __future__ import annotations
 
@@ -27,7 +26,7 @@ sys.path.insert(0, PROJECT)
 from syncguard.config import load_job      # noqa: E402
 from syncguard.db import Db                # noqa: E402
 
-BACKEND = "sqlite"
+BACKEND = "pg"
 ROWS = 30000
 SHARD = 5000
 CRASH_SHARD = 3
@@ -53,9 +52,7 @@ RERUN3 = [
 
 
 def dsn_pair(root: str) -> tuple[str, str]:
-    if BACKEND == "pg":
-        return PG_SRC, PG_DST
-    return f"sqlite:///{root}/data/src.db", f"sqlite:///{root}/data/tgt.db"
+    return PG_SRC, PG_DST
 
 
 def write_job(root: str, commit: str, tech: bool, mode: str, unique: bool) -> str:
@@ -173,11 +170,11 @@ def to_markdown(rows: list[dict]) -> str:
 def main():
     global BACKEND, ROWS
     ap = argparse.ArgumentParser()
-    ap.add_argument("--backend", choices=["sqlite", "pg"], default="sqlite")
+    ap.add_argument("--backend", choices=["pg"], default="pg")
     ap.add_argument("--rows", type=int, default=30000)
     a = ap.parse_args()
     BACKEND, ROWS = a.backend, a.rows
-    suffix = "" if BACKEND == "sqlite" else "_pg"
+    suffix = "_pg"
 
     os.makedirs(WORK, exist_ok=True)
     os.makedirs(RESULTS, exist_ok=True)
@@ -192,7 +189,7 @@ def main():
         rows.append(run_repeat(*s))
 
     md = to_markdown(rows)
-    label = "SQLite" if BACKEND == "sqlite" else "PostgreSQL 18"
+    label = "PostgreSQL 18"
     with open(os.path.join(RESULTS, f"matrix{suffix}.md"), "w", encoding="utf-8") as f:
         f.write(f"# 实验矩阵（{label}，{ROWS} 行，崩溃点=分片 {CRASH_SHARD} 数据提交后）\n\n" + md)
     with open(os.path.join(RESULTS, f"matrix{suffix}.csv"), "w", encoding="utf-8-sig", newline="") as f:

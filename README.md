@@ -19,9 +19,10 @@
 ```powershell
 git clone https://github.com/gogo1213123/sync-guard.git
 cd sync-guard
-pip install -r requirements.txt
+pip install -r requirements.txt psycopg2-binary
 
-python -m pytest                                          # 223 个用例；未配 PG 时 10 个自动跳过
+# 先按下方「主目标：PostgreSQL」建库 + sg_test schema，并配置 SYNCGUARD_PG_SRC / SYNCGUARD_PG_DST
+python -m pytest                                          # 全量测试（PostgreSQL）
 python -m syncguard demo --job jobs/outpatient_diag_pg.yaml --rows 5000
 
 # 指标开发演示：规则表 xlsx → 三件套 → 装载 → 校验
@@ -45,7 +46,7 @@ python -m syncguard indicator --job jobs/indicator_demo.yaml --do verify --form 
 |---|---|---|
 | v0.1 | 同步引擎 | 分片双提交点 + 行级批次标识 + 四层对账 + 国标码表 + 数仓目录 |
 | v0.2 | 可靠性补强 | 覆盖前镜像回滚、归并对账、多进程抢占、质量规则、批次指标 |
-| v0.3.0 | 方言判定 | SQLite / PostgreSQL / MySQL 的能力表 + 连接探测 |
+| v0.3.0 | 方言判定 | PostgreSQL / MySQL 的能力表 + 连接探测 |
 | v0.3.1 | 连接档案 | `conn add/list/test/rm`，密码永不落盘 |
 | v0.4.0 | 作业引用连接 | `source/target` 可用 `connection:` 代替 `dsn:` |
 | v0.5.0 | 字段映射 | 直取 / 常量 / 类型转换 / 码值映射 / 拼接，PG→PG 跑通 |
@@ -61,7 +62,7 @@ python -m syncguard indicator --job jobs/indicator_demo.yaml --do verify --form 
 | v0.10.0 | 元数据管理 | 血缘关系分析 + 指标算法 + 存储周期（`/app/metadata`） |
 | v0.10.1 | 数据分层 | 7 层数据分层模型 + `/app/layers`（作业 `layer:` 标注） |
 | v0.11.0 | 安全 + 接口校验 | 分级分类/脱敏（`/app/security`）+ 接口质量校验（`/app/quality` 卡片） |
-| v0.12.0 | 作业调度 | 获取层 ETL 调度：cron 定时跑作业（`/app/schedule`，`scheduler.db`） |
+| v0.12.0 | 作业调度 | 获取层 ETL 调度：cron 定时跑作业（`/app/schedule`，本地 JSON 调度配置） |
 | **v1.0.0** | **收口** | 15 张页面截图重拍、三分钟验证补指标链路、文档收口 |
 | v1.1.0 | 企业模型 | 主题聚合（`aggregate` 作业：group_by + count/sum/avg/min/max，示例 `dm_visit_dept`） |
 | v1.2.0 | 界面改版 | 分组侧栏 + 图标、彩色 KPI 卡、快捷入口、浅/暗双主题；功能 0 删减 |
@@ -72,11 +73,12 @@ python -m syncguard indicator --job jobs/indicator_demo.yaml --do verify --form 
 | v1.6.0 | 用户管理页 | 账号从 CLI 搬到界面：建用户 / 改角色 / 重置密码 / 启停（admin 专用；最后一个 admin 不可停用或降级） |
 | v1.7.0 | 异步任务队列 | `taskq.py` + `/api/v1/tasks` + `/app/tasks`：作业异步执行、状态/日志轮询（任务队列页 + 作业页弹窗） |
 | v1.8.0 | BI 报表雏形 | `report.py` + `reports/*.yaml` + `/api/v1/reports` + `/app/report`（纯 CSS 条形图 + 明细表） |
-| v1.9.0 | 权限即时生效 | `verify_session` 回查 app.db（停用/降级立即生效）；导航「用户管理」仅 admin 可见 |
-| v1.10.0 | 去 SQLite 演示 | 演示作业全部改 PostgreSQL；删 `data/*.db`、`outpatient_diag.yaml`、`demo_sqlite` |
+| v1.9.0 | 权限即时生效 | `verify_session` 回查本地账号文件（停用/降级立即生效）；导航「用户管理」仅 admin 可见 |
+| v1.10.0 | PostgreSQL 单线 | 演示作业全部改 PostgreSQL；删除旧本地演示库与 `outpatient_diag.yaml` |
 | v1.11.0 | 收尾修复 | 内置报表改 PG 数据源；`aggregate` 支持 `null_label`（NULL 归入「未知」）；用户创建 201 / 校验错误统一 JSON；`/users` 路由守卫 |
 | v1.12.0 | 导航与首页改版 | 8 顶栏 → 5 工作域 + 管理员「系统管理」；常驻左栏 + 页内子标签；任务优先首页；`Ctrl+K` 页面搜索 + 最近访问；作业/运行/质量/调度/血缘中文化；目录与数据标准非属主 `42501` 权限修复 |
 | v1.13.0 | 聚焦核心流程 + 业务表名 | 主导航收敛为 4 项（首页 / 同步作业 / 数据资产 / 更多功能）；首页明确“选择作业 → 预检 → 运行 → 对账”四步；新增表/作业中文业务名映射与「业务表 / 内部表」切换；README 去掉实习时长表述 |
+| v1.14.0 | PostgreSQL-only | 彻底移除旧本地嵌入式库：数据层 / 查询 / 报表 / DDL / 方言 / 测试 / CI 统一 PostgreSQL；账号 / 调度 / 任务元数据改 JSON 文档；测试使用 `sg_test` 隔离 schema |
 
 ---
 
@@ -91,27 +93,25 @@ python -m syncguard indicator --job jobs/indicator_demo.yaml --do verify --form 
 CREATE ROLE syncguard LOGIN PASSWORD '<自定一个本地口令>';   -- 只在本机 demo 用，别写进仓库
 CREATE DATABASE syncguard_src OWNER syncguard;
 CREATE DATABASE syncguard_dst OWNER syncguard;
+
+-- 分别在 syncguard_src 和 syncguard_dst 中执行（测试隔离 schema）
+CREATE SCHEMA sg_test;
 ```
 
 ```powershell
 cd <项目目录>
 . .\local_env.ps1                                   # PGPASSWORD + 两个 DSN（该文件已 gitignore）
-python -m pytest tests/test_pg.py -v                # PG 端到端回归
+python -m pytest -v                                 # 全量测试（使用 sg_test 隔离 schema）
+python -m pytest tests/test_pg.py -v               # 仅 PG 端到端回归
 python -m syncguard demo --job jobs/outpatient_diag_pg.yaml --rows 20000
 python experiments/run_matrix.py --backend pg       # 六场景矩阵（PG 版）
 ```
 
 已在 **PostgreSQL 18.4** 实测：崩溃→恢复→对账→回滚全流程通过，
-六个场景的数字与 SQLite 侧完全一致（见 `experiments/results/matrix_pg.md`）。
+六个场景的完整结果见 `experiments/results/matrix_pg.md`。
 
----
-
-## 关于 SQLite
-
-v1.10.0 起，演示数据 / 演示作业一律走 PostgreSQL（`syncguard_src` / `syncguard_dst`）；
-v1.11.0 起内置报表（`reports/*.yaml`）也统一走 PostgreSQL。
-SQLite 只在单元测试的临时夹具里用（`tests/conftest.py` 的 `make_job`）——不依赖外部数据库，
-CI 的 `test` job 靠它跑全量用例。
+数据同步、查询、报表、测试与 CI 全部只使用 PostgreSQL；本地账号 / 调度 / 任务队列元数据使用
+`SYNCGUARD_HOME` 下的 JSON 文档，不再依赖嵌入式数据库。
 
 ## 可视化看板
 
@@ -142,8 +142,7 @@ python run_web.py        # 或 PyCharm 运行配置「⑨ 启动可视化」
 python -m syncguard comment --job jobs/outpatient_diag_pg.yaml
 ```
 
-`init` 建表时也会自动写入注释，重建表不会丢。SQLite 没有原生的表和列注释机制，
-该命令在 SQLite 上会跳过并提示——这不是缺陷，是两种数据库的能力差异。
+`init` 建表时也会自动写入注释，重建表不会丢。
 
 ---
 
@@ -311,13 +310,13 @@ python run_web.py            # http://127.0.0.1:5000/app
 
 - 后端 `syncguard/query.py`：`list_tables` / `list_columns` / `select_rows`；接口 `POST /api/v1/query/{tables,columns,rows}`
 - 安全：表名、字段名必须在数据库元数据里真实存在（白名单），标识符按方言加引号，`LIMIT` 服务端夹紧 1..1000；
-  SQLite 用 `mode=ro` 打开，PostgreSQL 用只读会话 + `statement_timeout=15s`
-- 密码仍不落盘：页面输入后只随请求进内存拼进 DSN；SQLite 不需要密码
+  PostgreSQL 用只读会话 + `statement_timeout=15s`，MySQL 只执行构造好的 SELECT
+- 密码仍不落盘：页面输入后只随请求进内存拼进 DSN
 - 数据库登录态：登录一次后记在服务端内存会话（绑定 web 登录，8h），切页 / 刷新不用重输；
   点「断开」或退出登录即清空，服务重启失效
 - 条件过滤：`字段 运算符 值`（= / != / 包含 / > / >= / < / <= / 为空 / 不为空），多条件 AND；
   字段走元数据白名单、值走参数绑定
-- 支持 PostgreSQL / MySQL / SQLite（驱动分别是 `psycopg2` / `pymysql` / 内置 `sqlite3`）
+- 支持 PostgreSQL / MySQL（驱动分别是 `psycopg2` / `pymysql`）
 
 ---
 
@@ -412,7 +411,7 @@ python tools/gen_warehouse.py --docx "D:\docs\核心数据集.docx" ^
 - **支持两种版式**，自动识别：核心数据集（`序号|数据项名称|数据项代码|…|主键`）与全民健康目录（`字段名|数据项|类型|宽度|要求|…`）
 - **输出**：`CREATE TABLE`（含复合主键与注释）、`lineages.yaml`（按实体域串联的逐跳追踪骨架）
 - **实测口径**：核心数据集 V1.3 → 20 张表 / 579 字段；全民目录 → 15 张表 / 736 字段
-- **已验证**：PG 18 上整段执行成功（20 表 / 579 列 / 20 主键，注释齐全）；SQLite 20/20 建表成功
+- **已验证**：PG 18 上整段执行成功（20 表 / 579 列 / 20 主键，注释齐全）
 - **未验证**：MySQL 版只是按语法生成，方言层未接，未在实例上跑过
 - **依赖**：只需标准库（`zipfile` + `ElementTree`），不引入 python-docx
 
@@ -487,7 +486,7 @@ target:
 |---|---|---|
 | 不支持"先清空再写入" | 那正是源端空表静默清空目标的原因（源端为空时熔断） | 若必须支持，需配合快照重命名 |
 | 不做 CDC / 增量水位线 | 先证明"同步可靠"，再谈"同步实时" | 二期 |
-| SQLite 上 `--workers` 无收益 | SQLite 单写者，并发会被写锁串行化 | 并发只在 PG 上有意义 |
+
 | 前镜像会随覆盖次数增长 | 每次覆盖存一份旧行快照，宽表 / 高频覆盖会放大存储 | 加保留期清理（按批次或时间） |
 | 映射只验证 PG→PG | 方言层尚未接 MySQL，先验证"规格 + 校验 + 执行"这条链路 | v0.6 接 MySQL 后再做异构映射 |
 | 映射不做自动推断 | 误映射的代价高于人工确认 | 后续做"候选建议 + 人工确认"，不直接执行 |
@@ -520,7 +519,8 @@ PG 对账把整表读进内存（→ 服务端游标 + 按主键归并）。
 ├─ run_web.py            看板启动入口
 ├─ webapp/               Web 入口（FastAPI）+ SPA 构建产物（static/app）
 ├─ syncguard/            核心代码
-│  ├─ db.py              连接与事务（SQLite / PostgreSQL）
+│  ├─ db.py              PostgreSQL 连接、事务与批量写
+│  ├─ localstore.py      本地 JSON 文档存储（users / scheduler / tasks）
 │  ├─ schema.py          源/目标/控制面建表语句
 │  ├─ control.py         批次登记、分片状态机、审计
 │  ├─ extract.py         分片规划 + keyset/offset 分页
@@ -531,20 +531,20 @@ PG 对账把整表读进内存（→ 服务端游标 + 按主键归并）。
 │  ├─ standards.py       数据标准：国标码表 / 字段对照 / 码表校验
 │  ├─ quality.py         数据质量规则：非空率 / 值域 / 范围 / 唯一
 │  ├─ metrics.py         批次指标：墙钟耗时 / 吞吐 / 慢分片
-│  ├─ dialect.py         SQL 方言判定与能力声明（SQLite / PostgreSQL / MySQL）
+│  ├─ dialect.py         SQL 方言判定与能力声明（PostgreSQL / MySQL）
 │  ├─ mapping.py         字段映射 + 码值映射（规格校验 / DDL / 转换）
 │  ├─ catalog.py         数仓目录：元数据扫描 / 快照 / 结构漂移
 │  ├─ spec.py            采集目录 DOCX -> 字段/主键 -> 建表 DDL + 链路骨架
 │  ├─ indicator.py       指标开发：规则表 xlsx -> 模块 -> 三件套 -> 装载 -> 校验
 │  ├─ aggregate.py       企业模型：主题聚合（group_by + count/sum/avg/min/max）
 │  ├─ join.py            融合中间层：两表等值关联成宽表（left/right + on + columns）
-│  ├─ taskq.py           异步任务队列：task.db + 单 worker + 日志（/api/v1/tasks）
+│  ├─ taskq.py           异步任务队列：tasks.json + 日志文件 + 单 worker（/api/v1/tasks）
 │  ├─ report.py          BI 报表：reports/*.yaml 只读报表（白名单列 / 排序 / 限行）
 │  ├─ layers.py          数据分层：作业 layer 标注 -> 7 层（接口层 → … → 信息子层）
 │  ├─ lineage.py         元数据：表级血缘 + 指标算法清单
 │  ├─ security.py        安全：字段分级分类（L1~L4）+ 脱敏样例
 │  ├─ interface.py       接口质量校验：源表体检（行数 / 主键 / 时间列 / 空值率）
-│  ├─ scheduler.py       获取层 ETL 调度：cron 定时跑作业（scheduler.db）
+│  ├─ scheduler.py       获取层 ETL 调度：cron 定时跑作业（scheduler.json）
 │  ├─ simulator.py       模拟数据
 │  └─ cli.py             命令行
 ├─ jobs/
@@ -559,8 +559,8 @@ PG 对账把整表读进内存（→ 服务端游标 + 按主键归并）。
 │  ├─ import_standard.py 标准码值导入器（CSV/XLSX → std_code_item，支持 dry-run）
 │  ├─ gen_warehouse.py   采集目录建仓器（DOCX → DDL / lineages.yaml）
 │  └─ make_demo_rules.py 生成演示规则表（标准库 xlsx 写入）
-├─ tests/                216 个测试（未配 PG 环境变量时 10 个自动跳过）
-├─ experiments/          对照实验矩阵（SQLite / PG 两套结果）
+├─ tests/                221 个测试（PostgreSQL + sg_test 隔离 schema；少数环境相关用例自动跳过）
+├─ experiments/          对照实验矩阵（PostgreSQL）
 ├─ local_env.ps1         PG 环境变量（gitignored）
 ├─ docs/design.md        设计说明与面试讲解
 ├─ docs/data_standards.md 数据标准说明（哪些字段有国标、哪些没有）

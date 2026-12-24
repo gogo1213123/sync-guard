@@ -57,7 +57,7 @@ def test_disable_blocks_login(home):
 
 
 def test_session_tamper_and_expiry(home):
-    auth.create_user("alice", "secret123", "viewer")     # v1.9.0 起 verify_session 回查 app.db
+    auth.create_user("alice", "secret123", "viewer")     # verify_session 回查本地账号文件
     tok = auth.sign_session("alice", "viewer", ttl=60)
     assert auth.verify_session(tok)["username"] == "alice"
     body, sig = tok.rsplit(".", 1)

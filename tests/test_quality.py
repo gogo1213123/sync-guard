@@ -1,7 +1,11 @@
-"""数据质量规则测试（SQLite）。"""
+"""数据质量规则测试（PostgreSQL 隔离 schema）。"""
+import os
+
 import pytest
+import yaml
 
 from syncguard import engine, quality
+from syncguard.config import ConfigError, load_job
 from syncguard.db import Db
 from syncguard.simulator import generate
 
@@ -20,8 +24,10 @@ RULES = [
 def _prepare(cfg, rows=200, dirty=0.0):
     engine.init_all(cfg, force=True)
     src = Db(cfg.source_dsn)
-    generate(src, cfg.source_table, rows, dirty=dirty)
-    return src
+    try:
+        generate(src, cfg.source_table, rows, dirty=dirty)
+    finally:
+        src.close()
 
 
 def _job(make_job, name="q", **kw):
@@ -68,7 +74,10 @@ def test_quality_range_catches_negative_amount(make_job):
     _prepare(cfg, rows=100)
     engine.run(cfg, log=lambda *a: None)
     tgt = Db(cfg.target_dsn)
-    tgt.execute(f"UPDATE {cfg.target_table} SET amount = -1 WHERE row_id = 1")
+    try:
+        tgt.execute(f"UPDATE {cfg.target_table} SET amount = -1 WHERE row_id = 1")
+    finally:
+        tgt.close()
 
     rule = {r["rule_id"]: r for r in quality.check(cfg, write=False)["rules"]}["amount_range"]
     assert rule["status"] == "FAIL"
@@ -80,7 +89,10 @@ def test_quality_warn_only_downgrades(make_job):
     _prepare(cfg, rows=100)
     engine.run(cfg, log=lambda *a: None)
     tgt = Db(cfg.target_dsn)
-    tgt.execute(f"UPDATE {cfg.target_table} SET dept_code = NULL WHERE row_id <= 20")  # 20% 缺失
+    try:
+        tgt.execute(f"UPDATE {cfg.target_table} SET dept_code = NULL WHERE row_id <= 20")  # 20% 缺失
+    finally:
+        tgt.close()
 
     res = quality.check(cfg, write=False)
     rule = {r["rule_id"]: r for r in res["rules"]}["dept_not_null"]
@@ -102,17 +114,18 @@ def test_quality_unique_detects_duplicates(make_job):
 
 
 def test_quality_rules_validated_at_load(make_job):
-    from syncguard.config import ConfigError, load_job
-    import os, yaml
     cfg = make_job("q_bad", rows=10)
     raw = {
-        "name": "bad", "source": {"dsn": "sqlite:///x.db", "table": "s"},
-        "target": {"dsn": "sqlite:///y.db", "table": "t"},
-        "key": ["visit_id"], "columns": ["visit_id"],
+        "name": "bad",
+        "source": {"dsn": cfg.source_dsn, "table": "s"},
+        "target": {"dsn": cfg.target_dsn, "table": "t"},
+        "key": ["visit_id"],
+        "columns": ["row_id", "visit_id"],
+        "shard": {"column": "row_id", "size": 10},
         "quality": {"rules": [{"id": "r1", "type": "nope"}]},
     }
     p = os.path.join(os.path.dirname(cfg.path), "bad.yaml")
     with open(p, "w", encoding="utf-8") as f:
         yaml.safe_dump(raw, f, allow_unicode=True)
-    with pytest.raises(ConfigError):
+    with pytest.raises(ConfigError, match="type 只能是"):
         load_job(p)

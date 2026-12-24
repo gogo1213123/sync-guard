@@ -153,14 +153,13 @@ def test_ddl_pg_has_pk_and_comments(hexin_docx):
     assert '"age" numeric(3)' in sql
 
 
-def test_ddl_mysql_and_sqlite_quoting(hexin_docx):
+def test_ddl_mysql_quoting_and_unsupported_dialect(hexin_docx):
     cat = spec.parse_docx(hexin_docx)
     my = spec.render_ddl(cat, "mysql", "", "")
     assert "`organiz_code` varchar(18) NOT NULL" in my
     assert "COMMENT '机构编码｜字符型18'" in my
-    lite = spec.render_ddl(cat, "sqlite", "", "")
-    assert '"organiz_code" TEXT NOT NULL' in lite
-    assert "COMMENT ON TABLE" not in lite
+    with pytest.raises(ValueError, match="不支持的方言"):
+        spec.render_ddl(cat, "oracle", "", "")
 
 
 def test_prefix_not_doubled(hexin_docx):

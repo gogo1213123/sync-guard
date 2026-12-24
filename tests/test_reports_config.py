@@ -1,6 +1,6 @@
 """仓库内置报表配置（reports/*.yaml）测试。
 
-v1.10.0 去 SQLite 后内置报表统一指向 PostgreSQL 目标库：这里只做离线校验
+内置报表统一指向 PostgreSQL 目标库：这里只做离线校验
 （load_report / build_sql / list_reports），不连接真实 PG。
 """
 from __future__ import annotations
@@ -41,13 +41,12 @@ def test_builtin_report_uses_postgres_dsn(path):
     assert d.source_table in sql and "LIMIT" in sql
 
 
-def test_builtin_report_files_have_no_sqlite_or_legacy_db_reference():
+def test_builtin_report_files_use_postgres_and_no_legacy_db_path():
     for path in _yaml_files():
         fn = os.path.basename(path)
         with open(path, "r", encoding="utf-8") as f:
             text = f.read()
         assert "data/target.db" not in text, f"{fn} 的配置或注释仍在引用 data/target.db"
-        assert "sqlite:///" not in text, f"{fn} 仍在引用 sqlite"
         assert "postgresql://" in text, f"{fn} 没有 PostgreSQL DSN"
 
 

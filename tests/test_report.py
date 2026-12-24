@@ -3,13 +3,14 @@ from __future__ import annotations
 
 import os
 import shutil
-import sqlite3
 import uuid
+from contextlib import closing
 
 import pytest
 import yaml
 
 from syncguard import report as rpt
+from syncguard.db import Db
 
 PROJECT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TMP = os.path.join(PROJECT, "_tmp", "report")
@@ -24,21 +25,27 @@ def workdir():
     shutil.rmtree(d, ignore_errors=True)
 
 
-def _seed_db(path: str, n: int = 6) -> str:
-    """建一个测试库：t_visit（科室汇总）+ t_visit_n（明细，用于聚合）。"""
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    conn = sqlite3.connect(path)
-    try:
-        conn.execute("CREATE TABLE t_visit (dept_code TEXT, visit_cnt INTEGER, amount_sum REAL)")
-        conn.executemany("INSERT INTO t_visit VALUES (?,?,?)",
-                         [(f"D{i:02d}", 10 * (i + 1), 100.0 * (i + 1) + 0.5) for i in range(n)])
-        conn.execute("CREATE TABLE t_visit_n (row_id INTEGER, dept_code TEXT, amount REAL)")
-        conn.executemany("INSERT INTO t_visit_n VALUES (?,?,?)",
-                         [(i, "D01" if i % 2 else "D02", float(i)) for i in range(1, 11)])
-        conn.commit()
-    finally:
-        conn.close()
-    return path
+def _seed_db(dsn: str, n: int = 6) -> str:
+    """在 pg 夹具的 sg_test schema 中建表：t_visit（汇总）+ t_visit_n（明细）。"""
+    with closing(Db(dsn)) as db:
+        db.execute("CREATE TABLE t_visit ("
+                   "dept_code TEXT, visit_cnt INTEGER, amount_sum DOUBLE PRECISION)")
+        db.execute("CREATE TABLE t_visit_n ("
+                   "row_id INTEGER, dept_code TEXT, amount DOUBLE PRECISION)")
+        visit_rows = [
+            (f"D{i:02d}", 10 * (i + 1), 100.0 * (i + 1) + 0.5)
+            for i in range(n)
+        ]
+        detail_rows = [
+            (i, "D01" if i % 2 else "D02", float(i))
+            for i in range(1, 11)
+        ]
+        with db.transaction():
+            db.bulk_write("INSERT INTO t_visit (dept_code, visit_cnt, amount_sum)",
+                          "", 3, visit_rows)
+            db.bulk_write("INSERT INTO t_visit_n (row_id, dept_code, amount)",
+                          "", 3, detail_rows)
+    return dsn
 
 
 def _write_yaml(reports_dir: str, filename: str, cfg: dict) -> str:
@@ -49,12 +56,12 @@ def _write_yaml(reports_dir: str, filename: str, cfg: dict) -> str:
     return p
 
 
-def _cfg(db_path, **over) -> dict:
+def _cfg(dsn: str, **over) -> dict:
     cfg = {
         "name": "dept_visit_report",
         "title": "科室就诊量 Top N",
         "description": "按科室汇总的就诊量",
-        "source": {"dsn": f"sqlite:///{db_path}", "table": "t_visit"},
+        "source": {"dsn": dsn, "table": "t_visit"},
         "columns": ["dept_code", "visit_cnt", "amount_sum"],
         "order_by": "visit_cnt",
         "order": "desc",
@@ -65,10 +72,10 @@ def _cfg(db_path, **over) -> dict:
 
 
 # ---------------- syncguard.report ----------------
-def test_run_report_columns_rows_order_limit(workdir):
-    db = _seed_db(os.path.join(workdir, "data", "t.db"))
+def test_run_report_columns_rows_order_limit(workdir, pg_dst_dsn):
+    dsn = _seed_db(pg_dst_dsn)
     rdir = os.path.join(workdir, "reports")
-    _write_yaml(rdir, "dept_visit_report.yaml", _cfg(db))
+    _write_yaml(rdir, "dept_visit_report.yaml", _cfg(dsn))
 
     out = rpt.run_report("dept_visit_report", rdir)
     assert out["name"] == "dept_visit_report"
@@ -81,7 +88,7 @@ def test_run_report_columns_rows_order_limit(workdir):
     assert set(out["rows"][0]) == {"dept_code", "visit_cnt", "amount_sum"}
 
     # asc 排序
-    _write_yaml(rdir, "dept_asc.yaml", _cfg(db, name="dept_asc", order="asc", limit=3))
+    _write_yaml(rdir, "dept_asc.yaml", _cfg(dsn, name="dept_asc", order="asc", limit=3))
     out = rpt.run_report("dept_asc", rdir)
     assert [r["visit_cnt"] for r in out["rows"]] == [10, 20, 30]
 
@@ -91,10 +98,10 @@ def test_run_report_columns_rows_order_limit(workdir):
     assert [r["visit_cnt"] for r in out["rows"]] == [60, 50, 40, 30]
 
 
-def test_default_limit_50_and_hard_cap_200(workdir):
-    db = _seed_db(os.path.join(workdir, "data", "t.db"), n=230)
+def test_default_limit_50_and_hard_cap_200(workdir, pg_dst_dsn):
+    dsn = _seed_db(pg_dst_dsn, n=230)
     rdir = os.path.join(workdir, "reports")
-    cfg = _cfg(db)
+    cfg = _cfg(dsn)
     cfg.pop("limit")
     _write_yaml(rdir, "dept_visit_report.yaml", cfg)
 
@@ -102,7 +109,7 @@ def test_default_limit_50_and_hard_cap_200(workdir):
     assert len(rpt.run_report("dept_visit_report", rdir, limit=999)["rows"]) == 200   # 硬上限 200
 
     # yaml 里写超上限也被夹到 200
-    _write_yaml(rdir, "big.yaml", _cfg(db, name="big", limit=9999))
+    _write_yaml(rdir, "big.yaml", _cfg(dsn, name="big", limit=9999))
     assert len(rpt.run_report("big", rdir)["rows"]) == 200
 
     # limit <= 0 是错误，不是“全部”
@@ -110,42 +117,46 @@ def test_default_limit_50_and_hard_cap_200(workdir):
         rpt.run_report("dept_visit_report", rdir, limit=0)
 
 
-def test_invalid_identifiers_raise_report_error(workdir):
-    db = _seed_db(os.path.join(workdir, "data", "t.db"))
+def test_invalid_identifiers_raise_report_error(workdir, pg_dst_dsn):
+    dsn = _seed_db(pg_dst_dsn)
     rdir = os.path.join(workdir, "reports")
 
     # 非法列名（带 SQL 注入）
     _write_yaml(rdir, "bad_col.yaml", _cfg(
-        db, name="bad_col", columns=["dept_code", "visit_cnt; DROP TABLE t_visit"], order_by="dept_code"))
+        dsn, name="bad_col",
+        columns=["dept_code", "visit_cnt; DROP TABLE t_visit"],
+        order_by="dept_code"))
     with pytest.raises(rpt.ReportError):
         rpt.run_report("bad_col", rdir)
 
     # 非法表名
     _write_yaml(rdir, "bad_table.yaml", _cfg(
-        db, name="bad_table", source={"dsn": f"sqlite:///{db}", "table": "t_visit; DROP TABLE t_visit"}))
+        dsn, name="bad_table",
+        source={"dsn": dsn, "table": "t_visit; DROP TABLE t_visit"}))
     with pytest.raises(rpt.ReportError):
         rpt.run_report("bad_table", rdir)
 
     # 以数字开头的列名
     _write_yaml(rdir, "bad_col2.yaml", _cfg(
-        db, name="bad_col2", columns=["dept_code", "1visit"], order_by="dept_code"))
+        dsn, name="bad_col2", columns=["dept_code", "1visit"], order_by="dept_code"))
     with pytest.raises(rpt.ReportError):
         rpt.run_report("bad_col2", rdir)
 
     # order_by 不在输出列里
-    _write_yaml(rdir, "bad_order.yaml", _cfg(db, name="bad_order", order_by="not_in_columns"))
+    _write_yaml(rdir, "bad_order.yaml", _cfg(dsn, name="bad_order",
+                                             order_by="not_in_columns"))
     with pytest.raises(rpt.ReportError):
         rpt.run_report("bad_order", rdir)
 
     # order 只能是 asc / desc
-    _write_yaml(rdir, "bad_dir.yaml", _cfg(db, name="bad_dir", order="sideways"))
+    _write_yaml(rdir, "bad_dir.yaml", _cfg(dsn, name="bad_dir", order="sideways"))
     with pytest.raises(rpt.ReportError):
         rpt.run_report("bad_dir", rdir)
 
     # 聚合函数白名单
     _write_yaml(rdir, "bad_fn.yaml", {
         "name": "bad_fn", "title": "x",
-        "source": {"dsn": f"sqlite:///{db}", "table": "t_visit_n"},
+        "source": {"dsn": dsn, "table": "t_visit_n"},
         "group_by": ["dept_code"],
         "metrics": [{"name": "x", "fn": "exec", "column": "amount"}],
         "order_by": "dept_code", "order": "asc",
@@ -154,21 +165,18 @@ def test_invalid_identifiers_raise_report_error(workdir):
         rpt.run_report("bad_fn", rdir)
 
     # 注入尝试没有真的删表
-    conn = sqlite3.connect(db)
-    try:
-        n = conn.execute("SELECT COUNT(*) FROM t_visit").fetchone()[0]
-    finally:
-        conn.close()
+    with closing(Db(dsn)) as db:
+        n = db.scalar("SELECT COUNT(*) FROM t_visit")
     assert n == 6
 
 
-def test_group_by_metrics_whitelist(workdir):
-    db = _seed_db(os.path.join(workdir, "data", "t.db"))
+def test_group_by_metrics_whitelist(workdir, pg_dst_dsn):
+    dsn = _seed_db(pg_dst_dsn)
     rdir = os.path.join(workdir, "reports")
     _write_yaml(rdir, "dept_agg.yaml", {
         "name": "dept_agg",
         "title": "聚合报表",
-        "source": {"dsn": f"sqlite:///{db}", "table": "t_visit_n"},
+        "source": {"dsn": dsn, "table": "t_visit_n"},
         "group_by": ["dept_code"],
         "metrics": [
             {"name": "rows_cnt", "fn": "count", "column": "*"},
@@ -188,20 +196,20 @@ def test_group_by_metrics_whitelist(workdir):
     by = {r["dept_code"]: r for r in out["rows"]}
     # t_visit_n：i=1..10，奇数 → D01（1,3,5,7,9 = 25），偶数 → D02（2,4,6,8,10 = 30）
     assert by["D01"]["rows_cnt"] == 5 and by["D02"]["rows_cnt"] == 5
-    assert by["D01"]["amount_sum"] == pytest.approx(25.0)
-    assert by["D02"]["amount_sum"] == pytest.approx(30.0)
-    assert by["D01"]["amount_avg"] == pytest.approx(5.0)
-    assert by["D01"]["amount_min"] == pytest.approx(1.0)
-    assert by["D02"]["amount_max"] == pytest.approx(10.0)
+    assert float(by["D01"]["amount_sum"]) == pytest.approx(25.0)
+    assert float(by["D02"]["amount_sum"]) == pytest.approx(30.0)
+    assert float(by["D01"]["amount_avg"]) == pytest.approx(5.0)
+    assert float(by["D01"]["amount_min"]) == pytest.approx(1.0)
+    assert float(by["D02"]["amount_max"]) == pytest.approx(10.0)
 
 
-def test_list_reports_sorted_and_skips_broken(workdir):
-    db = _seed_db(os.path.join(workdir, "data", "t.db"))
+def test_list_reports_sorted_and_skips_broken(workdir, pg_dst_dsn):
+    dsn = _seed_db(pg_dst_dsn)
     rdir = os.path.join(workdir, "reports")
-    _write_yaml(rdir, "b.yaml", _cfg(db, name="b_report", title="B", description="desc b"))
-    _write_yaml(rdir, "a.yaml", _cfg(db, name="a_report", title="A", description="desc a"))
+    _write_yaml(rdir, "b.yaml", _cfg(dsn, name="b_report", title="B", description="desc b"))
+    _write_yaml(rdir, "a.yaml", _cfg(dsn, name="a_report", title="A", description="desc a"))
     _write_yaml(rdir, "broken.yaml", {"name": "broken",
-                                      "source": {"dsn": f"sqlite:///{db}", "table": "t;drop"}})
+                                      "source": {"dsn": dsn, "table": "t;drop"}})
 
     items = rpt.list_reports(rdir)
     assert [i["name"] for i in items] == ["a_report", "b_report"]
@@ -211,29 +219,10 @@ def test_list_reports_sorted_and_skips_broken(workdir):
         rpt.run_report("broken", rdir)
 
 
-def test_relative_dsn_resolved_from_yaml_dir(workdir):
-    _seed_db(os.path.join(workdir, "data", "t.db"))
+def test_name_path_traversal_rejected(workdir, pg_dst_dsn):
+    dsn = _seed_db(pg_dst_dsn)
     rdir = os.path.join(workdir, "reports")
-    _write_yaml(rdir, "rel_report.yaml", _cfg(
-        None, name="rel_report", source={"dsn": "sqlite:///../data/t.db", "table": "t_visit"}))
-    out = rpt.run_report("rel_report", rdir)
-    assert len(out["rows"]) == 2
-    assert out["rows"][0]["visit_cnt"] == 60
-
-
-def test_missing_sqlite_source_raises_and_creates_nothing(workdir):
-    rdir = os.path.join(workdir, "reports")
-    missing = os.path.join(workdir, "data", "nope.db")
-    _write_yaml(rdir, "no_db.yaml", _cfg(missing, name="no_db"))
-    with pytest.raises(rpt.ReportError):
-        rpt.run_report("no_db", rdir)
-    assert not os.path.exists(missing)          # 只读报表不会顺手建空库
-
-
-def test_name_path_traversal_rejected(workdir):
-    db = _seed_db(os.path.join(workdir, "data", "t.db"))
-    rdir = os.path.join(workdir, "reports")
-    _write_yaml(rdir, "dept_visit_report.yaml", _cfg(db))
+    _write_yaml(rdir, "dept_visit_report.yaml", _cfg(dsn))
     for bad in ("../dept_visit_report", "..\\dept_visit_report", "a/b", "..", "", "a.b", "x y", "x\x00y"):
         with pytest.raises(rpt.ReportError):
             rpt.run_report(bad, rdir)
@@ -250,7 +239,7 @@ def test_unknown_report_raises_not_found(workdir):
 
 # ---------------- /api/v1/reports ----------------
 @pytest.fixture()
-def api(workdir, monkeypatch):
+def api(workdir, monkeypatch, pg_dst_dsn):
     pytest.importorskip("fastapi.testclient")
     pytest.importorskip("httpx")
     from fastapi import FastAPI
@@ -258,10 +247,11 @@ def api(workdir, monkeypatch):
     from webapp import api_reports
     from webapp.api_v1 import router as api_v1_router
 
-    db = _seed_db(os.path.join(workdir, "data", "t.db"))
+    dsn = _seed_db(pg_dst_dsn)
     rdir = os.path.join(workdir, "reports")
-    _write_yaml(rdir, "dept_visit_report.yaml", _cfg(db, name="dept_visit_report"))
-    _write_yaml(rdir, "dept_asc.yaml", _cfg(db, name="dept_asc", title="升序报表", order="asc", limit=3))
+    _write_yaml(rdir, "dept_visit_report.yaml", _cfg(dsn, name="dept_visit_report"))
+    _write_yaml(rdir, "dept_asc.yaml", _cfg(dsn, name="dept_asc", title="升序报表",
+                                            order="asc", limit=3))
     monkeypatch.setattr(api_reports, "REPORTS_DIR", rdir)
 
     home = os.path.join(workdir, "home")

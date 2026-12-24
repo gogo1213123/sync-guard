@@ -1,11 +1,11 @@
-"""v1.7.0 异步任务队列：把作业放到后台按顺序执行，实时把日志写进 SQLite。
+"""v1.7.0 异步任务队列：把作业放到后台按顺序执行，实时把日志写到独立日志文件。
 
 设计：
-- 存储放 SYNCGUARD_HOME/task.db（仓库外，和账号 / 调度 / 连接档案同目录）；
-  表 task 一行一个任务：queued → running → done / failed。
+- 元数据存 SYNCGUARD_HOME/tasks.json，日志存 SYNCGUARD_HOME/task_logs/<id>.log
+  （仓库外，和账号 / 调度 / 连接档案同目录）；任务状态 queued → running → done / failed。
 - 一个 daemon worker 线程 + 内存队列，同时只跑 1 个作业；首次 submit 时才懒启动线程，
   import 本模块不会起线程；队列清空后 worker 自行退出，下次 submit 再拉起。
-- sqlite 连接不跨线程：每个操作 / worker 线程各自新开连接；WAL 让读列表不被写日志阻塞。
+- 元数据用 localstore 的原子 JSON 写入；日志逐行追加并 flush，轮询可实时看到。
 - 执行口径与 webapp/api_v1.py 的 job_run 保持一致：
     aggregate → syncguard.aggregate.run(load_aggregate_job(path))
     join      → syncguard.join.run(load_join_job(path))
@@ -16,33 +16,23 @@ from __future__ import annotations
 import datetime as _dt
 import os
 import queue
-import sqlite3
 import threading
 import time
 import uuid
 
-from syncguard.connstore import home_dir
+from syncguard import localstore
 
 FMT = "%Y-%m-%d %H:%M:%S"
-
-DDL = """CREATE TABLE IF NOT EXISTS task (
-    id          TEXT PRIMARY KEY,
-    job         TEXT NOT NULL,
-    status      TEXT NOT NULL,
-    created_at  TEXT NOT NULL,
-    started_at  TEXT,
-    finished_at TEXT,
-    message     TEXT,
-    log         TEXT NOT NULL DEFAULT ''
-)"""
+_TASKS_FILE = "tasks.json"
+_LOG_DIR = "task_logs"
 
 _Q: "queue.Queue[tuple[str, str, str]]" = queue.Queue()
 _LOCK = threading.Lock()
 _WORKER: threading.Thread | None = None
 
 
-def db_path() -> str:
-    return os.path.join(home_dir(), "task.db")
+def state_path() -> str:
+    return localstore.path_for(_TASKS_FILE)
 
 
 def _now() -> str:
@@ -53,25 +43,77 @@ def _new_id() -> str:
     return "T" + _dt.datetime.now().strftime("%Y%m%d%H%M%S") + uuid.uuid4().hex[:6]
 
 
-def _connect() -> sqlite3.Connection:
-    """每个线程 / 每次操作新开连接（sqlite 连接不能跨线程共享）。"""
-    d = home_dir()
-    os.makedirs(d, exist_ok=True)
-    c = sqlite3.connect(db_path(), timeout=15)
-    c.row_factory = sqlite3.Row
-    c.execute("PRAGMA busy_timeout = 15000")
-    return c
+def _empty_state() -> dict:
+    return {"tasks": {}}
 
 
-def _init_db() -> None:
-    """建表 + 打开 WAL（只在 submit 持锁时调用，避免并发建表竞争）。"""
-    c = _connect()
+def _tasks_map(doc: dict) -> dict:
+    if not isinstance(doc, dict):
+        raise ValueError("任务数据文件格式错误：tasks.json")
+    tasks = doc.get("tasks")
+    if tasks is None:
+        tasks = {}
+        doc["tasks"] = tasks
+    if not isinstance(tasks, dict):
+        raise ValueError("任务数据文件格式错误：tasks")
+    return tasks
+
+
+def _task_view(raw: object, log: str | None = None) -> dict:
+    if not isinstance(raw, dict):
+        raise ValueError("任务记录格式错误")
+    out = {
+        "id": raw.get("id") or "",
+        "job": raw.get("job") or "",
+        "status": raw.get("status") or "",
+        "created_at": raw.get("created_at") or "",
+        "started_at": raw.get("started_at"),
+        "finished_at": raw.get("finished_at"),
+        "message": raw.get("message") or "",
+    }
+    if log is not None:
+        out["log"] = log
+    return out
+
+
+def _log_path(task_id: str) -> str:
+    return localstore.path_for(os.path.join(_LOG_DIR, f"{task_id}.log"))
+
+
+def _touch_log(task_id: str) -> None:
+    path = _log_path(task_id)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "a", encoding="utf-8", newline="\n"):
+        pass
+
+
+def _append_log(task_id: str, text: str) -> None:
+    path = _log_path(task_id)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "a", encoding="utf-8", newline="\n") as f:
+        f.write(text)
+        f.flush()
+
+
+def _read_log(task_id: str) -> str:
+    path = _log_path(task_id)
     try:
-        c.execute("PRAGMA journal_mode = WAL")
-        c.execute(DDL)
-        c.commit()
-    finally:
-        c.close()
+        with open(path, "r", encoding="utf-8", errors="replace", newline="") as f:
+            return f.read()
+    except FileNotFoundError:
+        return ""
+
+
+def _update_task(task_id: str, **fields) -> None:
+    def apply(doc: dict) -> dict:
+        tasks = _tasks_map(doc)
+        raw = tasks.get(task_id)
+        if isinstance(raw, dict):
+            raw.update(fields)
+            tasks[task_id] = raw
+        return doc
+
+    localstore.update_json(_TASKS_FILE, _empty_state(), apply)
 
 
 # ------------------------------------------------------------------ 公开 API
@@ -81,15 +123,20 @@ def submit(job_name: str, jobs_dir: str) -> str:
     task_id = _new_id()
     created = _now()
     with _LOCK:
-        _init_db()
-        c = _connect()
-        try:
-            c.execute(
-                "INSERT INTO task(id, job, status, created_at, message, log) VALUES (?,?,?,?,?,?)",
-                (task_id, job_name, "queued", created, "", ""))
-            c.commit()
-        finally:
-            c.close()
+        def insert(doc: dict) -> dict:
+            tasks = _tasks_map(doc)
+            tasks[task_id] = {
+                "id": task_id,
+                "job": job_name,
+                "status": "queued",
+                "created_at": created,
+                "started_at": None,
+                "finished_at": None,
+                "message": "",
+            }
+            return doc
+
+        localstore.update_json(_TASKS_FILE, _empty_state(), insert)
         _Q.put((task_id, job_name, jobs_dir))
         _ensure_worker_locked()
     return task_id
@@ -101,36 +148,22 @@ def list_tasks(limit: int = 20) -> list[dict]:
         limit = max(1, min(int(limit), 500))
     except (TypeError, ValueError):
         limit = 20
-    c = _connect()
-    try:
-        try:
-            rows = c.execute(
-                "SELECT id, job, status, created_at, started_at, finished_at, message "
-                "FROM task ORDER BY created_at DESC, rowid DESC LIMIT ?", (limit,)).fetchall()
-        except sqlite3.OperationalError as e:
-            if "no such table" in str(e).lower():
-                return []
-            raise
-        return [dict(r) for r in rows]
-    finally:
-        c.close()
+    doc = localstore.read_json(_TASKS_FILE, _empty_state())
+    tasks = _tasks_map(doc)
+    items = [(idx, _task_view(raw)) for idx, raw in enumerate(tasks.values())]
+    items.sort(key=lambda pair: (pair[1]["created_at"], pair[0]), reverse=True)
+    return [item for _, item in items[:limit]]
 
 
 def get_task(task_id: str) -> dict | None:
     """任务详情（含 log）；不存在返回 None。"""
     if not task_id:
         return None
-    c = _connect()
-    try:
-        try:
-            row = c.execute("SELECT * FROM task WHERE id=?", (task_id,)).fetchone()
-        except sqlite3.OperationalError as e:
-            if "no such table" in str(e).lower():
-                return None
-            raise
-        return dict(row) if row else None
-    finally:
-        c.close()
+    doc = localstore.read_json(_TASKS_FILE, _empty_state())
+    raw = _tasks_map(doc).get(task_id)
+    if not isinstance(raw, dict):
+        return None
+    return _task_view(raw, log=_read_log(task_id))
 
 
 def wait_idle(timeout: float = 5.0) -> bool:
@@ -174,7 +207,7 @@ def _worker_loop() -> None:
         try:
             _run_task(task_id, job_name, jobs_dir)
         except Exception:
-            pass        # _run_task 已尽力把失败写回 DB；worker 不能因为单条任务挂掉
+            pass        # _run_task 已尽力把失败写回元数据；worker 不能因为单条任务挂掉
         finally:
             _Q.task_done()
 
@@ -224,19 +257,15 @@ def _run_job(job_name: str, jobs_dir: str, log) -> str:
 
 
 def _run_task(task_id: str, job_name: str, jobs_dir: str) -> None:
-    c = _connect()
     try:
-        c.execute("UPDATE task SET status='running', started_at=?, message='' WHERE id=?",
-                  (_now(), task_id))
-        c.commit()
+        _touch_log(task_id)
+        _update_task(task_id, status="running", started_at=_now(), message="")
 
         def log(*args, **kwargs) -> None:
             line = " ".join(str(a) for a in args if a is not None).rstrip("\n")
             if not line:
                 return
-            c.execute("UPDATE task SET log = COALESCE(log, '') || ? WHERE id=?",
-                      (line + "\n", task_id))
-            c.commit()
+            _append_log(task_id, line + "\n")
 
         try:
             message = _run_job(job_name, jobs_dir, log)
@@ -248,15 +277,14 @@ def _run_task(task_id: str, job_name: str, jobs_dir: str) -> None:
                 log(f"[failed] {message}")
             except Exception:
                 pass
-        c.execute("UPDATE task SET status=?, finished_at=?, message=? WHERE id=?",
-                  (status, _now(), message[:1000], task_id))
-        c.commit()
+        _update_task(task_id, status=status, finished_at=_now(), message=message[:1000])
     except Exception as e:
         try:
-            c.execute("UPDATE task SET status='failed', finished_at=?, message=? WHERE id=?",
-                      (_now(), f"{type(e).__name__}: {e}"[:1000], task_id))
-            c.commit()
+            _update_task(
+                task_id,
+                status="failed",
+                finished_at=_now(),
+                message=f"{type(e).__name__}: {e}"[:1000],
+            )
         except Exception:
             pass
-    finally:
-        c.close()

@@ -1,4 +1,4 @@
-"""数据标准（码表）单元测试：SQLite 上就能跑，不依赖 PostgreSQL。"""
+"""数据标准（码表）测试：使用 PostgreSQL 测试 schema。"""
 import pytest
 
 from syncguard import standards
@@ -86,10 +86,16 @@ def test_field_without_standard_is_skipped(make_job):
     assert by_col["dept_code"]["status"] == "-"
 
 
-def test_std_view_is_postgres_only(make_job):
+def test_std_view_created_on_postgres(make_job):
+    from syncguard import engine
+
     cfg = make_job(name="view")
-    db = Db(cfg.source_dsn)
-    assert standards.ensure_std_view(db, cfg.source_table) is False
+    engine.init_all(cfg, force=True)
+    db = Db(cfg.target_dsn)
+    try:
+        assert standards.ensure_std_view(db, cfg.target_table) is True
+    finally:
+        db.close()
 
 
 def test_check_report_on_missing_table_does_not_raise(make_job):

@@ -224,9 +224,9 @@ def load_mapping(path: str) -> MappingSpec:
         spec = MappingSpec(
             path=path,
             name=raw["name"],
-            source_dsn=_pick_dsn(src, base, "source"),
+            source_dsn=_pick_dsn(src, "source"),
             source_table=src["table"],
-            target_dsn=_pick_dsn(tgt, base, "target"),
+            target_dsn=_pick_dsn(tgt, "target"),
             target_table=tgt["table"],
             key=list(raw["key"]),
             fields=fields,
@@ -258,12 +258,10 @@ def validate(spec: MappingSpec) -> list[dict]:
     tgt = Db(spec.target_dsn)
 
     def cols_of(db: Db, table: str) -> list[str]:
-        if db.kind == "postgres":
-            rows = db.rows(
-                "SELECT column_name AS c FROM information_schema.columns "
-                "WHERE table_schema=current_schema() AND table_name=?", (table,))
-            return [r["c"] for r in rows]
-        return [r["name"] for r in db.rows(f"PRAGMA table_info({table})")]
+        rows = db.rows(
+            "SELECT column_name AS c FROM information_schema.columns "
+            "WHERE table_schema=current_schema() AND table_name=?", (table,))
+        return [r["c"] for r in rows]
 
     src_cols = cols_of(src, spec.source_table)
     if not src_cols:

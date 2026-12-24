@@ -2,10 +2,10 @@ r"""账号与登录（v0.6.0，L2 小型团队版）。
 
 设计取舍
 --------
-- 账号存 SYNCGUARD_HOME/app.db（SQLite），与目标库解耦；不塞进被同步的库。
+- 账号存 SYNCGUARD_HOME/users.json（本地 JSON 文档），与目标库解耦；不塞进被同步的库。
 - 密码用 PBKDF2-HMAC-SHA256（20 万轮 + 每用户随机盐），不引第三方库。
 - 会话是 HMAC 签名的 cookie，服务端不存 session 表；密钥在 SYNCGUARD_HOME/session.key。
-  v1.9.0 起 verify_session 每次回查 app.db：被停用 → 会话立即失效；角色被改 → 以库里为准。
+  v1.9.0 起 verify_session 每次回查本地账号文件：被停用 → 会话立即失效；角色被改 → 以文件为准。
 - 不开放注册：只能由管理员用 `syncguard user add` 建号，符合"由我给出账号"的约定。
 - CSRF 目前只靠 SameSite=Lax（跨站 POST 不带 cookie）；更强的一次性 token 留到后续版本。
 """
@@ -17,39 +17,51 @@ import hmac
 import json
 import os
 import secrets
-import sqlite3
 import time
 
+from syncguard import localstore
 from syncguard.connstore import home_dir
 
 ROLES = ("viewer", "operator", "admin")
 _ROLE_RANK = {"viewer": 1, "operator": 2, "admin": 3}
 PBKDF2_ROUNDS = 200_000
 COOKIE_NAME = "sg_session"
+_USERS_FILE = "users.json"
 
 
 class AuthError(RuntimeError):
     pass
 
 
-def app_db_path() -> str:
-    return os.path.join(home_dir(), "app.db")
+def users_path() -> str:
+    return localstore.path_for(_USERS_FILE)
 
 
-def _conn() -> sqlite3.Connection:
-    os.makedirs(home_dir(), exist_ok=True)
-    conn = sqlite3.connect(app_db_path())
-    conn.row_factory = sqlite3.Row
-    conn.execute(
-        """CREATE TABLE IF NOT EXISTS app_user (
-               username   TEXT PRIMARY KEY,
-               role       TEXT NOT NULL,
-               pwd_hash   TEXT NOT NULL,
-               active     INTEGER NOT NULL DEFAULT 1,
-               created_at TEXT NOT NULL
-           )"""
-    )
-    return conn
+def _empty_doc() -> dict:
+    return {"users": {}}
+
+
+def _users_map(doc: dict) -> dict:
+    if not isinstance(doc, dict):
+        raise AuthError("账号数据文件格式错误：users.json")
+    users = doc.get("users")
+    if users is None:
+        users = {}
+        doc["users"] = users
+    if not isinstance(users, dict):
+        raise AuthError("账号数据文件格式错误：users.json")
+    return users
+
+
+def _user_view(username: str, raw: object) -> dict:
+    if not isinstance(raw, dict):
+        raise AuthError(f"账号数据格式错误：{username}")
+    return {
+        "username": raw.get("username") or username,
+        "role": raw.get("role") or "",
+        "active": 1 if raw.get("active") else 0,
+        "created_at": raw.get("created_at") or "",
+    }
 
 
 # ---------------- 密码 ----------------
@@ -80,88 +92,106 @@ def create_user(username: str, password: str, role: str = "viewer") -> None:
         raise AuthError("用户名不能为空")
     if role not in ROLES:
         raise AuthError(f"角色只能是 {'/'.join(ROLES)}")
-    conn = _conn()
-    try:
-        conn.execute("INSERT INTO app_user(username, role, pwd_hash, active, created_at) VALUES (?,?,?,1,?)",
-                     (username, role, hash_password(password), time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())))
-        conn.commit()
-    except sqlite3.IntegrityError as e:
-        raise AuthError(f"用户名已存在：{username}") from e
-    finally:
-        conn.close()
+    pwd_hash = hash_password(password)
+    created_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+    def apply(doc: dict) -> dict:
+        users = _users_map(doc)
+        if username in users:
+            raise AuthError(f"用户名已存在：{username}")
+        users[username] = {
+            "username": username,
+            "role": role,
+            "pwd_hash": pwd_hash,
+            "active": 1,
+            "created_at": created_at,
+        }
+        return doc
+
+    localstore.update_json(_USERS_FILE, _empty_doc(), apply)
 
 
 def list_users() -> list[dict]:
-    conn = _conn()
-    try:
-        return [dict(r) for r in conn.execute(
-            "SELECT username, role, active, created_at FROM app_user ORDER BY username")]
-    finally:
-        conn.close()
+    doc = localstore.read_json(_USERS_FILE, _empty_doc())
+    users = _users_map(doc)
+    return [_user_view(name, users[name]) for name in sorted(users)]
 
 
 def set_password(username: str, password: str) -> None:
-    conn = _conn()
-    try:
-        cur = conn.execute("UPDATE app_user SET pwd_hash=? WHERE username=?",
-                           (hash_password(password), username))
-        conn.commit()
-        if cur.rowcount == 0:
+    pwd_hash = hash_password(password)
+
+    def apply(doc: dict) -> dict:
+        users = _users_map(doc)
+        if username not in users:
             raise AuthError(f"用户不存在：{username}")
-    finally:
-        conn.close()
+        users[username]["pwd_hash"] = pwd_hash
+        return doc
+
+    localstore.update_json(_USERS_FILE, _empty_doc(), apply)
 
 
 def set_active(username: str, active: bool) -> None:
-    conn = _conn()
-    try:
-        cur = conn.execute("UPDATE app_user SET active=? WHERE username=?",
-                           (1 if active else 0, username))
-        conn.commit()
-        if cur.rowcount == 0:
+    def apply(doc: dict) -> dict:
+        users = _users_map(doc)
+        if username not in users:
             raise AuthError(f"用户不存在：{username}")
-    finally:
-        conn.close()
+        users[username]["active"] = 1 if active else 0
+        return doc
+
+    localstore.update_json(_USERS_FILE, _empty_doc(), apply)
 
 
 def set_role(username: str, role: str) -> None:
     if role not in ROLES:
         raise AuthError(f"角色只能是 {'/'.join(ROLES)}")
-    conn = _conn()
-    try:
-        cur = conn.execute("UPDATE app_user SET role=? WHERE username=?", (role, username))
-        conn.commit()
-        if cur.rowcount == 0:
+
+    def apply(doc: dict) -> dict:
+        users = _users_map(doc)
+        if username not in users:
             raise AuthError(f"用户不存在：{username}")
-    finally:
-        conn.close()
+        users[username]["role"] = role
+        return doc
+
+    localstore.update_json(_USERS_FILE, _empty_doc(), apply)
 
 
 def verify_login(username: str, password: str) -> dict | None:
-    conn = _conn()
-    try:
-        row = conn.execute("SELECT * FROM app_user WHERE username=?", (username,)).fetchone()
-    finally:
-        conn.close()
-    if not row or not row["active"]:
+    doc = localstore.read_json(_USERS_FILE, _empty_doc())
+    raw = _users_map(doc).get(username)
+    if not isinstance(raw, dict) or not raw.get("active"):
         return None
-    if not verify_password(password, row["pwd_hash"]):
+    if not verify_password(password, raw.get("pwd_hash") or ""):
         return None
-    return {"username": row["username"], "role": row["role"]}
+    return {"username": raw.get("username") or username, "role": raw.get("role") or ""}
 
 
 def ensure_bootstrap() -> str | None:
     """首次运行时建一个 admin，返回随机初始密码（只这一次）；已有人则返回 None。"""
-    conn = _conn()
-    try:
-        n = conn.execute("SELECT COUNT(*) FROM app_user").fetchone()[0]
-    finally:
-        conn.close()
-    if n:
+    doc = localstore.read_json(_USERS_FILE, _empty_doc())
+    if _users_map(doc):
         return None
     pwd = secrets.token_urlsafe(9)
-    create_user("admin", pwd, "admin")
-    return pwd
+    pwd_hash = hash_password(pwd)
+    created_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    created = False
+
+    def apply(current: dict) -> dict:
+        nonlocal created
+        users = _users_map(current)
+        if users:
+            return current
+        users["admin"] = {
+            "username": "admin",
+            "role": "admin",
+            "pwd_hash": pwd_hash,
+            "active": 1,
+            "created_at": created_at,
+        }
+        created = True
+        return current
+
+    localstore.update_json(_USERS_FILE, _empty_doc(), apply)
+    return pwd if created else None
 
 
 # ---------------- 会话 ----------------
@@ -197,14 +227,15 @@ def get_user_state(username: str | None) -> dict | None:
     """按用户名取 {username, role, active}；不存在返回 None。"""
     if not username:
         return None
-    conn = _conn()
-    try:
-        row = conn.execute(
-            "SELECT username, role, active FROM app_user WHERE username=?", (username,)
-        ).fetchone()
-    finally:
-        conn.close()
-    return dict(row) if row else None
+    doc = localstore.read_json(_USERS_FILE, _empty_doc())
+    raw = _users_map(doc).get(username)
+    if not isinstance(raw, dict):
+        return None
+    return {
+        "username": raw.get("username") or username,
+        "role": raw.get("role") or "",
+        "active": 1 if raw.get("active") else 0,
+    }
 
 
 def verify_session(token: str | None) -> dict | None:
@@ -220,7 +251,7 @@ def verify_session(token: str | None) -> dict | None:
         return None
     if int(data.get("exp", 0)) < time.time():
         return None
-    # v1.9.0：回查 app.db —— 停用 / 改角色立即生效，不用等 token 过期
+    # v1.9.0：回查本地账号文件 —— 停用 / 改角色立即生效，不用等 token 过期
     row = get_user_state(data.get("u"))
     if not row or not row["active"]:
         return None

@@ -3,9 +3,9 @@
 用户只提供 连接名 / 表名 / 字段名 / 行数上限，不写 SQL。安全模型：
 
 1. 表名、字段名必须命中数据库元数据里的真实对象（白名单），不是把输入拼进 SQL；
-2. 标识符按方言加引号并转义（PostgreSQL / SQLite 用双引号，MySQL 用反引号）；
+2. 标识符按方言加引号并转义（PostgreSQL 用双引号，MySQL 用反引号）；
 3. LIMIT 由服务端夹紧到 1..MAX_LIMIT；
-4. 连接本身只读：SQLite 用 `mode=ro` 打开，PostgreSQL 用只读会话并设 statement_timeout，
+4. 连接本身只读：PostgreSQL 用只读会话并设 statement_timeout，
    MySQL 只执行这里构造的 SELECT。
 """
 from __future__ import annotations
@@ -13,12 +13,9 @@ from __future__ import annotations
 import contextlib
 import datetime as _dt
 import decimal
-import os
-import sqlite3
 import time
-from pathlib import Path
 from typing import Any, Sequence
-from urllib.parse import quote, unquote, urlsplit
+from urllib.parse import unquote, urlsplit
 
 from syncguard import dialect as dg
 
@@ -52,19 +49,6 @@ def _q(kind: str, ident: str) -> str:
 def _open(dsn: str):
     """打开一个只读连接，yield (kind, connection)。"""
     d = dg.detect(dsn)
-
-    if d.name == "sqlite":
-        path = dsn[len("sqlite:///"):]
-        if not os.path.exists(path):
-            raise QueryError(f"SQLite 文件不存在：{path}", status=404)
-        uri = "file:" + quote(Path(path).resolve().as_posix(), safe="/:") + "?mode=ro"
-        conn = sqlite3.connect(uri, uri=True)
-        conn.row_factory = sqlite3.Row
-        try:
-            yield "sqlite", conn
-        finally:
-            conn.close()
-        return
 
     if d.name == "postgres":
         try:
@@ -110,13 +94,6 @@ def _open(dsn: str):
 
 
 def _table_rows(kind: str, conn) -> list[dict]:
-    if kind == "sqlite":
-        cur = conn.execute(
-            "SELECT name, type FROM sqlite_master "
-            "WHERE type IN ('table','view') AND name NOT LIKE 'sqlite_%' ORDER BY name")
-        return [{"schema": "", "name": r["name"], "kind": r["type"], "display": r["name"]}
-                for r in cur.fetchall()]
-
     if kind == "postgres":
         cur = conn.cursor()
         cur.execute(
@@ -144,11 +121,6 @@ def _table_rows(kind: str, conn) -> list[dict]:
 
 
 def _column_rows(kind: str, conn, t: dict) -> list[dict]:
-    if kind == "sqlite":
-        cur = conn.execute(f"PRAGMA table_info({_q(kind, t['name'])})")
-        return [{"name": r["name"], "type": r["type"] or "",
-                 "nullable": "NO" if r["notnull"] else "YES"} for r in cur.fetchall()]
-
     cur = conn.cursor()
     if kind == "postgres":
         cur.execute(
@@ -192,7 +164,7 @@ def _build_where(kind: str, columns: list[str], filters: Sequence[dict] | None):
     """[{field, op, value}] → (where 子句列表, 参数列表)。字段白名单 + 值全部走占位符。"""
     clauses: list[str] = []
     params: list = []
-    ph = "?" if kind == "sqlite" else "%s"
+    ph = "%s"
     for i, f in enumerate(filters or [], 1):
         if not isinstance(f, dict):
             raise QueryError(f"第 {i} 个条件格式不对")
@@ -233,20 +205,12 @@ def _select(kind: str, conn, t: dict, fields: list[str], limit: int,
     if kind == "postgres":
         sql = (f"SELECT {cols_sql} FROM {_q(kind, t['schema'])}.{_q(kind, t['name'])}"
                f"{where_sql} LIMIT %s")
-        cur = conn.cursor()
-        cur.execute(sql, tuple(args))
-        rows = cur.fetchall()
-        cur.close()
-    elif kind == "mysql":
-        sql = f"SELECT {cols_sql} FROM {_q(kind, t['name'])}{where_sql} LIMIT %s"
-        cur = conn.cursor()
-        cur.execute(sql, tuple(args))
-        rows = cur.fetchall()
-        cur.close()
     else:
-        sql = f"SELECT {cols_sql} FROM {_q(kind, t['name'])}{where_sql} LIMIT ?"
-        cur = conn.execute(sql, tuple(args))
-        rows = [tuple(r) for r in cur.fetchall()]
+        sql = f"SELECT {cols_sql} FROM {_q(kind, t['name'])}{where_sql} LIMIT %s"
+    cur = conn.cursor()
+    cur.execute(sql, tuple(args))
+    rows = cur.fetchall()
+    cur.close()
     truncated = len(rows) > limit
     rows = rows[:limit]
     return [[_jsonable(v) for v in r] for r in rows], truncated

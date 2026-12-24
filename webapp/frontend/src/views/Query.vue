@@ -222,7 +222,7 @@ const loginForm = reactive({ conn: '', password: '' })
 
 const loginNeedPassword = computed(() => {
   const c = conns.value.find((x) => x.name === loginForm.conn)
-  return !!c && c.dialect !== 'sqlite'
+  return !!c
 })
 
 const visibleColumns = computed(() => {
@@ -243,7 +243,7 @@ function tableOptionLabel(t: any): string {
 }
 
 function displayType(d: string) {
-  const m: Record<string, string> = { postgres: 'PostgreSQL', mysql: 'MySQL', sqlite: 'SQLite' }
+  const m: Record<string, string> = { postgres: 'PostgreSQL', mysql: 'MySQL' }
   return m[d] || d
 }
 
@@ -436,7 +436,6 @@ onMounted(async () => {
 .type-chip .dot { width: 8px; height: 8px; border-radius: 50%; background: #999; }
 .type-chip.postgres .dot { background: #336791; }
 .type-chip.mysql .dot { background: #00758f; }
-.type-chip.sqlite .dot { background: #003b57; }
 
 .builder { margin-top: 14px; }
 .row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }

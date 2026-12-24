@@ -13,7 +13,6 @@
     order: desc
     limit: 10
 
-（dsn 也可写 sqlite:/// 相对路径，仅用于测试 / 本地临时库，相对路径以该 yaml 所在目录为基准。）
 
 可选 group_by + metrics（复用 aggregate 的白名单聚合函数 count/sum/avg/min/max）：
 
@@ -40,7 +39,6 @@ from dataclasses import dataclass, field
 import yaml
 
 from syncguard.aggregate import FNS, Metric
-from syncguard.config import _resolve_dsn
 from syncguard.db import Db
 
 DEFAULT_LIMIT = 50
@@ -128,7 +126,7 @@ def load_report(path: str) -> ReportDef:
     if not isinstance(src, dict) or not src.get("dsn") or not src.get("table"):
         raise ReportError(f"{fn} 缺少 source.dsn / source.table")
     table = _ident(src.get("table"), f"{fn} source.table")
-    dsn = _resolve_dsn(str(src.get("dsn")).strip(), base)
+    dsn = str(src.get("dsn")).strip()
 
     group_by_raw = raw.get("group_by") or []
     metrics_raw = raw.get("metrics") or []
@@ -246,11 +244,6 @@ def build_sql(defn: ReportDef, limit: int | None = None) -> str:
 
 
 def _open_db(dsn: str) -> Db:
-    if dsn.startswith("sqlite:///"):
-        p = dsn[len("sqlite:///"):]
-        if not os.path.isfile(p):
-            # 只读报表不能因为库文件缺失而顺手建一个空库
-            raise ReportError(f"报表数据源不存在：{p}")
     return Db(dsn)
 
 

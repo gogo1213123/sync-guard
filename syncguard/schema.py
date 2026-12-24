@@ -132,7 +132,6 @@ CONTROL_DDL = [
 ]
 # =====================================================================
 # 表与字段注释（PostgreSQL 原生 COMMENT ON）
-# SQLite 没有原生注释，apply_comments 在非 PG 后端直接跳过。
 # =====================================================================
 
 BUSINESS_COMMENTS = {
@@ -300,9 +299,7 @@ def target_comment_map(cfg: JobConfig) -> dict:
 
 
 def apply_comments(db, mapping: dict) -> int:
-    """写入表与字段注释。SQLite 无原生注释，直接跳过并返回 0。"""
-    if db.kind != "postgres":
-        return 0
+    """写入表与字段注释（PostgreSQL COMMENT ON）。"""
     count = 0
     for table, spec in mapping.items():
         db.execute(f"COMMENT ON TABLE {table} IS {_lit(spec['table'])}")

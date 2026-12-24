@@ -1,6 +1,6 @@
 # 示例报表：科室血常规 hgb 均值 Top 10
 # 来源：中度中间层表 dwa_dept_lab（jobs/dwa_dept_lab.yaml 聚合产出）
-# 数据源：本机 PostgreSQL 目标库 syncguard_dst（v1.10.0 起去 SQLite，内置报表统一查 PG）
+# 数据源：本机 PostgreSQL 目标库 syncguard_dst
 name: dept_lab_report
 title: 科室血常规 hgb 均值 Top 10
 description: 各科室血常规检验行数与血红蛋白（HGB）均值/最大/最小，按 hgb 均值倒序取前 10（数据源：中度中间层 dwa_dept_lab）

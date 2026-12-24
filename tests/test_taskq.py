@@ -1,4 +1,4 @@
-"""异步任务队列测试：syncguard/taskq.py（SQLite + 单 worker）与 webapp/api_tasks.py。"""
+"""异步任务队列测试：syncguard/taskq.py（PostgreSQL + 单 worker）与 webapp/api_tasks.py。"""
 import os
 import shutil
 import time
@@ -15,14 +15,20 @@ TMP = os.path.join(PROJECT, "_tmp", "taskq")
 
 
 @pytest.fixture()
-def env(monkeypatch):
+def env(monkeypatch, pg_src_dsn, pg_dst_dsn):
     d = os.path.join(TMP, uuid.uuid4().hex[:8])
     home = os.path.join(d, "home")
     jobs = os.path.join(d, "jobs")
     os.makedirs(home, exist_ok=True)
     os.makedirs(jobs, exist_ok=True)
     monkeypatch.setenv("SYNCGUARD_HOME", home)
-    yield {"root": d, "home": home, "jobs": jobs}
+    yield {
+        "root": d,
+        "home": home,
+        "jobs": jobs,
+        "src_dsn": pg_src_dsn,
+        "dst_dsn": pg_dst_dsn,
+    }
     assert taskq.wait_idle(10.0), "测试结束时仍有任务 / worker 线程没结束"
     shutil.rmtree(d, ignore_errors=True)
 
@@ -33,38 +39,41 @@ def client(env, monkeypatch):
     pytest.importorskip("httpx")
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
-    from webapp import api_tasks
+    from webapp import api_tasks, api_v1
     from webapp.api_tasks import router as api_tasks_router
     from webapp.api_v1 import router as api_v1_router
 
     monkeypatch.setattr(api_tasks, "JOBS_DIR", env["jobs"])
+    monkeypatch.setattr(api_v1, "JOBS_DIR", env["jobs"])
     app = FastAPI()
     app.include_router(api_v1_router)
     app.include_router(api_tasks_router)
     return TestClient(app, follow_redirects=False)
 
 
-def _make_aggregate_job(root: str, jobs_dir: str, name: str) -> str:
-    """建 sqlite 源表 + 聚合作业 yaml，返回目标 dsn。"""
-    src = os.path.join(root, f"{name}_src.db")
-    tgt = os.path.join(root, f"{name}_tgt.db")
-    db = Db(f"sqlite:///{src}")
+def _make_aggregate_job(env: dict, name: str) -> str:
+    """在 PG 测试 schema 建源表 + 聚合作业 yaml，返回目标 DSN。"""
+    src = Db(env["src_dsn"])
     try:
-        db.execute("CREATE TABLE t_detail (id INTEGER, dept TEXT, amount REAL)")
-        db.bulk_write("INSERT INTO t_detail (id, dept, amount)", "", 3,
-                      [(1, "D1", 10.0), (2, "D1", 20.0), (3, "D2", 5.0)])
+        src.execute("CREATE TABLE t_detail (id INTEGER, dept TEXT, amount DOUBLE PRECISION)")
+        src.bulk_write("INSERT INTO t_detail (id, dept, amount)", "", 3,
+                       [(1, "D1", 10.0), (2, "D1", 20.0), (3, "D2", 5.0)])
     finally:
-        db.close()
+        src.close()
+
     spec = {
-        "name": name, "kind": "aggregate", "layer": "企业模型",
-        "source": {"dsn": f"sqlite:///{src}", "table": "t_detail"},
-        "target": {"dsn": f"sqlite:///{tgt}", "table": "dm_t"},
+        "name": name,
+        "kind": "aggregate",
+        "layer": "企业模型",
+        "source": {"dsn": env["src_dsn"], "table": "t_detail"},
+        "target": {"dsn": env["dst_dsn"], "table": "dm_t"},
         "group_by": ["dept"],
         "metrics": [{"name": "cnt", "fn": "count", "column": "*", "dtype": "integer"}],
     }
-    with open(os.path.join(jobs_dir, f"{name}.yaml"), "w", encoding="utf-8") as f:
+    with open(os.path.join(env["jobs"], f"{name}.yaml"), "w",
+              encoding="utf-8", newline="\n") as f:
         yaml.safe_dump(spec, f, allow_unicode=True, sort_keys=False)
-    return f"sqlite:///{tgt}"
+    return env["dst_dsn"]
 
 
 def _wait_done(task_id: str, timeout: float = 10.0) -> dict:
@@ -111,7 +120,7 @@ def _csrf(c):
 
 # ------------------------------------------------------------------ taskq
 def test_submit_aggregate_job_done(env):
-    tgt_dsn = _make_aggregate_job(env["root"], env["jobs"], "agg_task")
+    tgt_dsn = _make_aggregate_job(env, "agg_task")
 
     tid = taskq.submit("agg_task", env["jobs"])
     assert tid.startswith("T") and len(tid) > 12
@@ -132,7 +141,7 @@ def test_submit_aggregate_job_done(env):
     assert items and items[0]["id"] == tid and items[0]["status"] == "done"
     assert "log" not in items[0]              # 列表不返回大字段 log
 
-    # 同一秒内再提交一个：按 rowid 倒序排在最前
+    # 同一秒内再提交一个：按提交顺序倒序排在最前
     tid2 = taskq.submit("agg_task", env["jobs"])
     _wait_done(tid2)
     assert taskq.list_tasks(1)[0]["id"] == tid2
@@ -180,7 +189,7 @@ def test_submit_sync_job_writes_log(env, make_job):
 
 # ------------------------------------------------------------------ API
 def test_run_async_api(client, env):
-    tgt_dsn = _make_aggregate_job(env["root"], env["jobs"], "agg_async")
+    tgt_dsn = _make_aggregate_job(env, "agg_async")
     _login(client, "op_async", "secret123", "operator")
     h = {"X-CSRF-Token": _csrf(client)}
 
@@ -215,7 +224,8 @@ def test_run_async_api(client, env):
     assert client.post("/api/v1/jobs/no_such_job/run-async", headers=h).status_code == 404
 
     # 映射规格不能进异步队列
-    with open(os.path.join(env["jobs"], "map_async.yaml"), "w", encoding="utf-8") as f:
+    with open(os.path.join(env["jobs"], "map_async.yaml"), "w",
+              encoding="utf-8", newline="\n") as f:
         yaml.safe_dump({"name": "map_async", "fields": [{"from": "a", "to": "b"}]},
                        f, allow_unicode=True)
     assert client.post("/api/v1/jobs/map_async/run-async", headers=h).status_code == 422

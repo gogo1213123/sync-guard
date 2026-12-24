@@ -42,9 +42,9 @@ def test_ensure_catalog_propagates_unexpected_comment_error():
         cat.ensure_catalog(db)
 
 
-def test_ensure_catalog_rejects_sqlite():
-    class _SQLite:
-        kind = "sqlite"
+def test_ensure_catalog_rejects_non_postgres():
+    class _Other:
+        kind = "mysql"
 
     with pytest.raises(RuntimeError, match="PostgreSQL"):
-        cat.ensure_catalog(_SQLite())
+        cat.ensure_catalog(_Other())

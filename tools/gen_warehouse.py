@@ -1,4 +1,4 @@
-r"""建仓脚本：把采集目录 DOCX 转成 CREATE TABLE（PG / MySQL / SQLite）+ 溯源链路骨架。
+r"""建仓脚本：把采集目录 DOCX 转成 CREATE TABLE（PG / MySQL）+ 溯源链路骨架。
 
 用法
 ----
@@ -27,7 +27,7 @@ from syncguard import spec  # noqa: E402
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="采集目录 DOCX -> 建表 DDL / 链路骨架")
     ap.add_argument("--docx", required=True, help="采集目录 .docx 路径")
-    ap.add_argument("--dialect", default="pg", choices=["pg", "mysql", "sqlite"])
+    ap.add_argument("--dialect", default="pg", choices=["pg", "mysql"])
     ap.add_argument("--schema", default="ods", help="目标 schema（空串表示不带 schema）")
     ap.add_argument("--prefix", default="", help="表名前缀；表名已带该前缀时自动跳过")
     ap.add_argument("--out", help="DDL 输出文件；缺省打印到 stdout")

@@ -21,7 +21,6 @@ from dataclasses import dataclass, field
 
 import yaml
 
-from syncguard.config import _resolve_dsn
 from syncguard.db import Db
 from syncguard.indicator import _sql_type
 
@@ -77,8 +76,8 @@ def load_aggregate_job(path: str) -> AggregateJob:
         job = AggregateJob(
             path=path, name=str(raw["name"]), description=raw.get("description", ""),
             layer=str(raw.get("layer") or "企业模型"),
-            source_dsn=_resolve_dsn(src["dsn"], base), source_table=src["table"],
-            target_dsn=_resolve_dsn(tgt["dsn"], base), target_table=tgt["table"],
+            source_dsn=src["dsn"], source_table=src["table"],
+            target_dsn=tgt["dsn"], target_table=tgt["table"],
             group_by=list(raw.get("group_by") or []),
             metrics=[Metric(name=str(m["name"]), fn=str(m["fn"]).lower(),
                             column=str(m.get("column") or "*"),
@@ -124,7 +123,7 @@ def run(job: AggregateJob) -> dict:
         cols = list(job.group_by) + [m.name for m in job.metrics]
         ddl = ", ".join(
             [f"{c} TEXT" for c in job.group_by] +
-            [f"{m.name} {_sql_type(tgt.kind, m.dtype)}" for m in job.metrics])
+            [f"{m.name} {_sql_type(m.dtype)}" for m in job.metrics])
         tgt.execute(f"DROP TABLE IF EXISTS {job.target_table}")
         tgt.execute(f"CREATE TABLE {job.target_table} ({ddl})")
         if rows:

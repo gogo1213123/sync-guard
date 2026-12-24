@@ -1,15 +1,12 @@
-"""极薄的数据库访问层。
+"""极薄的数据库访问层（PostgreSQL）。
 
-运行主目标是 PostgreSQL（源库、目标库各一个独立连接，模拟真实跨库场景），
-SQLite 用于单元测试/实验夹具（同一套 SQL，仅占位符与事务控制不同）。
+源库、目标库各一个独立连接，模拟真实跨库场景。
 刻意不引入 ORM：让 keyset 分页、分片事务边界、批次回滚这些
 关键动作在代码里一眼可见。
 """
 from __future__ import annotations
 
 import contextlib
-import os
-import sqlite3
 from typing import Any, Sequence
 
 
@@ -22,33 +19,22 @@ class Db:
 
     def __init__(self, dsn: str):
         self.dsn = dsn
-        if dsn.startswith("sqlite:///"):
-            self.kind = "sqlite"
-            self.path = dsn[len("sqlite:///"):]
-            os.makedirs(os.path.dirname(os.path.abspath(self.path)), exist_ok=True)
-            self.conn = sqlite3.connect(self.path, isolation_level=None, timeout=30)
-            self.conn.row_factory = sqlite3.Row
-            self.conn.execute("PRAGMA journal_mode=WAL")
-            self.conn.execute("PRAGMA busy_timeout=30000")
-        elif dsn.startswith(("postgresql://", "postgres://")):
-            import psycopg2  # 可选依赖
-            from syncguard.dialect import decode_driver_error
-            self.kind = "postgres"
-            try:
-                self.conn = psycopg2.connect(dsn)
-            except Exception as e:      # 含中文 Windows 上 PG 的 GBK 报错
-                raise DbError(f"PostgreSQL 连接失败：{decode_driver_error(e) or e}") from None
-            # 与 sqlite 的 isolation_level=None 对齐：默认自动提交，
-            # 只有 transaction() 里才显式关掉。否则 DDL 会挂在隐式事务里不提交。
-            self.conn.autocommit = True
-        else:
-            raise DbError(f"不支持的 DSN：{dsn}")
+        if not dsn or not dsn.startswith(("postgresql://", "postgres://")):
+            raise DbError("只支持 PostgreSQL DSN（形如 postgresql://user@host:5432/db）")
+        import psycopg2  # 可选依赖
+        from syncguard.dialect import decode_driver_error
+
+        self.kind = "postgres"
+        try:
+            self.conn = psycopg2.connect(dsn)
+        except Exception as e:      # 含中文 Windows 上 PG 的 GBK 报错
+            raise DbError(f"PostgreSQL 连接失败：{decode_driver_error(e) or e}") from None
+        # 默认自动提交，只有 transaction() 里才显式关掉。否则 DDL 会挂在隐式事务里不提交。
+        self.conn.autocommit = True
 
     # ---------- 基础操作 ----------
     def _adapt(self, sql: str) -> str:
-        if self.kind == "postgres":
-            return sql.replace("?", "%s")
-        return sql
+        return sql.replace("?", "%s")
 
     def execute(self, sql: str, params: Sequence[Any] = ()):
         cur = self.conn.cursor()
@@ -84,15 +70,9 @@ class Db:
         """逐行游标（大表对账用，不把结果集读进内存）。
 
         PostgreSQL 走服务端游标（named cursor）：结果集留在服务端，客户端按 itersize 分块取，
-        不会像普通游标那样把整张表 fetchall 进内存；SQLite 由 sqlite3 自身流式迭代。
+        不会像普通游标那样把整张表的 fetchall 进内存。
         """
-        if self.kind == "postgres":
-            yield from self._pg_stream(sql, params)
-            return
-        cur = self.execute(sql, params)
-        cols = [d[0] for d in cur.description]
-        for r in cur:
-            yield dict(zip(cols, r))
+        yield from self._pg_stream(sql, params)
 
     def _pg_stream(self, sql: str, params: Sequence[Any] = (), itersize: int = 5000):
         import uuid as _uuid
@@ -127,29 +107,21 @@ class Db:
         """批量写入。prefix 形如 'INSERT INTO t (a,b)'，suffix 形如 'ON CONFLICT ... DO UPDATE ...'。
 
         PostgreSQL 用 psycopg2 的 execute_values（每 2000 行一次往返），
-        比 executemany 快一个数量级；SQLite 用 executemany（在事务内已经很快）。
+        比 executemany 快一个数量级。
         """
         rows = [tuple(r) for r in seq]
         if not rows:
             return 0
-        if self.kind == "postgres":
-            from psycopg2.extras import execute_values
-            cur = self.conn.cursor()
-            execute_values(cur, f"{prefix} VALUES %s {suffix}".strip(), rows, page_size=page_size)
-            return len(rows)
+        from psycopg2.extras import execute_values
         cur = self.conn.cursor()
-        marks = ", ".join(["?"] * ncols)
-        cur.executemany(f"{prefix} VALUES ({marks}) {suffix}".strip(), rows)
+        execute_values(cur, f"{prefix} VALUES %s {suffix}".strip(), rows, page_size=page_size)
         return len(rows)
 
     # ---------- 事务 ----------
     @contextlib.contextmanager
     def transaction(self):
-        """显式事务。SQLite 用 BEGIN IMMEDIATE 避免并发写升级时死锁。"""
-        if self.kind == "sqlite":
-            self.conn.execute("BEGIN IMMEDIATE")
-        else:
-            self.conn.autocommit = False
+        """显式事务。"""
+        self.conn.autocommit = False
         try:
             yield self
         except BaseException:
@@ -158,8 +130,7 @@ class Db:
         else:
             self.conn.commit()
         finally:
-            if self.kind == "postgres":
-                self.conn.autocommit = True
+            self.conn.autocommit = True
 
     def close(self):
         try:

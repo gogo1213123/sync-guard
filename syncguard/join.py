@@ -18,7 +18,6 @@ from dataclasses import dataclass
 
 import yaml
 
-from syncguard.config import _resolve_dsn
 from syncguard.db import Db
 from syncguard.indicator import _sql_type
 
@@ -54,7 +53,7 @@ class JoinJob:
 
 def _side(raw: dict, base: str, default_alias: str, label: str) -> JoinSide:
     try:
-        return JoinSide(_resolve_dsn(raw["dsn"], base), str(raw["table"]),
+        return JoinSide(raw["dsn"], str(raw["table"]),
                         str(raw.get("alias") or default_alias))
     except KeyError as e:
         raise JoinError(f"融合作业 {label} 缺少配置：{e}") from e
@@ -107,7 +106,7 @@ def load_join_job(path: str) -> JoinJob:
 
     tgt = raw.get("target") or {}
     try:
-        target_dsn = _resolve_dsn(tgt["dsn"], base)
+        target_dsn = tgt["dsn"]
         target_table = str(tgt["table"])
     except KeyError as e:
         raise JoinError(f"融合作业缺少 target 配置：{e}") from e
@@ -168,7 +167,7 @@ def run(job: JoinJob) -> dict:
                 out.append(tuple(l.get(c) if side == "left" else None for side, c in job.columns))
 
         dtypes = [_dtype(v[i] for v in out) for i in range(len(names))]
-        ddl = ", ".join(f"{n} {_sql_type(tdb.kind, dt)}" for n, dt in zip(names, dtypes))
+        ddl = ", ".join(f"{n} {_sql_type(dt)}" for n, dt in zip(names, dtypes))
         tdb.execute(f"DROP TABLE IF EXISTS {job.target_table}")
         tdb.execute(f"CREATE TABLE {job.target_table} ({ddl})")
         if out:

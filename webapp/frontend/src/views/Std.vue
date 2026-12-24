@@ -171,7 +171,6 @@ async function makeView() {
   try {
     const r = await api<any>('/standards/view' + jobQuery(), { method: 'POST', json: {} })
     if (r.ok) ElMessage.success(`标准视图已创建：${r.view}`)
-    else ElMessage.info('当前是 SQLite 后端，不支持 CREATE OR REPLACE VIEW，已跳过')
   } catch (e: any) {
     ElMessage.error(e.message)
   } finally {

@@ -13,26 +13,23 @@ INFO, WARN, FAIL = "INFO", "WARN", "FAIL"
 
 
 def table_exists(db: Db, name: str) -> bool:
-    if db.kind == "sqlite":
-        return (db.scalar("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?", (name,)) or 0) == 1
-    return (db.scalar("SELECT COUNT(*) FROM information_schema.tables WHERE table_name=?", (name,)) or 0) == 1
+    return (db.scalar(
+        "SELECT COUNT(*) FROM information_schema.tables "
+        "WHERE table_schema = current_schema() AND table_name = ?", (name,)) or 0) == 1
 
 
 def columns_of(db: Db, name: str) -> list[str]:
-    if db.kind == "sqlite":
-        return [r["name"] for r in db.rows(f"PRAGMA table_info({name})")]
     return [r["column_name"] for r in db.rows(
-        "SELECT column_name FROM information_schema.columns WHERE table_name=? ORDER BY ordinal_position",
+        "SELECT column_name FROM information_schema.columns "
+        "WHERE table_schema = current_schema() AND table_name = ? ORDER BY ordinal_position",
         (name,))]
 
 
 def has_unique_on(db: Db, name: str) -> bool:
-    if db.kind == "sqlite":
-        rows = db.rows("SELECT sql FROM sqlite_master WHERE type='index' AND tbl_name=? AND sql IS NOT NULL", (name,))
-        return any("UNIQUE" in (r["sql"] or "").upper() for r in rows)
     # 用正则而不是 ILIKE '%UNIQUE%'：字面量 % 在 psycopg2 参数展开时会报错
     sql = db.scalar(
-        "SELECT indexdef FROM pg_indexes WHERE tablename=? AND indexdef ~* 'unique'", (name,))
+        "SELECT indexdef FROM pg_indexes "
+        "WHERE schemaname = current_schema() AND tablename = ? AND indexdef ~* 'unique'", (name,))
     return bool(sql)
 
 

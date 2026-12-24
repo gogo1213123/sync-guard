@@ -1,7 +1,7 @@
 """批次指标：墙钟耗时、吞吐、分片耗时与最慢分片。
 
 只从控制面（ctl_batch / ctl_shard）算，不碰业务表、不依赖外部指标系统。
-时间戳兼容两种后端：SQLite 存 ISO 文本，PG 直接返回 datetime。
+时间戳可能是 datetime 或 ISO 文本，统一解析后计算。
 """
 from __future__ import annotations
 
