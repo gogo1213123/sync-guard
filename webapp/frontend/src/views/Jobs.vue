@@ -196,7 +196,7 @@
             </el-col>
           </el-row>
           <el-alert v-if="sourceTablesError" class="form-alert"
-                    :title="`源表清单加载失败：${sourceTablesError}；可直接输入表名`"
+                    :title="`源表清单加载失败：${sourceTablesError}；可直接输入表名，或到「数据连接」检查该连接的主机 / 端口 / 数据库 / 用户名`"
                     type="warning" :closable="false" show-icon />
 
           <el-row :gutter="14">
@@ -231,11 +231,11 @@
             </el-col>
           </el-row>
           <el-alert v-if="targetTablesError" class="form-alert"
-                    :title="`目标表清单加载失败：${targetTablesError}；可直接输入表名`"
+                    :title="`目标表清单加载失败：${targetTablesError}；可直接输入表名，或到「数据连接」检查该连接的主机 / 端口 / 数据库 / 用户名`"
                     type="warning" :closable="false" show-icon />
 
           <el-alert v-if="columnsError" class="form-alert"
-                    :title="`源表字段加载失败：${columnsError}；仍可手动输入主键和同步字段`"
+                    :title="`源表字段加载失败：${columnsError}；仍可手动输入主键和同步字段，或到「数据连接」检查该连接`"
                     type="warning" :closable="false" show-icon />
 
           <el-form-item label="主键（按顺序，至少一个）" required>

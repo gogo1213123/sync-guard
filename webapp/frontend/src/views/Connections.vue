@@ -95,10 +95,10 @@
             <el-input-number v-model="form.port" :min="1" :max="65535" controls-position="right" style="width:180px" />
           </el-form-item>
           <el-form-item label="初始数据库">
-            <el-input v-model="form.database" placeholder="postgres" />
+            <el-input v-model="form.database" placeholder="例如 syncguard_dst" />
           </el-form-item>
           <el-form-item label="用户名">
-            <el-input v-model="form.username" placeholder="postgres" />
+            <el-input v-model="form.username" placeholder="例如 syncguard" />
           </el-form-item>
           <el-form-item label="密码">
             <el-input v-model="form.password" type="password" show-password placeholder="仅用于本次测试，不会保存" />
@@ -128,7 +128,7 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { api } from '@/api'
 import { useAuth } from '@/stores/auth'
@@ -208,12 +208,25 @@ function openWizard() {
 function pickType(t: any) {
   form.type = t.type
   form.port = t.default_port
-  form.database = t.type === 'postgres' ? 'postgres' : ''
-  form.username = t.type === 'postgres' ? 'postgres' : 'root'
+  // 不预填数据库名 / 用户名：填错了（比如默认 postgres）会建出一条连不上的连接
   probeResult.value = null
 }
 
+// 改了任何字段，之前那次「测试连接」就不算数了
+watch(
+  () => [form.type, form.host, form.port, form.database, form.username, form.password],
+  () => { probeResult.value = null }
+)
+
+function checkFields(): boolean {
+  if (!String(form.host || '').trim()) { ElMessage.warning('请填写主机'); return false }
+  if (!String(form.database || '').trim()) { ElMessage.warning('请填写数据库名'); return false }
+  if (!String(form.username || '').trim()) { ElMessage.warning('请填写用户名'); return false }
+  return true
+}
+
 async function probe() {
+  if (!checkFields()) return
   probing.value = true
   probeResult.value = null
   try {
@@ -235,6 +248,11 @@ async function probe() {
 
 async function save() {
   if (!form.name.trim()) { ElMessage.warning('请填写连接名称'); return }
+  if (!checkFields()) return
+  if (!probeResult.value?.ok) {
+    ElMessage.warning('请先点「测试连接」，连接成功后再保存')
+    return
+  }
   saving.value = true
   try {
     await api('/connections', {
