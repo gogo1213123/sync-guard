@@ -1,5 +1,16 @@
 # Changelog
 
+## v1.17.0 — 2026-12-25
+
+修「运行失败还显示运行中」的收尾问题 + 新建作业窗口可移动 / 可缩放 / 带默认值。
+
+- 失败收尾：`engine.run` 运行异常（如 upsert 缺唯一约束 → ON CONFLICT 报错）时，把批次与未完成分片落成 `failed`并写 `BATCH_FAILED` 审计（新增 `control.mark_failed`），不再停在 running；注入崩溃（`InjectedCrash`）仍保持 running，保留崩溃恢复实验语义；`run_parallel` 失败同样收尾
+- 卡死自愈：`/api/v1/runs`、`/api/v1/runs/{id}` 读取时，把「超过 15 分钟仍是 running 且任务队列里没有该作业的活动任务」的批次自动标 failed（进程被杀 / 异常中断的兜底）
+- 数据修复：库里 2026-12-24 卡住的批次 `B20261224T091741-2831`（`text` 作业，当时主键选了 `row_id` 导致 ON CONFLICT 报错）已补记为 failed
+- 新建 / 编辑作业对话框：标题栏可拖动（`draggable`）；右下角手柄可缩放（宽 560~1280、高 240~视口高-200；双击手柄恢复默认 760 宽 + 自适应高度）；`top` 6vh + 滚动区 `calc(100vh - 290px)`，900 高度视口下不再顶出屏幕
+- 新建默认值：作业名称默认 `sync_<YYYYMMDD>_<HHmm>`（同名自动加 `_2`）；源 / 目标连接默认取上次成功创建用的那一对（`localStorage`），没有则按名字含 `src` / `dst` 匹配，再不行取前两条；只预选连接并预载表清单，不替你选表
+- 测试：新增 2 个测试（运行异常后批次 = failed、分片 = failed 且写入 BATCH_FAILED；`/runs` 自愈超时 running、新 running 不动）
+
 ## v1.16.0 — 2026-12-24
 
 作业页补三处使用体验：刷新有反馈、建好的作业能改、主键自动识别。

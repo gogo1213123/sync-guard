@@ -110,6 +110,26 @@ def shard_fail(db: Db, batch_id: str, shard_no: int, error: str) -> None:
     )
 
 
+def mark_failed(db: Db, batch_id: str, reason: str) -> None:
+    """把批次及其未完成分片标记为 failed，并写审计。
+
+    用于运行异常、或进程中断后长时间停在 running 的收尾；已 committed / rolled_back 的批次不动。
+    """
+    ts = now()
+    db.execute(
+        "UPDATE ctl_batch SET status='failed', finished_at=COALESCE(finished_at, ?), "
+        "note=COALESCE(NULLIF(note, ''), ?) WHERE batch_id=? AND status IN ('running','pending')",
+        (ts, reason[:500], batch_id),
+    )
+    db.execute(
+        "UPDATE ctl_shard SET status='failed', error=COALESCE(NULLIF(error, ''), ?), "
+        "finished_at=COALESCE(finished_at, ?) "
+        "WHERE batch_id=? AND status IN ('pending','running','data_committed')",
+        (reason[:2000], ts, batch_id),
+    )
+    audit(db, batch_id, "BATCH_FAILED", reason[:2000])
+
+
 def reset_shards_for_resume(db: Db, batch_id: str) -> int:
     """把未完成的分片重置为 pending。父进程在恢复批次前调用一次，避免多进程互相干扰。"""
     with db.transaction():

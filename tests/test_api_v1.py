@@ -1471,3 +1471,70 @@ def test_job_detail_and_update_non_sync_and_viewer(client, monkeypatch, workdir)
     r = client.put("/api/v1/jobs/sync_x", json={"name": "sync_x"},
                    headers={"X-CSRF-Token": _csrf(client)})
     assert r.status_code == 403
+
+
+# ---------------- v1.17：失败批次收尾 + 卡死「运行中」自愈 ----------------
+def test_failed_run_marks_batch_failed(make_job):
+    """运行异常时批次要落到 failed（不能一直显示「运行中」）。"""
+    from syncguard import control, engine
+    from syncguard.db import Db
+    from syncguard.simulator import generate
+
+    cfg = make_job(name="fail_mark", rows=100, shard_size=50, page_size=50)
+    engine.init_all(cfg, force=True)
+    src = Db(cfg.source_dsn)
+    generate(src, cfg.source_table, 100)
+    src.close()
+    tgt = Db(cfg.target_dsn)
+    tgt.execute("DROP INDEX IF EXISTS ux_dwd_visit_diag_bk")   # 去掉唯一索引 → upsert 的 ON CONFLICT 会报错
+    tgt.close()
+
+    with pytest.raises(Exception):
+        engine.run(cfg, log=lambda *a, **k: None)
+
+    tgt = Db(cfg.target_dsn)
+    try:
+        batch = control.latest_batch(tgt, "fail_mark")
+        assert batch["status"] == "failed"
+        assert batch["finished_at"] is not None
+        assert batch["note"] and ("ON CONFLICT" in batch["note"] or "唯一" in batch["note"])
+        shards = control.list_shards(tgt, batch["batch_id"])
+        assert shards and all(s["status"] == "failed" for s in shards)
+        assert any(s["error"] for s in shards)
+        events = [a["event"] for a in control.read_audit(tgt, batch["batch_id"])]
+        assert "BATCH_FAILED" in events
+    finally:
+        tgt.close()
+
+
+def test_list_runs_heals_stale_running(client, make_job):
+    """超过 15 分钟还停在 running、又没有活动任务的批次，查 /runs 时自动标 failed；新的 running 不动。"""
+    from syncguard import control, engine
+    from syncguard.db import Db
+
+    cfg = make_job(name="stale_run", rows=10, shard_size=5, page_size=5)
+    engine.init_all(cfg, force=True)
+    tgt = Db(cfg.target_dsn)
+    try:
+        control.ensure_control(tgt)
+        old_id = control.create_batch(tgt, "stale_run", [{"shard_no": 1, "lo": 1, "hi": 5}], {})
+        tgt.execute("UPDATE ctl_batch SET started_at = now() - interval '2 hours' WHERE batch_id=?", (old_id,))
+        new_id = control.create_batch(tgt, "stale_run", [{"shard_no": 1, "lo": 1, "hi": 5}], {})
+    finally:
+        tgt.close()
+
+    _login(client)
+    r = client.get("/api/v1/runs")
+    assert r.status_code == 200
+    items = {it["batch_id"]: it for it in r.json()["items"]}
+    assert items[old_id]["status"] == "failed"
+    assert items[new_id]["status"] == "running"
+
+    tgt = Db(cfg.target_dsn)
+    try:
+        assert control.get_batch(tgt, old_id)["status"] == "failed"
+        assert control.get_batch(tgt, new_id)["status"] == "running"
+        events = [a["event"] for a in control.read_audit(tgt, old_id)]
+        assert "BATCH_FAILED" in events
+    finally:
+        tgt.close()

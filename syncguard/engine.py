@@ -104,10 +104,30 @@ def prepare_batch(cfg: JobConfig, batch_id: str | None = None, log=print) -> str
     return bid
 
 
+def _mark_batch_failed(cfg: JobConfig, batch_id: str, exc: BaseException) -> None:
+    """异常收尾：把批次和未完成分片落成 failed，避免任务失败后界面一直显示「运行中」。
+
+    不吞异常（调用方继续 raise）；收尾自身出错也不影响原异常。
+    """
+    msg = f"{type(exc).__name__}: {exc}"
+    try:
+        tgt = Db(cfg.target_dsn)
+        try:
+            control.ensure_control(tgt)
+            batch = control.get_batch(tgt, batch_id)
+            if not batch or batch["status"] in ("committed", "rolled_back", "failed"):
+                return
+            control.mark_failed(tgt, batch_id, msg)
+        finally:
+            tgt.close()
+    except Exception:
+        pass
+
+
 def run(cfg: JobConfig, batch_id: str | None = None, fault: str | None = None,
         fault_shard: int = 0, log=print, page_hook=None, worker: str | None = None) -> dict:
-    """执行同步。worker=None 走单进程顺序循环（与 v0.1 行为一致）；
-    指定 worker 时循环 claim_shard 抢占分片，供多进程并发执行。"""
+    """执行同步（入口）：异常时把批次落到 failed；注入崩溃（InjectedCrash）除外 ——
+    那是「进程被 kill -9」的模拟，批次保持 running 留给恢复实验。"""
     if worker is None:
         # 单进程：负责建批次 / 恢复时重置残片
         batch_id = prepare_batch(cfg, batch_id, log)
@@ -115,6 +135,21 @@ def run(cfg: JobConfig, batch_id: str | None = None, fault: str | None = None,
         # 多进程：父进程已经 prepare 过；worker 若再 prepare，会把别的 worker
         # 刚抢占的 running 分片重置回 pending（并发安全 bug）
         raise RuntimeError("多进程模式必须先由父进程 prepare_batch，再传入 batch_id")
+    try:
+        return _run_impl(cfg, batch_id, fault=fault, fault_shard=fault_shard,
+                         log=log, page_hook=page_hook, worker=worker)
+    except InjectedCrash:
+        raise
+    except BaseException as e:  # noqa: BLE001 - 收尾后原样抛出
+        if worker is None:
+            _mark_batch_failed(cfg, batch_id, e)
+        raise
+
+
+def _run_impl(cfg: JobConfig, batch_id: str, fault: str | None = None,
+              fault_shard: int = 0, log=print, page_hook=None, worker: str | None = None) -> dict:
+    """执行同步主体。worker=None 走单进程顺序循环（与 v0.1 行为一致）；
+    指定 worker 时循环 claim_shard 抢占分片，供多进程并发执行。"""
     src = Db(cfg.source_dsn)
     tgt = Db(cfg.target_dsn)
     control.ensure_control(tgt)
@@ -251,7 +286,17 @@ def run_parallel(cfg: JobConfig, workers: int = 2, batch_id: str | None = None, 
         agg["shards"] = max(agg["shards"], item.get("shards", 0))
         agg["workers_used"].append(item.get("worker"))
     if agg["errors"]:
-        raise RuntimeError("；".join(str(e) for e in agg["errors"]))
+        msg = "；".join(str(e) for e in agg["errors"])
+        try:
+            tgt = Db(cfg.target_dsn)
+            try:
+                control.ensure_control(tgt)
+                control.mark_failed(tgt, batch_id, f"并行执行失败：{msg}")
+            finally:
+                tgt.close()
+        except Exception:
+            pass
+        raise RuntimeError(msg)
     log(f"[parallel] {workers} 个进程完成批次 {batch_id}，共写入 {agg['written']} 行")
     return agg
 

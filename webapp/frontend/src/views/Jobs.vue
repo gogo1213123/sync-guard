@@ -149,9 +149,11 @@
       </template>
     </el-dialog>
 
-    <el-dialog v-model="jobDialogVisible" :title="dialogTitle" width="760px" :close-on-click-modal="false"
-               :close-on-press-escape="!submitting" :show-close="!submitting" @closed="onJobDialogClosed">
-      <div class="job-form-scroll">
+    <el-dialog v-model="jobDialogVisible" :title="dialogTitle" :width="dialogWidth + 'px'" top="6vh" class="job-dialog" draggable
+               :close-on-click-modal="false" :close-on-press-escape="!submitting" :show-close="!submitting"
+               @closed="onJobDialogClosed">
+      <div ref="formScrollRef" class="job-form-scroll"
+           :style="dialogBodyHeight ? { maxHeight: dialogBodyHeight + 'px', height: dialogBodyHeight + 'px' } : {}">
         <el-form label-position="top" class="job-form" @submit.prevent="submitJob">
           <el-form-item label="作业名称" required>
             <el-input v-model="form.name" maxlength="80" clearable autocomplete="off" :disabled="isEditMode"
@@ -314,6 +316,8 @@
           </div>
         </el-form>
       </div>
+      <div class="dialog-resize-handle" title="拖动调整窗口大小；双击恢复默认大小"
+           @mousedown.prevent="startResize" @dblclick="resetDialogSize"></div>
 
       <template #footer>
         <el-button :disabled="submitting" @click="jobDialogVisible = false">取消</el-button>
@@ -478,6 +482,23 @@ const sourceKeyDetection = ref<KeyDetection | null>(null)
 const targetKeyDetection = ref<KeyDetection | null>(null)
 const keyDetectionTried = ref(false)
 const targetKeyLoading = ref(false)
+
+// 对话框尺寸：新建/编辑共用；关闭对话框不重置，组件存活期间记住用户上次拖拽的大小
+const DEFAULT_DIALOG_WIDTH = 760
+const MAX_DIALOG_WIDTH = 1280
+const MIN_DIALOG_WIDTH = 560
+const DIALOG_WIDTH_VIEWPORT_GAP = 40
+const MIN_DIALOG_BODY_HEIGHT = 240
+const DIALOG_HEIGHT_VIEWPORT_GAP = 200
+const DEFAULT_BODY_MAX_HEIGHT_GAP = 290
+const dialogWidth = ref(DEFAULT_DIALOG_WIDTH)
+// 0 表示未手动拖过高度：沿用 CSS 默认 max-height: calc(100vh - 230px)
+const dialogBodyHeight = ref(0)
+const formScrollRef = ref<HTMLElement | null>(null)
+
+// 最近一次成功创建/保存的连接组合（非响应式）：仅用于下次「新建」的默认连接
+const LAST_CONN_STORAGE_KEY = 'sg-jobs-last-conn'
+let pendingConnDefaults = false
 
 let connectionReq = 0
 let sourceTablesReq = 0
@@ -897,12 +918,97 @@ function resetCreateDialog() {
   submitting.value = false
   dialogMode.value = 'create'
   editingName.value = ''
+  pendingConnDefaults = false
 }
 
 function onJobDialogClosed() {
   // 关闭动画期间如果已经重新打开（例如快速切到新建/编辑），不要清掉新表单
   if (jobDialogVisible.value) return
   resetCreateDialog()
+}
+
+// ---------- 对话框缩放（右下角手柄；标题栏拖动用 el-dialog 原生 draggable） ----------
+
+function maxDialogWidthPx(): number {
+  const viewport = typeof window === 'undefined' ? 0 : window.innerWidth
+  if (!viewport) return MAX_DIALOG_WIDTH
+  return Math.min(MAX_DIALOG_WIDTH, viewport - DIALOG_WIDTH_VIEWPORT_GAP)
+}
+
+function clampDialogWidth(value: number): number {
+  const raw = Number.isFinite(value) ? value : DEFAULT_DIALOG_WIDTH
+  const upper = Math.max(MIN_DIALOG_WIDTH, maxDialogWidthPx())
+  return Math.round(Math.min(Math.max(raw, MIN_DIALOG_WIDTH), upper))
+}
+
+function maxDialogBodyHeightPx(): number {
+  const viewport = typeof window === 'undefined' ? 0 : window.innerHeight
+  if (!viewport) return MIN_DIALOG_BODY_HEIGHT
+  return Math.max(MIN_DIALOG_BODY_HEIGHT, viewport - DIALOG_HEIGHT_VIEWPORT_GAP)
+}
+
+function clampDialogBodyHeight(value: number): number {
+  const raw = Number.isFinite(value) && value > 0 ? value : MIN_DIALOG_BODY_HEIGHT
+  return Math.round(Math.min(Math.max(raw, MIN_DIALOG_BODY_HEIGHT), maxDialogBodyHeightPx()))
+}
+
+// 把尺寸夹回范围：宽 560 ~ min(1280, 视口宽-40)；高 240 ~ 视口高-160（仅当高度已被固定为 px）
+function clampDialogSize() {
+  dialogWidth.value = clampDialogWidth(dialogWidth.value)
+  if (dialogBodyHeight.value > 0) dialogBodyHeight.value = clampDialogBodyHeight(dialogBodyHeight.value)
+}
+
+function resetDialogSize() {
+  dialogWidth.value = DEFAULT_DIALOG_WIDTH
+  dialogBodyHeight.value = 0
+}
+
+let dialogResizing = false
+let resizeStartX = 0
+let resizeStartY = 0
+let resizeStartWidth = 0
+let resizeStartHeight = 0
+
+// 拖拽起点高度：已固定为 px 就直接用；仍是自适应高度时量一下当前渲染高度，避免一拖就跳
+function currentDialogBodyHeightPx(): number {
+  if (dialogBodyHeight.value > 0) return dialogBodyHeight.value
+  const el = formScrollRef.value
+  const measured = el ? el.getBoundingClientRect().height : 0
+  if (measured > 0) return Math.round(measured)
+  const viewport = typeof window === 'undefined' ? 0 : window.innerHeight
+  return clampDialogBodyHeight(viewport - DEFAULT_BODY_MAX_HEIGHT_GAP)
+}
+
+function onDialogResizeMove(ev: MouseEvent) {
+  if (!dialogResizing) return
+  dialogWidth.value = clampDialogWidth(resizeStartWidth + (ev.clientX - resizeStartX))
+  const nextHeight = clampDialogBodyHeight(resizeStartHeight + (ev.clientY - resizeStartY))
+  // 只有确实拖了高度（或本来就已是 px 高度）才切换成固定高度；只拖宽度时保持默认自适应高度
+  if (dialogBodyHeight.value > 0 || nextHeight !== resizeStartHeight) {
+    dialogBodyHeight.value = nextHeight
+  }
+}
+
+function onDialogResizeEnd() {
+  stopDialogResize()
+}
+
+function stopDialogResize() {
+  dialogResizing = false
+  window.removeEventListener('mousemove', onDialogResizeMove)
+  window.removeEventListener('mouseup', onDialogResizeEnd)
+}
+
+function startResize(e: MouseEvent) {
+  if (e.button !== 0) return
+  clampDialogSize()
+  dialogResizing = true
+  resizeStartX = e.clientX
+  resizeStartY = e.clientY
+  resizeStartWidth = dialogWidth.value
+  resizeStartHeight = currentDialogBodyHeightPx()
+  window.addEventListener('mousemove', onDialogResizeMove)
+  window.addEventListener('mouseup', onDialogResizeEnd)
 }
 
 function clearSourceColumns() {
@@ -927,6 +1033,11 @@ async function loadConnectionOptions() {
     const r = await api<{ items?: ConnectionItem[] }>('/connections')
     if (token !== connectionReq) return
     connections.value = Array.isArray(r?.items) ? r.items.filter((c) => !!c?.name) : []
+    // 新建态拿到连接列表后再应用默认连接（保证在 loadConnectionOptions 之后，不用固定 setTimeout）
+    if (pendingConnDefaults && jobDialogVisible.value && !isEditMode.value) {
+      pendingConnDefaults = false
+      applyDefaultConnections()
+    }
   } catch (e: any) {
     if (token !== connectionReq) return
     connections.value = []
@@ -1075,11 +1186,128 @@ function onTargetTableChange() {
   if (connection && table) void loadTargetKey(connection, table)
 }
 
+// ---------- 新建作业默认值：作业名称 + 默认连接 ----------
+
+function pad2(value: number): string {
+  return String(value).padStart(2, '0')
+}
+
+function buildDefaultJobName(date: Date): string {
+  const stamp = String(date.getFullYear()) + pad2(date.getMonth() + 1) + pad2(date.getDate())
+  const clock = pad2(date.getHours()) + pad2(date.getMinutes())
+  return 'sync_' + stamp + '_' + clock
+}
+
+function takenJobNames(): Set<string> {
+  const taken = new Set<string>()
+  for (const job of items.value) {
+    const id = String(job?.id ?? '').trim()
+    const name = String(job?.name ?? '').trim()
+    if (id) taken.add(id)
+    if (name) taken.add(name)
+  }
+  return taken
+}
+
+function nextAvailableJobName(base: string): string {
+  const taken = takenJobNames()
+  if (!taken.has(base)) return base
+  let seq = 2
+  while (taken.has(base + '_' + seq)) seq += 1
+  return base + '_' + seq
+}
+
+function applyDefaultJobName() {
+  if (isEditMode.value) return
+  if (String(form.name || '').trim()) return
+  form.name = nextAvailableJobName(buildDefaultJobName(new Date()))
+}
+
+function readLastConn(): { source: string; target: string } | null {
+  try {
+    const raw = window.localStorage.getItem(LAST_CONN_STORAGE_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw)
+    const source = String(parsed?.source ?? '').trim()
+    const target = String(parsed?.target ?? '').trim()
+    if (!source || !target) return null
+    return { source, target }
+  } catch {
+    return null
+  }
+}
+
+function writeLastConn(source: string, target: string) {
+  const src = String(source ?? '').trim()
+  const tgt = String(target ?? '').trim()
+  if (!src && !tgt) return
+  try {
+    window.localStorage.setItem(LAST_CONN_STORAGE_KEY, JSON.stringify({ source: src, target: tgt }))
+  } catch {
+    // localStorage 被禁用 / 配额满时忽略：只影响下次「新建」的默认连接
+  }
+}
+
+function matchConnectionByKeywords(list: ConnectionItem[], keywords: string[]): string {
+  for (const conn of list) {
+    const lower = conn.name.toLowerCase()
+    if (keywords.some((keyword) => lower.includes(keyword))) return conn.name
+  }
+  return ''
+}
+
+function fallbackConnectionName(list: ConnectionItem[], preferredIndex: number, avoid: string): string {
+  const preferred = list[preferredIndex]?.name || ''
+  if (preferred && preferred !== avoid) return preferred
+  const other = list.find((conn) => conn.name !== avoid)
+  return other?.name || preferred || list[0]?.name || ''
+}
+
+function resolveDefaultConnections(list: ConnectionItem[]): { source: string; target: string } | null {
+  const names = new Set(list.map((conn) => conn.name))
+  const last = readLastConn()
+  if (last && names.has(last.source) && names.has(last.target)) return last
+
+  let source = matchConnectionByKeywords(list, ['src', 'source'])
+  let target = matchConnectionByKeywords(list, ['dst', 'dest', 'target'])
+  if (list.length === 1) {
+    const only = list[0].name
+    source = source || only
+    target = target || only
+  } else if (list.length >= 2) {
+    if (!source) source = fallbackConnectionName(list, 0, '')
+    if (!target) target = fallbackConnectionName(list, 1, source)
+  } else {
+    return null
+  }
+  if (!source && !target) return null
+  return { source: source || target, target: target || source }
+}
+
+function applyDefaultConnections() {
+  if (isEditMode.value) return
+  const list = connections.value.filter((conn) => !!conn?.name)
+  if (!list.length) return
+  const resolved = resolveDefaultConnections(list)
+  if (!resolved) return
+  if (!String(form.sourceConnection || '').trim() && resolved.source) {
+    form.sourceConnection = resolved.source
+    // 与用户手动选择走同一路径：重置源表/字段并预载表清单，但不自动选表
+    onSourceConnectionChange()
+  }
+  if (!String(form.targetConnection || '').trim() && resolved.target) {
+    form.targetConnection = resolved.target
+    onTargetConnectionChange()
+  }
+}
+
 function openCreate() {
   if (!auth.canOperate) return
   editDetailReq++
   editingLoading.value = ''
   resetCreateDialog()
+  applyDefaultJobName()
+  pendingConnDefaults = true
   jobDialogVisible.value = true
   void loadConnectionOptions()
 }
@@ -1189,6 +1417,7 @@ async function submitJob() {
       await api<{ job: any }>('/jobs', { method: 'POST', json: payload })
       ElMessage.success('作业已创建')
     }
+    writeLastConn(form.sourceConnection, form.targetConnection)
     jobDialogVisible.value = false
     await load()
   } catch (e: any) {
@@ -1357,9 +1586,14 @@ async function pollTask() {
   }
 }
 
-onMounted(load)
+onMounted(() => {
+  void load()
+  window.addEventListener('resize', clampDialogSize)
+})
 onUnmounted(() => {
   stopPoll()
+  stopDialogResize()
+  window.removeEventListener('resize', clampDialogSize)
   editDetailReq++
   invalidateCreateRequests()
 })
@@ -1404,7 +1638,20 @@ onUnmounted(() => {
 .row-actions :deep(.el-button) { padding-left: 9px; padding-right: 9px; }
 .empty-tip :deep(.el-button) { margin-left: 2px; }
 
-.job-form-scroll { max-height: calc(100vh - 230px); overflow-y: auto; padding: 2px 4px 0 0; }
+.job-form-scroll { max-height: calc(100vh - 290px); overflow-y: auto; padding: 2px 4px 0 0; }
+/* 缩放手柄相对 .el-dialog 绝对定位；Element Plus 2.x 的 .el-dialog 自带 position: relative，这里补一道保险 */
+:deep(.el-dialog.job-dialog) { position: relative; }
+.dialog-resize-handle {
+  position: absolute; right: 2px; bottom: 2px; width: 18px; height: 18px;
+  cursor: nwse-resize; user-select: none; z-index: 2; opacity: .55;
+  background:
+    linear-gradient(135deg,
+      transparent 0, transparent 46%, var(--sg-muted) 46%, var(--sg-muted) 56%, transparent 56%,
+      transparent 66%, var(--sg-muted) 66%, var(--sg-muted) 76%, transparent 76%,
+      transparent 86%, var(--sg-muted) 86%, var(--sg-muted) 94%, transparent 94%);
+  transition: opacity .15s ease;
+}
+.dialog-resize-handle:hover { opacity: 1; }
 .job-form :deep(.el-form-item) { margin-bottom: 14px; }
 .job-form :deep(.el-form-item__label) {
   height: auto; padding: 0 0 4px; line-height: 1.4;

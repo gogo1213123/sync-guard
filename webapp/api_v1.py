@@ -34,6 +34,7 @@ from syncguard import quality as qual
 from syncguard import query as qy
 from syncguard import reconcile as rc
 from syncguard import scheduler as sch
+from syncguard import taskq
 from syncguard import security as sec
 from syncguard import standards as std
 from syncguard.config import ConfigError, load_job
@@ -914,6 +915,44 @@ async def job_run(request: Request, name: str):
 
 
 # ---------------- 运行记录 ----------------
+STALE_RUNNING_MINUTES = 15
+
+
+def _active_task_jobs() -> set[str]:
+    """任务队列里还在排队 / 执行中的作业：这些作业的 running 批次不算卡死。"""
+    try:
+        return {str(t.get("job") or "") for t in taskq.list_tasks(50)
+                if str(t.get("status") or "") in ("queued", "running")}
+    except Exception:
+        return set()
+
+
+def _heal_stale_running(tgt, minutes: int = STALE_RUNNING_MINUTES) -> int:
+    """把长时间停在 running、又没有活动任务的批次标记为 failed（进程被杀 / 异常没收尾）。"""
+    try:
+        rows = tgt.rows(
+            "SELECT batch_id, job FROM ctl_batch WHERE status='running' "
+            "AND started_at < now() - (? * interval '1 minute')",
+            (int(minutes),))
+    except Exception:
+        return 0
+    if not rows:
+        return 0
+    active = _active_task_jobs()
+    healed = 0
+    for b in rows:
+        if str(b.get("job") or "") in active:
+            continue
+        reason = (f"运行进程没有收尾（超过 {int(minutes)} 分钟仍是 running），"
+                  "系统已自动标记失败；可重新运行该作业，或对这个批次执行回滚")
+        try:
+            control.mark_failed(tgt, b["batch_id"], reason)
+            healed += 1
+        except Exception:
+            continue
+    return healed
+
+
 def _runs_job(name: str | None):
     """按作业名找配置；不传就取默认作业；没有作业时返回空路径。"""
     if not name:
@@ -939,6 +978,7 @@ async def list_runs(request: Request, limit: int = 20, job: str | None = None):
         tgt = Db(c.target_dsn)
         try:
             control.ensure_control(tgt)
+            _heal_stale_running(tgt)
             rows = tgt.rows("SELECT * FROM ctl_batch ORDER BY started_at DESC LIMIT ?", (int(limit),))
             items = []
             for b in rows:
@@ -973,6 +1013,7 @@ async def run_detail(request: Request, batch_id: str, job: str | None = None):
         c = load_job(path)
         tgt = Db(c.target_dsn)
         try:
+            _heal_stale_running(tgt)
             b = control.get_batch(tgt, batch_id)
             if not b:
                 return err(404, f"批次不存在：{batch_id}")
