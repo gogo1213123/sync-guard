@@ -130,3 +130,27 @@ def test_repo_write_keeps_header(store_home, monkeypatch):
         assert "demo_x" in text and "demo_y" in text
     finally:
         shutil.rmtree(d, ignore_errors=True)
+
+
+def test_home_dir_fallback(monkeypatch, tmp_path):
+    r"""SYNCGUARD_HOME 没设：老默认（存在才用）→ 有 D 盘用 D:\sync-guard-data → 没 D 盘用 ~/sync-guard-data；环境变量最优先。"""
+    monkeypatch.delenv("SYNCGUARD_HOME", raising=False)
+    legacy = tmp_path / "legacy_home"
+    monkeypatch.setattr(cs, "LEGACY_HOME", str(legacy))
+    monkeypatch.setattr(cs, "DRIVE_HOME", str(tmp_path / "drive_home"))
+
+    # 1) 老目录不存在、也没有 D 盘 → 用户主目录
+    monkeypatch.setattr(cs, "_drive_home_available", lambda: False)
+    assert cs.home_dir() == os.path.join(os.path.expanduser("~"), "sync-guard-data")
+
+    # 2) 有 D 盘 → D:\sync-guard-data（不占 C 盘）
+    monkeypatch.setattr(cs, "_drive_home_available", lambda: True)
+    assert cs.home_dir() == str(tmp_path / "drive_home")
+
+    # 3) 老目录存在 → 沿用（本机已有数据不动），即使有 D 盘
+    legacy.mkdir()
+    assert cs.home_dir() == str(legacy)
+
+    # 4) 环境变量最优先
+    monkeypatch.setenv("SYNCGUARD_HOME", str(tmp_path / "env_home"))
+    assert cs.home_dir() == str(tmp_path / "env_home")

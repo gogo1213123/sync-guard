@@ -13,7 +13,7 @@ import re
 import time
 
 import yaml
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, File, Request, UploadFile
 from fastapi.responses import JSONResponse
 
 from syncguard import auth
@@ -251,8 +251,7 @@ async def list_connections(request: Request):
                       "note": p.note, "store": p.store,
                       "type": p.db_type or dialect, "host": p.host, "port": p.port,
                       "database": p.database, "username": p.username})
-    raw = os.environ.get("SYNCGUARD_HOME") or r"D:\GitHub\sync-guard-data"
-    return {"items": items, "home": raw}
+    return {"items": items, "home": cs.home_dir()}
 
 
 @router.post("/connections")
@@ -1554,6 +1553,56 @@ async def std_tables(request: Request):
     if bad:
         return bad
     return st.summarize()
+
+
+@router.post("/std-tables/import")
+async def import_std_table(request: Request, file: UploadFile = File(...)):
+    """上传规则表（.docx / .xlsx / .csv / .txt 文本导出）→ 解析后并入标准表目录。"""
+    sess, bad = _need(request, "operator")
+    if bad:
+        return bad
+    bad = _need_csrf(request)
+    if bad:
+        return bad
+    name = os.path.basename(file.filename or "")
+    if not name:
+        return err(422, "缺少文件名")
+    try:
+        data = await file.read()
+    except Exception as e:
+        return err(400, f"读取上传文件失败：{type(e).__name__}: {e}")
+    if not data:
+        return err(422, "文件是空的")
+    if len(data) > 20 * 1024 * 1024:
+        return err(413, "文件太大（上限 20 MB）")
+    try:
+        res = st.import_bytes(name, data)
+    except ValueError as e:
+        return err(422, str(e))
+    except Exception as e:
+        return err(422, f"解析失败：{type(e).__name__}: {e}")
+    return {"ok": True, "imported": res["imported"], "rule_file": res.get("rule_file", ""),
+            "summary": st.summarize()}
+
+
+@router.delete("/std-tables/files/{name}")
+async def delete_std_table_file(request: Request, name: str):
+    """删除 rule_tables/ 里的一个规则表文件（它带来的标准表一并摘掉，目录里就看不到了）。"""
+    sess, bad = _need(request, "operator")
+    if bad:
+        return bad
+    bad = _need_csrf(request)
+    if bad:
+        return bad
+    try:
+        res = st.delete_rule_file(name)
+    except ValueError as e:
+        return err(422, str(e))
+    except Exception as e:
+        return err(500, f"删除规则表文件失败：{type(e).__name__}: {e}")
+    if not res["existed"] and not res["removed_tables"]:
+        return err(404, f"规则表文件不存在：{name}")
+    return {"ok": True, **res, "summary": st.summarize()}
 
 
 @router.get("/std-tables/{table}")

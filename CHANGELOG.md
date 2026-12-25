@@ -1,5 +1,20 @@
 # Changelog
 
+## v1.19.0 — 2026-12-25
+
+标准表改为「导入自己的规则表」：预置的 35 张拿走，网页点「导入规则表」选文件；导入的规则表归一化成统一格式 CSV 存进 `rule_tables/` 文件夹（可查看 / 删除 / 再导入）；`SYNCGUARD_HOME` 默认路径改成可移植。
+
+- 预置标准表移出：`SYNCGUARD_HOME/std_tables.json`（两份 Word 解析出的 35 表 / 1315 字段）已删除并备份到工作区 `_agent_work/std_tables_35_backup_20261225.json`；设计器「标准表」下拉默认是空的，并提示去导入
+- 新增 `POST /api/v1/std-tables/import`（multipart 上传，operator + CSRF）：按后缀解析 → 并入 `std_tables.json`（同名表覆盖、不重复）；支持 `.docx`（采集目录两种版式）、`.xlsx`（标准库 zipfile 读 sheet）、`.csv`（utf-8/gbk，表头同义词认列：表名 / 字段名 / 数据项 / 类型 / 长度 / 必填 / 主键 / 说明 / 值域）、`.txt`（文本导出）；上限 20MB，认不出字段表 → 422 说明原因
+- 规则表文件夹 `SYNCGUARD_HOME/rule_tables/`：每次导入都把解析结果写成一份统一格式 CSV「`<原文件名>.csv`」（表名, 中文表名, 字段名, 数据项, 类型, 长度, 必填, 主键, 说明, 值域；UTF-8 带 BOM 方便 Excel 打开），既是存档也是可再次导入的格式
+- `std_tables.json` 继续做合并索引（程序读），每张标准表多 `file` 字段指回 `rule_tables/` 里的文件；`load_catalog()` 对账 —— 文件夹里没有的文件，对应标准表自动失效（手动删文件也生效，不用两头维护）
+- 新接口：`DELETE /api/v1/std-tables/files/{name}`（删文件 + 摘掉它带来的标准表）；`GET /api/v1/std-tables` 返回 `files`（文件 / 原始文件 / 大小 / 修改时间 / 表数 / 字段数）与 `dir`；`POST /std-tables/import` 返回 `rule_file`
+- 设计器：「自动匹配」旁新增「导入规则表」按钮：优先用 `window.showOpenFilePicker({ startIn: 'desktop' })`（Edge/Chrome，localhost 是安全上下文 → 系统文件框默认定位桌面）；不支持的浏览器退回 `<input type=file>`；导入成功后自动切回「标准表」tab 并选中第一张导入的表；旁边「已导入 N 个文件」→ 弹窗列出规则表文件（文件、原始文件、表/字段、导入时间、删除，带确认）；删掉当前选中的表会清空目标行；空标准表提示改成「点『导入规则表』选文件…」
+- `SYNCGUARD_HOME` 默认目录可移植：环境变量 `SYNCGUARD_HOME` → 老默认 `D:\GitHub\sync-guard-data`（**存在才用**，本机数据不动）→ 有 D 盘用 `D:\sync-guard-data` → 没 D 盘（或 Mac/Linux）用 `~/sync-guard-data`；`api_v1` 连接列表接口不再自己写死路径
+- 迁移：本机 14:09 已导入的那份《广东省全民健康数据采集目录-20260402.docx》（15 表 / 736 字段）已补成 `rule_tables/广东省全民健康数据采集目录-20260402.csv`，能在「已导入文件」里看到与删除
+- 命令行入口保留：`python -m syncguard spec --do import --file <docx|txt>` / `--do list` / `--do show --table`
+- 测试：新增上传导入测试（CSV / txt 文本导出 / 错类型 / 认不出 / viewer 403）、规则表文件测试（files 列表 / DELETE 摘表 / 404 / 手动删文件自动失效）、`home_dir` 回退测试；README 与截图（`mapping.png`）同步更新
+
 ## v1.18.2 — 2026-12-25
 
 修「表列得出来、字段读不到」：查询接口没按 SELECT 权限过滤，没权限的表会返回 200 + 0 列。

@@ -2,7 +2,7 @@ r"""连接档案：只存非密码字段。
 
 两条硬规矩（按用户要求）：
   1. 密码**永不落盘**：档案里出现带密码的 DSN 会被直接拒绝；连接时由使用者当场输入。
-  2. 真实连接放**仓库外**：默认 `SYNCGUARD_HOME`（缺省 D:\GitHub\sync-guard-data）；
+  2. 真实连接放**仓库外**：默认 `SYNCGUARD_HOME`（没设时：已有的 D:\GitHub\sync-guard-data 优先，否则用用户主目录下的 sync-guard-data）；
      仓库内的 connections.yaml 只放 demo 连接，可以公开。
 
 档案格式（YAML）：
@@ -72,9 +72,35 @@ def build_dsn(db_type: str, host: str, port: int | None, database: str, username
     return f"{scheme}://{user}@{host}:{p}/{(database or '').lstrip('/')}"
 
 
+# 老版本写死的默认目录：本机已有数据时继续用它（不改动已有数据）
+LEGACY_HOME = r"D:\GitHub\sync-guard-data"
+# 别人的机器：有 D 盘就放 D 盘（不占 C 盘），目录不存在会自动建
+DRIVE_HOME = r"D:\sync-guard-data"
+
+
+def _drive_home_available() -> bool:
+    """Windows 上有没有 D 盘（没设 SYNCGUARD_HOME 时，有 D 盘就不用 C 盘主目录）。"""
+    drive = os.path.splitdrive(DRIVE_HOME)[0]
+    return bool(drive) and os.path.isdir(drive + os.sep)
+
+
 def home_dir() -> str:
-    """真实连接档案的目录。用环境变量覆盖，默认放仓库外的 D 盘。"""
-    return os.environ.get("SYNCGUARD_HOME") or r"D:\GitHub\sync-guard-data"
+    r"""``SYNCGUARD_HOME``：连接档案 / 用户 / 作业 / 规则表 … 的存放目录（仓库外）。
+
+    优先级：
+      1. 环境变量 ``SYNCGUARD_HOME``（设了就用它）
+      2. 老默认 ``D:\GitHub\sync-guard-data``（**存在才用** —— 本机已有数据时不动它）
+      3. 有 D 盘 → ``D:\sync-guard-data``（别人 clone 下来，别占 C 盘）
+      4. 没有 D 盘（或 Mac/Linux）→ ``~/sync-guard-data``
+    """
+    env = os.environ.get("SYNCGUARD_HOME")
+    if env:
+        return env
+    if os.path.isdir(LEGACY_HOME):
+        return LEGACY_HOME
+    if _drive_home_available():
+        return DRIVE_HOME
+    return os.path.join(os.path.expanduser("~"), "sync-guard-data")
 
 
 def store_path(store: str = "local") -> str:

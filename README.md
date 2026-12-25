@@ -80,9 +80,10 @@ python -m syncguard indicator --job examples/jobs/indicator_demo.yaml --do verif
 | v1.13.0 | 聚焦核心流程 + 业务表名 | 主导航收敛为 4 项（首页 / 同步作业 / 数据资产 / 更多功能）；首页明确“选择作业 → 预检 → 运行 → 对账”四步；新增表/作业中文业务名映射与「业务表 / 内部表」切换；README 清理经历相关表述 |
 | v1.14.0 | PostgreSQL-only | 彻底移除旧本地嵌入式库：数据层 / 查询 / 报表 / DDL / 方言 / 测试 / CI 统一 PostgreSQL；账号 / 调度 / 任务元数据改 JSON 文档；测试使用 `sg_test` 隔离 schema |
 | v1.14.1 | 文档收尾 | README / CHANGELOG 清理经历时长相关字样；全仓库无旧本地库引用 |
+| v1.19.0 | 导入规则表 + 规则表文件夹 | 预置的 35 张标准表拿走；网页「导入规则表」（系统文件框默认桌面）选 .docx / .xlsx / .csv / .txt → 解析入库；每次导入归一成统一格式 CSV 存 `SYNCGUARD_HOME/rule_tables/`（可 Excel 打开 / 可再导入 / 删文件即失效），网页「已导入 N 个文件」可管理删除；`SYNCGUARD_HOME` 默认路径可移植（未设环境变量且无老目录 → 有 D 盘用 `D:\sync-guard-data`，没 D 盘用 `~/sync-guard-data`） |
 | v1.18.2 | 无权限表提示 | 表清单只列当前账号能 SELECT 的表；表存在但没权限时给 403「没有 SELECT 权限（属主 xxx）」，不再 200 返 0 列显示「没有读到字段」 |
 | v1.18.1 | 旧进程提示 | 前端 bundle 注入版本号，与 `/healthz` 的后端版本不一致时顶部提示「请重启 run_web.py」；404 文案点明接口不存在 |
-| v1.18.0 | 拖拽式字段映射 | 字段映射页拖拽设计器（源字段 → 标准表 / 数据库表字段，自动匹配候选）；两份 Word 采集目录导入成标准表目录（35 表 / 1315 字段，存 `SYNCGUARD_HOME`）；主键允许改名直取 |
+| v1.18.0 | 拖拽式字段映射 | 字段映射页拖拽设计器（源字段 → 标准表 / 数据库表字段，自动匹配候选）；标准表目录存 `SYNCGUARD_HOME/std_tables.json`；主键允许改名直取 |
 | v1.17.0 | 失败收尾 + 窗口更好用 | 运行异常 / 超时卡死的批次自动落 `failed`（不再一直「运行中」）；作业对话框可拖动、可缩放（双击手柄复位）；新建默认填作业名与上次用的连接 |
 | v1.16.0 | 作业更好用 | 主键自动识别（目标表唯一索引 / 源表主键，可改）；建好的作业可「编辑」（名称不可改）；刷新有最短 loading 与「最近刷新 HH:mm:ss」 |
 | v1.15.1 | 连接向导防呆 | 选 PostgreSQL 不再预填 postgres 用户/库名（改为留空 + 必填）；必须「测试连接」成功才能保存连接；作业对话框的表清单失败提示指向「数据连接」 |
@@ -421,11 +422,11 @@ python -m syncguard map --job examples/jobs/map_outpatient_diag.yaml --do sync -
 4. 每行可改：类型 / 非空 / `cast` / 码值映射 / 常量 / 拼接；勾选主键、选分片列；
 5. 「保存映射」写进用户作业目录（`SYNCGUARD_HOME/jobs/<名字>.yaml`），然后照旧 校验 → DDL → 同步。
 
-标准表目录来自两份 Word 采集目录，**存在本机 `SYNCGUARD_HOME/std_tables.json`（不进公开仓库）**，导入命令：
+**标准表不预置**：点设计器里的「导入规则表」→ 系统文件框（Edge/Chrome 下默认打开桌面）→ 选 Word(.docx) / Excel(.xlsx) / CSV / 文本导出(.txt) → 解析进 `SYNCGUARD_HOME/std_tables.json`（本机、不进公开仓库）。每次导入还会归一成一份统一格式 CSV 存到 `SYNCGUARD_HOME/rule_tables/<原文件名>.csv`（可 Excel 打开、可再次导入、删掉即失效）；设计器「已导入 N 个文件」里可查看和删除。CSV/XLSX 要有一行表头：`表名(可无) / 字段名(或字段代码、数据项代码) / 数据项(中文名) / 类型 / 长度 / 必填 / 主键 / 说明`。
 
 ```powershell
-python -m syncguard spec --do import --file 核心数据集.docx --file 全民健康.txt   # .docx 或文本导出都可以
-python -m syncguard spec --do list                                               # 35 张表 / 1315 个字段
+python -m syncguard spec --do import --file 核心数据集.docx --file 全民健康.txt   # 命令行导入（.docx 或文本导出）
+python -m syncguard spec --do list                                               # 看已导入的标准表
 python -m syncguard spec --do show --table t_patient
 ```
 码值未命中会置 NULL 并计数——所以典型结果是 **四层对账 PASS、码值未命中若干行**：
@@ -467,7 +468,7 @@ python tools/gen_warehouse.py --docx "D:\docs\核心数据集.docx" ^
 | 位置 | 放什么 | 是否公开 |
 |---|---|---|
 | 仓库内 `connections.yaml` | 只放 demo（`demo_pg_src` / `demo_pg_dst`） | 是 |
-| 仓库外 `SYNCGUARD_HOME`（默认 `D:\GitHub\sync-guard-data`） | 真实连接 | 否 |
+| 仓库外 `SYNCGUARD_HOME`（未设时：老目录 `D:\GitHub\sync-guard-data` 存在就用它；否则有 D 盘用 `D:\sync-guard-data`，没 D 盘用 `~/sync-guard-data`） | 真实连接 | 否 |
 
 仓库内档案是**只读**的：`conn rm` 和 Web 界面都不会删它（会直接报错），
 因为它是跟着仓库走的 demo 数据。要改 demo 就直接编辑 `connections.yaml`，
@@ -601,7 +602,7 @@ PG 对账把整表读进内存（→ 服务端游标 + 按主键归并）。
 │  ├─ import_standard.py 标准码值导入器（CSV/XLSX → std_code_item，支持 dry-run）
 │  ├─ gen_warehouse.py   采集目录建仓器（DOCX → DDL / lineages.yaml）
 │  └─ make_demo_rules.py 生成演示规则表（标准库 xlsx 写入）
-├─ tests/                235 个测试（PostgreSQL + sg_test 隔离 schema；少数环境相关用例自动跳过）
+├─ tests/                238 个测试（PostgreSQL + sg_test 隔离 schema；少数环境相关用例自动跳过）
 ├─ experiments/          对照实验矩阵（PostgreSQL）
 ├─ local_env.ps1         PG 环境变量（gitignored）
 ├─ docs/design.md        设计说明与面试讲解

@@ -1689,3 +1689,86 @@ def test_mapping_create_requires_operator(client, monkeypatch, workdir):
     _login(client, "v_map", "secret123", "viewer")
     h = {"X-CSRF-Token": _csrf(client)}
     assert client.post("/api/v1/mappings", json={"name": "x"}, headers=h).status_code == 403
+
+
+# ---------------- v1.19：网页上传规则表 → 标准表目录 ----------------
+def test_std_tables_upload_import(client):
+    """上传规则表：CSV / txt 文本导出 → 并入标准表目录；错类型 / 认不出 → 422。"""
+    _login(client)
+    h = {"X-CSRF-Token": _csrf(client)}
+
+    csv_text = ("表名,字段名,数据项,类型,长度,必填,主键,说明\n"
+                "ods_my_visit,org_code,机构编码,字符型,18,是,Y,机构唯一标识\n"
+                "ods_my_visit,adm_no,就诊流水号,字符型,64,是,Y,就诊流水号\n"
+                "ods_my_visit,patient_name,患者姓名,字符型,100,是,,需要加密\n")
+    r = client.post("/api/v1/std-tables/import",
+                    files={"file": ("my_rules.csv", csv_text.encode("utf-8"), "text/csv")}, headers=h)
+    assert r.status_code == 200, r.text
+    assert r.json()["imported"] == [{"table": "ods_my_visit", "title": "ods_my_visit", "field_count": 3}]
+    t = client.get("/api/v1/std-tables/ods_my_visit").json()
+    assert [f["code"] for f in t["fields"]] == ["org_code", "adm_no", "patient_name"]
+    assert t["pk"] == ["org_code", "adm_no"]
+    assert t["fields"][0]["required"] is True and t["fields"][2]["note"] == "需要加密"
+    assert t["fields"][0]["pg_type"] == "varchar(18)" and t["fields"][0]["map_type"] == "text"
+
+    # txt 文本导出（采集目录 dump 格式：表名 + [[TABLE]] + 管道表）
+    dump = ("表名：t_demo_upload\n\n[[TABLE 1 rows=3]]\n"
+            "| 序号 | 数据项名称 | 数据项代码 | 数据类型 | 长度 | 是否必填 | 主键 | 说明 | 值域定义 |\n"
+            "| 1 | 机构编码 | org_code | 字符型 | 18 | 是 | Y | 机构编码 | |\n"
+            "| 2 | 就诊流水号 | adm_no | 字符型 | 64 | 是 | Y | 就诊流水号 | |\n")
+    r = client.post("/api/v1/std-tables/import",
+                    files={"file": ("hexin_dump.txt", dump.encode("utf-8"), "text/plain")}, headers=h)
+    assert r.status_code == 200, r.text
+    assert r.json()["imported"][0]["table"] == "t_demo_upload"
+    t2 = client.get("/api/v1/std-tables/t_demo_upload").json()
+    assert t2["pk"] == ["org_code", "adm_no"] and len(t2["fields"]) == 2
+
+    # 类型不支持 / 认不出的 CSV → 422
+    r = client.post("/api/v1/std-tables/import",
+                    files={"file": ("x.pdf", b"%PDF-1.4", "application/pdf")}, headers=h)
+    assert r.status_code == 422 and "不支持的文件类型" in r.json()["error"]
+    r = client.post("/api/v1/std-tables/import",
+                    files={"file": ("bad.csv", b"a,b,c\n1,2,3\n", "text/csv")}, headers=h)
+    assert r.status_code == 422 and "没识别到字段表格" in r.json()["error"]
+
+    # viewer 不能导入
+    client.post("/api/v1/auth/logout", headers={"X-CSRF-Token": _csrf(client)})
+    _login(client, "v_up", "secret123", "viewer")
+    r = client.post("/api/v1/std-tables/import",
+                    files={"file": ("my_rules.csv", csv_text.encode("utf-8"), "text/csv")},
+                    headers={"X-CSRF-Token": _csrf(client)})
+    assert r.status_code == 403
+
+
+def test_rule_table_files_folder_and_delete(client):
+    """导入→rule_tables/ 存归一化 CSV（files 列表）→ 删文件摘表；手动删文件也自动失效。"""
+    _login(client)
+    h = {"X-CSRF-Token": _csrf(client)}
+    csv_text = "表名,字段名,数据项,类型,长度,必填,主键\nods_f1,id,编号,字符型,10,是,Y\n"
+    r = client.post("/api/v1/std-tables/import",
+                    files={"file": ("my_table.csv", csv_text.encode("utf-8"), "text/csv")}, headers=h)
+    assert r.status_code == 200, r.text
+    assert r.json()["rule_file"] == "my_table.csv"
+
+    summ = client.get("/api/v1/std-tables").json()
+    assert summ["dir"].endswith("rule_tables")
+    assert [f["file"] for f in summ["files"]] == ["my_table.csv"]
+    f0 = summ["files"][0]
+    assert f0["tables"] == 1 and f0["fields"] == 1 and f0["original"] == "my_table.csv"
+
+    r = client.delete("/api/v1/std-tables/files/my_table.csv", headers=h)
+    assert r.status_code == 200, r.text
+    assert r.json()["removed_tables"] == ["ods_f1"]
+    summ = client.get("/api/v1/std-tables").json()
+    assert summ["files"] == [] and [i["table"] for i in summ["items"]] == []
+    assert client.delete("/api/v1/std-tables/files/my_table.csv", headers=h).status_code == 404
+
+    # 手动删文件夹里的文件（不走接口）→ 表自动失效
+    r = client.post("/api/v1/std-tables/import",
+                    files={"file": ("second.csv", csv_text.replace("ods_f1", "ods_f2").encode("utf-8"), "text/csv")},
+                    headers=h)
+    assert r.status_code == 200, r.text
+    assert "ods_f2" in [i["table"] for i in client.get("/api/v1/std-tables").json()["items"]]
+    from syncguard import stdtables as st
+    os.remove(os.path.join(st.rule_tables_dir(), "second.csv"))
+    assert "ods_f2" not in [i["table"] for i in client.get("/api/v1/std-tables").json()["items"]]

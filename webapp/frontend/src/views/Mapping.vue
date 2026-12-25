@@ -185,6 +185,17 @@
             <span class="flex-1" />
             <el-button size="small" :loading="autoMatching" :disabled="autoMatchDisabled"
                        :title="autoMatchTitle" @click="autoMatch">自动匹配</el-button>
+            <el-tooltip :disabled="auth.canOperate" content="只读账号不能导入规则表" placement="top">
+              <span>
+                <el-button size="small" :loading="importingStd" :disabled="!auth.canOperate"
+                           title="导入规则表：.docx / .xlsx / .csv / .txt（会打开系统文件框，默认定位到桌面）"
+                           @click="pickRuleFile">导入规则表</el-button>
+              </span>
+            </el-tooltip>
+            <el-button v-if="ruleFiles.length" size="small" text title="已导入的规则表文件（可删除）"
+                       @click="ruleFilesVisible = true">已导入 {{ ruleFiles.length }} 个文件</el-button>
+            <input ref="fileInputRef" type="file" accept=".docx,.xlsx,.csv,.txt" style="display: none"
+                   @change="onRuleFilePicked" />
           </div>
 
           <div class="pick-row">
@@ -350,6 +361,36 @@
       <template #footer><el-button @click="checksVisible = false">关闭</el-button></template>
     </el-dialog>
 
+    <el-dialog v-model="ruleFilesVisible" title="已导入的规则表文件" width="760px">
+      <div class="rules-hint">
+        每次导入都会归一化成一份统一格式 CSV 存到规则表文件夹：
+        <code class="mono">{{ ruleFilesDir || 'SYNCGUARD_HOME/rule_tables' }}</code>
+        （可直接用 Excel 打开、也能重新导入）。删掉文件后，它带来的标准表会一起从下拉里消失。
+      </div>
+      <el-table v-if="ruleFiles.length" :data="ruleFiles" size="small" max-height="360">
+        <el-table-column label="文件" min-width="230">
+          <template #default="{ row }"><span class="mono">{{ row.file }}</span></template>
+        </el-table-column>
+        <el-table-column label="原始文件" min-width="200">
+          <template #default="{ row }">{{ row.original || '—' }}</template>
+        </el-table-column>
+        <el-table-column label="表 / 字段" width="100">
+          <template #default="{ row }">{{ row.tables }} / {{ row.fields }}</template>
+        </el-table-column>
+        <el-table-column label="导入时间" width="150">
+          <template #default="{ row }">{{ row.modified_at }}</template>
+        </el-table-column>
+        <el-table-column label="操作" width="76">
+          <template #default="{ row }">
+            <el-button size="small" type="danger" text :loading="deletingFile === row.file"
+                       :disabled="!auth.canOperate" @click="deleteRuleFile(row)">删除</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+      <div v-else class="list-tip">还没有导入过规则表文件。</div>
+      <template #footer><el-button @click="ruleFilesVisible = false">关闭</el-button></template>
+    </el-dialog>
+
     <el-dialog v-model="ddlVisible" :title="`DDL：${spec?.target_table || ''}`" width="780px">
       <pre class="ddl">{{ ddlText }}</pre>
       <template #footer><el-button @click="ddlVisible = false">关闭</el-button></template>
@@ -409,7 +450,8 @@ const TYPE_OPTIONS = ['text', 'integer', 'bigint', 'numeric(12,2)', 'numeric(18,
 const NAME_RE = /^[A-Za-z0-9_\u3400-\u9fff-]+$/
 const AUTO_MATCH_MIN_SCORE = 0.7
 const DEFAULT_SHARD_SIZE = 5000
-const STD_IMPORT_HINT = '还没有导入标准表：在命令行跑 python -m syncguard spec --do import --file 核心数据集.docx --file 全民健康.txt'
+const STD_IMPORT_HINT = '还没有标准表：点「导入规则表」选文件（.docx / .xlsx / .csv / .txt，系统文件框默认打开桌面），'
+  + '或在命令行跑 python -m syncguard spec --do import --file <规则表>'
 
 const auth = useAuth()
 
@@ -474,6 +516,12 @@ const targetRows = ref<TargetRow[]>([])
 const shardColumn = ref('')
 const shardSize = ref(DEFAULT_SHARD_SIZE)
 const autoMatching = ref(false)
+const importingStd = ref(false)
+const fileInputRef = ref<HTMLInputElement | null>(null)
+const ruleFiles = ref<any[]>([])
+const ruleFilesDir = ref('')
+const ruleFilesVisible = ref(false)
+const deletingFile = ref('')
 const saving = ref(false)
 const designLoading = ref(false)
 
@@ -856,6 +904,8 @@ async function loadStdTables() {
         field_count: Number(t.field_count) || 0,
         required_count: Number(t.required_count) || 0
       }))
+    ruleFiles.value = Array.isArray(r?.files) ? r.files : []
+    ruleFilesDir.value = String(r?.dir || '')
     stdLoaded.value = true
   } catch (e: any) {
     if (token !== stdListReq) return
@@ -863,6 +913,87 @@ async function loadStdTables() {
     stdError.value = e?.message || '标准表清单加载失败'
   } finally {
     if (token === stdListReq) stdLoading.value = false
+  }
+}
+
+// ---------- 导入规则表（系统文件框：优先 showOpenFilePicker 并 startIn: 'desktop'，不支持时退回 <input type=file>） ----------
+async function pickRuleFile() {
+  if (!auth.canOperate || importingStd.value) return
+  const w = window as any
+  if (typeof w.showOpenFilePicker === 'function') {
+    try {
+      const handles = await w.showOpenFilePicker({ startIn: 'desktop', multiple: false })
+      const f = await handles[0].getFile()
+      await importRuleFile(f)
+      return
+    } catch (e: any) {
+      if (e?.name === 'AbortError') return     // 用户取消
+      // 其它错误（不支持 startIn 等）→ 落到 <input type="file">
+    }
+  }
+  fileInputRef.value?.click()
+}
+
+function onRuleFilePicked(e: Event) {
+  const input = e.target as HTMLInputElement
+  const f = input.files?.[0]
+  input.value = ''
+  if (f) void importRuleFile(f)
+}
+
+async function importRuleFile(f: File) {
+  if (importingStd.value) return
+  importingStd.value = true
+  try {
+    const fd = new FormData()
+    fd.append('file', f, f.name)
+    const r = await api<any>('/std-tables/import', { method: 'POST', body: fd })
+    const imported: any[] = Array.isArray(r?.imported) ? r.imported : []
+    await loadStdTables()
+    const first = imported[0]?.table
+    if (first) {
+      targetMode.value = 'std'          // 空标准表时设计器会自动切到「数据库表」，导入后切回来
+      stdTable.value = String(first)
+      stdKeyword.value = ''
+      void loadStdFields(String(first))
+    }
+    const n = imported.reduce((s, x) => s + (Number(x.field_count) || 0), 0)
+    const names = imported.map((x) => x.table).slice(0, 3).join('、')
+    const saved = r?.rule_file ? `；已存为 rule_tables/${r.rule_file}` : ''
+    ElMessage.success(`已导入 ${imported.length} 张规则表（${n} 个字段）：${names}${imported.length > 3 ? ' 等' : ''}${saved}`)
+  } catch (e: any) {
+    ElMessage.error(e?.message || '导入规则表失败')
+  } finally {
+    importingStd.value = false
+  }
+}
+
+async function deleteRuleFile(row: any) {
+  const name = String(row?.file || '')
+  if (!name || !auth.canOperate || deletingFile.value) return
+  try {
+    await ElMessageBox.confirm(
+      `删除规则表文件「${name}」？文件夹里的这份 CSV 会被删掉，它带来的 ${row?.tables ?? 0} 张标准表也会一起从下拉里消失。`,
+      '删除规则表文件',
+      { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' }
+    )
+  } catch {
+    return
+  }
+  deletingFile.value = name
+  try {
+    await api(`/std-tables/files/${encodeURIComponent(name)}`, { method: 'DELETE' })
+    ElMessage.success(`已删除规则表文件：${name}`)
+    await loadStdTables()
+    if (stdTable.value && !stdItems.value.some((t: any) => t.table === stdTable.value)) {
+      stdTable.value = ''
+      targetRows.value = []
+    }
+    if (!ruleFiles.value.length) ruleFilesVisible.value = false
+  } catch (e: any) {
+    ElMessage.error(e?.message || '删除规则表文件失败')
+  } finally {
+    deletingFile.value = ''
   }
 }
 
@@ -1524,6 +1655,8 @@ onMounted(async () => {
 .option-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .option-meta { color: var(--sg-muted); font-size: 12px; flex-shrink: 0; }
 .form-alert { margin: 8px 0; }
+.rules-hint { margin-bottom: 10px; font-size: 12.5px; line-height: 1.6; color: var(--sg-muted); }
+.rules-hint code { color: var(--sg-text-2); }
 .inline-error { display: flex; align-items: center; gap: 8px; margin: 8px 0; }
 .inline-error .el-alert { flex: 1 1 auto; }
 .list-tip { padding: 22px 8px; color: var(--sg-muted); font-size: 12px; text-align: center; line-height: 1.7; }
