@@ -26,6 +26,14 @@ export async function api<T = any>(path: string, opts: Opts = {}): Promise<T> {
     throw new Error('未登录')
   }
   const data = res.status === 204 ? {} : await res.json().catch(() => ({}))
-  if (!res.ok) throw new Error((data as any).error || `请求失败 (${res.status})`)
+  if (!res.ok) {
+    const msg = (data as any).error
+    if (msg) throw new Error(msg)
+    // 404 且没有 error 字段 = 这个接口在当前后端进程里不存在（多半是改完后端没重启 run_web.py）
+    if (res.status === 404) {
+      throw new Error('请求失败 (404)：接口不存在 —— 后端进程可能还是旧代码，请重启 python run_web.py')
+    }
+    throw new Error(`请求失败 (${res.status})`)
+  }
   return data as T
 }

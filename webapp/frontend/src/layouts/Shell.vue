@@ -118,6 +118,15 @@
         </div>
       </header>
 
+      <div v-if="serverStale" class="stale-banner" role="alert">
+        <el-icon :size="15"><WarningFilled /></el-icon>
+        <span>
+          服务端进程还是旧代码（v{{ serverStale.server }}），前端已经是 v{{ serverStale.client }}：
+          后端改完必须重启 <code>python run_web.py</code>，否则新加的接口会 404。
+        </span>
+        <el-button size="small" text type="danger" @click="reloadPage">刷新页面</el-button>
+      </div>
+
       <div v-if="showSubTabs && activeModule" class="subtabs-bar">
         <nav class="subtabs" aria-label="模块页面">
           <button
@@ -222,7 +231,8 @@ import {
   QuestionFilled,
   Search,
   Sunny,
-  VideoPlay
+  VideoPlay,
+  WarningFilled
 } from '@element-plus/icons-vue'
 import {
   PAGE_KEYWORDS,
@@ -539,8 +549,30 @@ watch(
   { immediate: true }
 )
 
+// 前端构建时的版本（vite define） vs 后端进程 /healthz 报的版本：不一致说明后端没重启
+const serverStale = ref<{ server: string; client: string } | null>(null)
+
+async function checkServerVersion() {
+  try {
+    const res = await fetch('/healthz', { cache: 'no-store' })
+    if (!res.ok) return
+    const data = await res.json()
+    const server = String(data?.version || '')
+    if (server && server !== __APP_VERSION__) {
+      serverStale.value = { server, client: __APP_VERSION__ }
+    }
+  } catch {
+    // 拿不到版本就不提示，别打扰正常使用
+  }
+}
+
+function reloadPage() {
+  window.location.reload()
+}
+
 onMounted(() => {
   window.addEventListener('keydown', onGlobalKeydown)
+  void checkServerVersion()
 })
 
 onUnmounted(() => {
@@ -811,6 +843,14 @@ onUnmounted(() => {
   background: var(--sg-bg-soft);
   color: var(--sg-text);
 }
+
+.stale-banner {
+  flex: none; display: flex; align-items: center; gap: 8px;
+  padding: 7px 22px; font-size: 12.5px; line-height: 1.5;
+  color: var(--el-color-danger); background: var(--el-color-danger-light-9, #fef0f0);
+  border-bottom: 1px solid var(--el-color-danger-light-7, #fab6b6);
+}
+.stale-banner code { font-family: var(--sg-mono, monospace); font-size: 12px; }
 
 .workspace {
   flex: 1;
