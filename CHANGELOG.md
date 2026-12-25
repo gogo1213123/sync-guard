@@ -1,5 +1,15 @@
 # Changelog
 
+## v1.18.2 — 2026-12-25
+
+修「表列得出来、字段读不到」：查询接口没按 SELECT 权限过滤，没权限的表会返回 200 + 0 列。
+
+- `query._table_rows`：PostgreSQL 下默认只列当前账号有 `SELECT` 权限的表 / 视图（`has_table_privilege(current_user, c.oid, 'SELECT')`）；之前用 `pg_class` 列全表，再查 `information_schema.columns`（按权限过滤）→ 没权限的表变成 0 列，界面只能显示「这张表没有读到字段」
+- `query._resolve_table`：表存在但没权限 → `QueryError(403)`：「没有 SELECT 权限：public.dwd_visit_diag（表存在，但当前数据库账号读不到，属主 codex；请让 DBA 授权 SELECT，或换一个能读到它的连接）」
+- 影响面：`GET /connections/{name}/tables`、`GET /connections/{name}/columns`、`POST /query/*` 都用这套查询
+- 测试：新增 1 个单元测试（无权限 → 403、真不存在 → 404）
+- 说明：数据和权限无关的「读不到字段」——`TRUNCATE` 不会影响列元数据；本机 `syncguard_src.public.dwd_visit_diag` / `dwd_visit_diag_map` 是早期留下的旧表，属主 `codex`，`syncguard` 没 SELECT，所以之前会 0 列
+
 ## v1.18.1 — 2026-12-25
 
 防「后端进程没重启 → 新接口 404」的误会：前端构建时把版本号写进 bundle，页面加载时和 `/healthz` 里后端进程的版本对比。

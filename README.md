@@ -80,6 +80,7 @@ python -m syncguard indicator --job examples/jobs/indicator_demo.yaml --do verif
 | v1.13.0 | 聚焦核心流程 + 业务表名 | 主导航收敛为 4 项（首页 / 同步作业 / 数据资产 / 更多功能）；首页明确“选择作业 → 预检 → 运行 → 对账”四步；新增表/作业中文业务名映射与「业务表 / 内部表」切换；README 清理经历相关表述 |
 | v1.14.0 | PostgreSQL-only | 彻底移除旧本地嵌入式库：数据层 / 查询 / 报表 / DDL / 方言 / 测试 / CI 统一 PostgreSQL；账号 / 调度 / 任务元数据改 JSON 文档；测试使用 `sg_test` 隔离 schema |
 | v1.14.1 | 文档收尾 | README / CHANGELOG 清理经历时长相关字样；全仓库无旧本地库引用 |
+| v1.18.2 | 无权限表提示 | 表清单只列当前账号能 SELECT 的表；表存在但没权限时给 403「没有 SELECT 权限（属主 xxx）」，不再 200 返 0 列显示「没有读到字段」 |
 | v1.18.1 | 旧进程提示 | 前端 bundle 注入版本号，与 `/healthz` 的后端版本不一致时顶部提示「请重启 run_web.py」；404 文案点明接口不存在 |
 | v1.18.0 | 拖拽式字段映射 | 字段映射页拖拽设计器（源字段 → 标准表 / 数据库表字段，自动匹配候选）；两份 Word 采集目录导入成标准表目录（35 表 / 1315 字段，存 `SYNCGUARD_HOME`）；主键允许改名直取 |
 | v1.17.0 | 失败收尾 + 窗口更好用 | 运行异常 / 超时卡死的批次自动落 `failed`（不再一直「运行中」）；作业对话框可拖动、可缩放（双击手柄复位）；新建默认填作业名与上次用的连接 |
@@ -600,7 +601,7 @@ PG 对账把整表读进内存（→ 服务端游标 + 按主键归并）。
 │  ├─ import_standard.py 标准码值导入器（CSV/XLSX → std_code_item，支持 dry-run）
 │  ├─ gen_warehouse.py   采集目录建仓器（DOCX → DDL / lineages.yaml）
 │  └─ make_demo_rules.py 生成演示规则表（标准库 xlsx 写入）
-├─ tests/                234 个测试（PostgreSQL + sg_test 隔离 schema；少数环境相关用例自动跳过）
+├─ tests/                235 个测试（PostgreSQL + sg_test 隔离 schema；少数环境相关用例自动跳过）
 ├─ experiments/          对照实验矩阵（PostgreSQL）
 ├─ local_env.ps1         PG 环境变量（gitignored）
 ├─ docs/design.md        设计说明与面试讲解

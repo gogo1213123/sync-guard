@@ -93,9 +93,17 @@ def _open(dsn: str):
     raise QueryError(f"不支持的数据库类型：{d.name}")
 
 
-def _table_rows(kind: str, conn) -> list[dict]:
+def _table_rows(kind: str, conn, with_privilege: bool = True) -> list[dict]:
+    """列出表 / 视图。
+
+    PostgreSQL 下 ``with_privilege=True``（默认）只看当前账号有 SELECT 权限的：
+    否则「表列得出来、字段读不到」（information_schema.columns 会按权限过滤成 0 列），
+    界面只能显示成「这张表没有读到字段」，很误导。
+    """
     if kind == "postgres":
         cur = conn.cursor()
+        priv = ("  AND has_table_privilege(current_user, c.oid, 'SELECT') "
+                if with_privilege else "")
         cur.execute(
             "SELECT n.nspname, c.relname, "
             "       CASE c.relkind WHEN 'r' THEN 'table' WHEN 'p' THEN 'partitioned' "
@@ -103,7 +111,7 @@ def _table_rows(kind: str, conn) -> list[dict]:
             "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
             "WHERE c.relkind IN ('r','p','v','m') "
             "  AND n.nspname NOT IN ('pg_catalog','information_schema') "
-            "  AND n.nspname NOT LIKE 'pg_toast%' "
+            "  AND n.nspname NOT LIKE 'pg_toast%' " + priv +
             "ORDER BY (n.nspname <> 'public'), n.nspname, c.relname")
         rows = cur.fetchall()
         cur.close()
@@ -197,6 +205,25 @@ def _resolve_table(kind: str, conn, ref: str) -> dict:
     tables = _table_rows(kind, conn)
     hit = [t for t in tables if t["display"] == ref] or [t for t in tables if t["name"] == ref]
     if not hit:
+        if kind == "postgres":
+            # 表存在但当前账号没有 SELECT：明确说「没权限」，别说成「没有字段」
+            hidden = [t for t in _table_rows(kind, conn, with_privilege=False)
+                      if t["display"] == ref or t["name"] == ref]
+            if hidden:
+                name = hidden[0]["display"]
+                owner = ""
+                try:
+                    cur = conn.cursor()
+                    cur.execute("SELECT pg_get_userbyid(relowner) FROM pg_class "
+                                "WHERE oid = to_regclass(%s)", (name,))
+                    row = cur.fetchone()
+                    cur.close()
+                    owner = f"，属主 {row[0]}" if row and row[0] else ""
+                except Exception:
+                    pass
+                raise QueryError(
+                    f"没有 SELECT 权限：{name}（表存在，但当前数据库账号读不到{owner}；"
+                    f"请让 DBA 授权 SELECT，或换一个能读到它的连接）", status=403)
         raise QueryError(f"表不存在：{ref}", status=404)
     if len(hit) > 1:
         cand = "、".join(t["display"] for t in hit[:5])

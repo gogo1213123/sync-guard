@@ -207,3 +207,26 @@ def test_filter_contains_on_numeric_column(dsn, schema):
     r = qy.select_rows(dsn, _table(schema, "t_patient"), fields=["id"],
                        filters=[{"field": "id", "op": "contains", "value": "1"}])
     assert [row[0] for row in r["rows"]] == [1]
+
+
+def test_resolve_table_reports_no_select_privilege(monkeypatch):
+    """表存在但当前账号没有 SELECT 权限 → 403 明确提示（不能 200 返 0 列、显示「没有读到字段」）。"""
+    from syncguard import query as qy
+
+    readable = [{"schema": "public", "name": "src_visit_diag", "kind": "table",
+                 "display": "public.src_visit_diag"}]
+    hidden = readable + [{"schema": "public", "name": "secret_tbl", "kind": "table",
+                          "display": "public.secret_tbl"}]
+
+    def fake_table_rows(kind, conn, with_privilege=True):
+        return readable if with_privilege else hidden
+
+    monkeypatch.setattr(qy, "_table_rows", fake_table_rows)
+    with pytest.raises(qy.QueryError) as e:
+        qy._resolve_table("postgres", object(), "public.secret_tbl")
+    assert e.value.status == 403
+    assert "没有 SELECT 权限" in str(e.value) and "public.secret_tbl" in str(e.value)
+
+    with pytest.raises(qy.QueryError) as e2:
+        qy._resolve_table("postgres", object(), "public.no_such_table")
+    assert e2.value.status == 404
