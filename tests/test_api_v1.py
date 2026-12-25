@@ -1538,3 +1538,154 @@ def test_list_runs_heals_stale_running(client, make_job):
         assert "BATCH_FAILED" in events
     finally:
         tgt.close()
+
+
+# ---------------- v1.18：标准表目录 + 拖拽映射设计器接口 ----------------
+def _write_std_catalog():
+    from syncguard import stdtables as st
+
+    doc = {
+        "imported_at": "2026-12-25 10:00:00",
+        "sources": [{"file": "demo.txt", "kind": "hexin", "name": "演示目录", "tables": 1, "fields": 3}],
+        "tables": [{
+            "table": "ods_demo_visit", "title": "门急诊诊疗信息", "section": "", "doc_table": "",
+            "kind": "hexin", "source": "演示目录",
+            "pk": ["organiz_code", "adm_no"],
+            "fields": [
+                {"code": "organiz_code", "name": "机构编码", "raw_type": "字符型", "raw_len": "18",
+                 "pg_type": "varchar(18)", "map_type": "text", "required": True, "pk": True,
+                 "note": "", "values": ""},
+                {"code": "adm_no", "name": "就诊流水号", "raw_type": "字符型", "raw_len": "256",
+                 "pg_type": "varchar(256)", "map_type": "text", "required": True, "pk": True,
+                 "note": "", "values": ""},
+                {"code": "patient_name", "name": "患者姓名", "raw_type": "字符型", "raw_len": "200",
+                 "pg_type": "varchar(200)", "map_type": "text", "required": True, "pk": False,
+                 "note": "需要采用SM4国密算法进行加密", "values": ""},
+                {"code": "reg_fee", "name": "挂号费/医事服务费", "raw_type": "数值型", "raw_len": "12,2",
+                 "pg_type": "numeric(12,2)", "map_type": "numeric(12,2)", "required": True, "pk": False,
+                 "note": "", "values": ""},
+            ],
+        }],
+    }
+    st.save_catalog(doc)
+    return doc
+
+
+def test_std_tables_api_and_auto_match(client):
+    _write_std_catalog()
+    _login(client)
+
+    r = client.get("/api/v1/std-tables")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["imported_at"] == "2026-12-25 10:00:00"
+    it = body["items"][0]
+    assert it["table"] == "ods_demo_visit" and it["field_count"] == 4
+    assert it["pk"] == ["organiz_code", "adm_no"] and it["required_count"] == 4
+
+    r = client.get("/api/v1/std-tables/ods_demo_visit")
+    assert r.status_code == 200, r.text
+    assert [f["code"] for f in r.json()["fields"]] == [
+        "organiz_code", "adm_no", "patient_name", "reg_fee"]
+    assert r.json()["fields"][3]["map_type"] == "numeric(12,2)"
+    assert client.get("/api/v1/std-tables/nope").status_code == 404
+
+    src = [{"name": "org_code", "type": "character varying"},
+           {"name": "adm_no", "type": "character varying"},
+           {"name": "patient_name", "type": "character varying"},
+           {"name": "reg_fee", "type": "numeric"},
+           {"name": "unrelated_col", "type": "text"}]
+    tgt = [{"code": "organiz_code", "name": "机构编码", "map_type": "text"},
+           {"code": "adm_no", "name": "就诊流水号", "map_type": "text"},
+           {"code": "patient_name", "name": "患者姓名", "map_type": "text"},
+           {"code": "reg_fee", "name": "挂号费/医事服务费", "map_type": "numeric(12,2)"}]
+    r = client.post("/api/v1/mappings/auto-match",
+                    json={"source_fields": src, "target_fields": tgt},
+                    headers={"X-CSRF-Token": _csrf(client)})
+    assert r.status_code == 200, r.text
+    items = {x["target"]: x["candidates"] for x in r.json()["items"]}
+    assert items["adm_no"][0]["source"] == "adm_no" and items["adm_no"][0]["score"] == 1.0
+    assert items["patient_name"][0]["source"] == "patient_name"
+    assert items["reg_fee"][0]["source"] == "reg_fee"
+    assert items["organiz_code"][0]["source"] == "org_code"       # 改名映射靠相似度
+    assert all(c["source"] != "unrelated_col" for c in items["adm_no"])
+
+
+def test_create_and_update_mapping_from_designer(client, monkeypatch, workdir):
+    """拖拽设计器保存：POST /mappings 建 YAML → mp.load_mapping 可读 → PUT 可改。"""
+    from syncguard import mapping as mp
+    from webapp import api_tasks, api_v1
+
+    jobs_dir = os.path.join(workdir, "map_jobs")
+    os.makedirs(jobs_dir, exist_ok=True)
+    monkeypatch.setattr(api_v1, "JOBS_DIR", jobs_dir)
+    monkeypatch.setattr(api_tasks, "JOBS_DIR", jobs_dir)
+    _login(client)
+    h = {"X-CSRF-Token": _csrf(client)}
+
+    payload = {
+        "name": "visit_to_std",
+        "description": "门诊诊断 → 标准门诊信息",
+        "source": {"connection": "demo_pg_src", "table": "public.src_visit_diag"},
+        "target": {"connection": "demo_pg_dst", "table": "public.ods_demo_visit"},
+        "key": ["adm_no"],
+        "shard": {"column": "row_id", "size": 2000},
+        "fields": [
+            {"target": "adm_no", "source": "visit_id", "type": "text", "not_null": True},
+            {"target": "patient_name", "source": "patient_key", "type": "text"},
+            {"target": "reg_fee", "source": "amount", "type": "numeric(12,2)", "cast": True},
+            {"target": "src_system", "const": "outpatient", "type": "text"},
+        ],
+    }
+    r = client.post("/api/v1/mappings", json=payload, headers=h)
+    assert r.status_code == 201, r.text
+    body = r.json()["mapping"]
+    assert body["name"] == "visit_to_std"
+    assert body["source_connection"] == "demo_pg_src" and body["target_connection"] == "demo_pg_dst"
+    assert body["source_table"] == "src_visit_diag"       # public. 前缀去掉
+    assert body["target_table"] == "ods_demo_visit"
+    assert body["shard_size"] == 2000
+    kinds = {f["target"]: f["kind"] for f in body["fields"]}
+    assert kinds == {"adm_no": "source", "patient_name": "source", "reg_fee": "source", "src_system": "const"}
+
+    path = os.path.join(jobs_dir, "visit_to_std.yaml")
+    spec = mp.load_mapping(path)
+    assert spec.key == ["adm_no"] and len(spec.fields) == 4
+
+    # 同名 409
+    assert client.post("/api/v1/mappings", json=payload, headers=h).status_code == 409
+
+    # 主键不在目标字段里 → 422
+    bad = {**payload, "name": "bad_map", "key": ["no_such_col"]}
+    assert client.post("/api/v1/mappings", json=bad, headers=h).status_code == 422
+    # 类型不在允许范围 → 422
+    bad2 = {**payload, "name": "bad_map2",
+            "fields": [{**payload["fields"][0], "type": "double precision"}]}
+    assert client.post("/api/v1/mappings", json=bad2, headers=h).status_code == 422
+
+    # GET /mapping?job= 能读回（带连接名）
+    r = client.get("/api/v1/mapping?job=visit_to_std")
+    assert r.status_code == 200, r.text
+    assert r.json()["source_connection"] == "demo_pg_src"
+    assert r.json()["fields"][3]["const"] == "outpatient"
+
+    # PUT 修改
+    upd = {**payload, "description": "改过", "fields": payload["fields"] + [
+        {"target": "dept_code", "source": "dept_code", "type": "text"}]}
+    r = client.put("/api/v1/mappings/visit_to_std", json=upd, headers=h)
+    assert r.status_code == 200, r.text
+    assert r.json()["mapping"]["description"] == "改过"
+    assert len(mp.load_mapping(path).fields) == 5
+    assert client.put("/api/v1/mappings/nope", json=upd, headers=h).status_code == 404
+
+
+def test_mapping_create_requires_operator(client, monkeypatch, workdir):
+    from webapp import api_tasks, api_v1
+
+    jobs_dir = os.path.join(workdir, "map_ro")
+    os.makedirs(jobs_dir, exist_ok=True)
+    monkeypatch.setattr(api_v1, "JOBS_DIR", jobs_dir)
+    monkeypatch.setattr(api_tasks, "JOBS_DIR", jobs_dir)
+    _login(client, "v_map", "secret123", "viewer")
+    h = {"X-CSRF-Token": _csrf(client)}
+    assert client.post("/api/v1/mappings", json={"name": "x"}, headers=h).status_code == 403

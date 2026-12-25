@@ -37,6 +37,7 @@ from syncguard import scheduler as sch
 from syncguard import taskq
 from syncguard import security as sec
 from syncguard import standards as std
+from syncguard import stdtables as st
 from syncguard.config import ConfigError, load_job
 from syncguard.db import Db
 
@@ -1435,6 +1436,31 @@ def _mapping_job(name: str | None):
         return None, err(422, f"{type(e).__name__}: {e}")
 
 
+def _mapping_detail(path: str) -> dict:
+    """映射规格详情（编辑 / 回显用）：结构同 GET /mapping，外加连接名、描述、分片大小。"""
+    spec = mp.load_mapping(path)
+    with open(path, "r", encoding="utf-8") as f:
+        raw = yaml.safe_load(f) or {}
+    src = raw.get("source") or {}
+    tgt = raw.get("target") or {}
+    return {
+        "name": spec.name,
+        "description": raw.get("description") or "",
+        "source_connection": src.get("connection") or "",
+        "target_connection": tgt.get("connection") or "",
+        "source_table": spec.source_table, "target_table": spec.target_table,
+        "source_dsn": dg.mask_dsn(spec.source_dsn),
+        "target_dsn": dg.mask_dsn(spec.target_dsn),
+        "key": spec.key, "shard_column": spec.shard_column,
+        "shard_size": spec.shard_size,
+        "fields": [{
+            "target": f.target, "kind": f.kind, "source": f.source,
+            "const": f.const, "concat": f.concat, "sep": f.sep, "type": f.type,
+            "code_map": f.code_map, "cast": f.cast, "not_null": f.not_null,
+        } for f in spec.fields],
+    }
+
+
 @router.get("/mapping")
 async def get_mapping(request: Request, job: str | None = None):
     sess, bad = _need(request)
@@ -1443,18 +1469,7 @@ async def get_mapping(request: Request, job: str | None = None):
     spec, bad = _mapping_job(job)
     if bad:
         return bad
-    return {
-        "name": spec.name,
-        "source_table": spec.source_table, "target_table": spec.target_table,
-        "source_dsn": dg.mask_dsn(spec.source_dsn),
-        "target_dsn": dg.mask_dsn(spec.target_dsn),
-        "key": spec.key, "shard_column": spec.shard_column,
-        "fields": [{
-            "target": f.target, "kind": f.kind, "source": f.source,
-            "const": f.const, "concat": f.concat, "sep": f.sep, "type": f.type,
-            "code_map": f.code_map, "cast": f.cast, "not_null": f.not_null,
-        } for f in spec.fields],
-    }
+    return _mapping_detail(spec.path)
 
 
 @router.post("/mapping/validate")
@@ -1530,6 +1545,204 @@ async def mapping_sync(request: Request, job: str | None = None, reset: int = 0)
     except Exception as e:
         return err(502, f"{type(e).__name__}: {e}")
     return {"stats": stats, "recon_passed": res["passed"], "miss": dict(spec.miss or {})}
+
+# ---------------- 标准表目录（两份 Word 采集目录）+ 映射设计器 ----------------
+@router.get("/std-tables")
+async def std_tables(request: Request):
+    """标准表清单（来自 核心数据集 V1.3 / 全民健康采集目录 两份 Word，导入到 SYNCGUARD_HOME）."""
+    sess, bad = _need(request)
+    if bad:
+        return bad
+    return st.summarize()
+
+
+@router.get("/std-tables/{table}")
+async def std_table_detail(request: Request, table: str):
+    """某张标准表的字段清单（拖拽设计器的目标字段来源）。"""
+    sess, bad = _need(request)
+    if bad:
+        return bad
+    t = st.get_table(table)
+    if not t:
+        return err(404, f"标准表不存在：{table}（先跑 python -m syncguard spec --do import）")
+    return t
+
+
+@router.post("/mappings/auto-match")
+async def mappings_auto_match(request: Request):
+    """按 字段名 / 中文名 相似度给每个目标字段挑候选源字段（规则 + 字符串相似度，不是训练模型）。"""
+    sess, bad = _need(request)
+    if bad:
+        return bad
+    body = await request.json()
+    src = body.get("source_fields")
+    tgt = body.get("target_fields")
+    if not isinstance(src, list) or not isinstance(tgt, list):
+        return err(422, "source_fields / target_fields 必须是数组")
+    return st.auto_match(src, tgt)
+
+
+_MAP_FIELD_KINDS = ("source", "const", "concat")
+
+
+def _build_mapping_cfg(body: dict, name: str):
+    """校验拖拽设计器提交的映射规格（与 mapping.load_mapping 的格式一致）。"""
+    src = body.get("source") or {}
+    tgt = body.get("target") or {}
+    src_conn = str(src.get("connection") or "").strip()
+    dst_conn = str(tgt.get("connection") or "").strip()
+    for label, conn_name in (("源连接", src_conn), ("目标连接", dst_conn)):
+        try:
+            cs.find(conn_name)
+        except cs.ConnError as e:
+            return None, err(422, f"{label}不存在：{conn_name or '未选择'}（{e}）")
+    src_table = _norm_table(str(src.get("table") or "").strip())
+    dst_table = _norm_table(str(tgt.get("table") or "").strip())
+    for label, table in (("源表", src_table), ("目标表", dst_table)):
+        if not table:
+            return None, err(422, f"{label}不能为空")
+        if not _TABLE_RE.match(table):
+            return None, err(422, f"{label}名称不合法：{table}")
+
+    raw_fields = body.get("fields")
+    if not isinstance(raw_fields, list) or not raw_fields:
+        return None, err(422, "至少配置一个字段映射")
+    fields: list[dict] = []
+    seen: set[str] = set()
+    for i, f in enumerate(raw_fields):
+        if not isinstance(f, dict):
+            return None, err(422, f"fields[{i}] 必须是对象")
+        target = str(f.get("target") or "").strip()
+        if not _COLUMN_RE.match(target):
+            return None, err(422, f"第 {i + 1} 个目标字段名不合法：{target or '(空)'}")
+        if target in seen:
+            return None, err(422, f"目标字段重复：{target}")
+        seen.add(target)
+        kinds = [k for k in _MAP_FIELD_KINDS
+                 if f.get(k) is not None and f.get(k) != "" and f.get(k) != []]
+        if len(kinds) != 1:
+            return None, err(422, f"目标字段 {target}：source / const / concat 必须且只能写一个")
+        type_name = str(f.get("type") or "text").strip()
+        if type_name not in mp.ALLOWED_TYPES:
+            return None, err(422, f"目标字段 {target} 的类型不支持：{type_name}"
+                                    f"（可选：{' / '.join(mp.ALLOWED_TYPES)}）")
+        item: dict = {"target": target, "type": type_name}
+        if kinds[0] == "source":
+            s = str(f.get("source") or "").strip()
+            if not _COLUMN_RE.match(s):
+                return None, err(422, f"目标字段 {target} 的源字段名不合法：{s or '(空)'}")
+            item["source"] = s
+        elif kinds[0] == "const":
+            item["const"] = f.get("const")
+        else:
+            arr = f.get("concat")
+            if not isinstance(arr, list) or not arr:
+                return None, err(422, f"目标字段 {target}：concat 必须是非空数组")
+            cols = [str(x).strip() for x in arr if str(x).strip()]
+            if not cols or any(not _COLUMN_RE.match(c) for c in cols):
+                return None, err(422, f"目标字段 {target}：concat 里的字段名不合法")
+            item["concat"] = cols
+            if f.get("sep"):
+                item["sep"] = str(f.get("sep"))
+        for flag in ("cast", "not_null"):
+            if f.get(flag):
+                item[flag] = True
+        code_map = str(f.get("code_map") or "").strip()
+        if code_map:
+            item["code_map"] = code_map
+        fields.append(item)
+
+    key = _clean_list(body.get("key"))
+    if not key:
+        return None, err(422, "至少选择一个主键字段")
+    if not set(key).issubset(set(seen)):
+        return None, err(422, "主键必须属于已配置的目标字段")
+    shard = body.get("shard") or {}
+    shard_column = str(shard.get("column") or "row_id").strip()
+    try:
+        shard_size = int(shard.get("size") or 5000)
+    except (TypeError, ValueError):
+        return None, err(422, "分片大小必须是整数")
+    if shard_size < 1 or shard_size > 10000000:
+        return None, err(422, "分片大小需在 1 - 10000000 之间")
+
+    cfg = {
+        "name": name,
+        "description": str(body.get("description") or "").strip()[:500],
+        "layer": "存储层",
+        "source": {"connection": src_conn, "table": src_table},
+        "target": {"connection": dst_conn, "table": dst_table},
+        "key": key,
+        "shard": {"column": shard_column, "size": shard_size},
+        "page": {"size": 1000},
+        "run_dir": os.path.join(cs.home_dir(), "runs"),
+        "fields": fields,
+    }
+    return cfg, None
+
+
+@router.post("/mappings")
+async def create_mapping(request: Request):
+    """在用户作业目录新建映射规格 YAML（拖拽设计器保存）。"""
+    sess, bad = _need(request, "operator")
+    if bad:
+        return bad
+    bad = _need_csrf(request)
+    if bad:
+        return bad
+    body = await request.json()
+    name = str(body.get("name") or "").strip()
+    if not _JOB_NAME_RE.match(name) or name in (".", ".."):
+        return err(422, "映射名称需为 1-64 位中英文、数字、下划线或短横线")
+    os.makedirs(JOBS_DIR, exist_ok=True)
+    path = os.path.join(JOBS_DIR, f"{name}.yaml")
+    if os.path.exists(path):
+        return err(409, f"映射规格已存在：{name}")
+    cfg, bad = _build_mapping_cfg(body, name)
+    if bad:
+        return bad
+    _write_job_yaml(path, cfg)
+    try:
+        mp.load_mapping(path)
+    except ConfigError as e:
+        os.remove(path)
+        return err(422, f"映射规格校验失败：{e}")
+    return JSONResponse({"mapping": _mapping_detail(path)}, status_code=201)
+
+
+@router.put("/mappings/{name}")
+async def update_mapping(request: Request, name: str):
+    """修改已有映射规格（保留手写的 quality / page / commit 等键）。"""
+    sess, bad = _need(request, "operator")
+    if bad:
+        return bad
+    bad = _need_csrf(request)
+    if bad:
+        return bad
+    path = _job_file(name)
+    if not path:
+        return err(404, f"找不到映射规格：{name}")
+    with open(path, "r", encoding="utf-8") as f:
+        raw = yaml.safe_load(f) or {}
+    if "fields" not in raw:
+        return err(422, "只有映射规格（带 fields 的配置）可以在这里修改")
+    body = await request.json()
+    cfg, bad = _build_mapping_cfg(body, name)
+    if bad:
+        return bad
+    merged = dict(raw)
+    for k in ("description", "source", "target", "key", "shard", "fields"):
+        merged[k] = cfg[k]
+    merged.setdefault("page", cfg["page"])
+    merged.setdefault("run_dir", cfg["run_dir"])
+    merged["name"] = name
+    _write_job_yaml(path, merged)
+    try:
+        mp.load_mapping(path)
+    except ConfigError as e:
+        return err(422, f"映射规格校验失败：{e}")
+    return {"mapping": _mapping_detail(path)}
+
 
 # ---------------- 元数据管理（架构图：数据管理 / 元数据管理） ----------------
 @router.get("/metadata/lineage")

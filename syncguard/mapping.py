@@ -277,10 +277,14 @@ def validate(spec: MappingSpec) -> list[dict]:
 
     for k in spec.key:
         rule = next((f for f in spec.fields if f.target == k), None)
-        if rule is None or rule.kind != "source" or rule.source != k:
-            add("FAIL", "M003", f"主键 {k} 必须是同名的直取字段（source == target）")
+        if rule is None:
+            add("FAIL", "M003", f"主键 {k} 不在 fields 里")
+        elif rule.kind != "source" or not rule.source:
+            add("FAIL", "M003", f"主键 {k} 必须是源字段直取（不能是常量 / 拼接）")
+        elif rule.code_map:
+            add("FAIL", "M003", f"主键 {k} 不能做码值映射（会改变主键值）")
     if not any(c["code"] == "M003" for c in checks):
-        add("PASS", "M003", "主键字段都是同名直取")
+        add("PASS", "M003", "主键都是源字段直取（允许改名映射）")
 
     sets = sorted({f.code_map for f in spec.fields if f.code_map})
     if sets:

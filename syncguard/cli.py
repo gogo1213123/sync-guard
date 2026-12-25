@@ -295,6 +295,46 @@ def cmd_conn(a):
         print(f"失败：{type(e).__name__}: {e}")
         return 3
 
+def cmd_spec(a):
+    """采集目录（两份 Word）→ 标准表目录 SYNCGUARD_HOME/std_tables.json。"""
+    from syncguard import stdtables as st
+
+    if a.do == "import":
+        if not a.file:
+            print("请用 --file 指定 DOCX 或文本导出（可重复）："
+                  "python -m syncguard spec --do import --file 核心数据集.docx --file 全民健康.txt")
+            return 2
+        doc = st.import_files(a.file)
+        print(f"已导入 {len(doc['tables'])} 张标准表、"
+              f"{sum(len(t['fields']) for t in doc['tables'])} 个字段 → {st.catalog_path()}")
+        for s in doc["sources"]:
+            print(f"  - {s['name']}（{s['file']}）：{s['tables']} 表 / {s['fields']} 字段")
+        return 0
+
+    if a.do == "show":
+        t = st.get_table(a.table or "")
+        if not t:
+            print(f"找不到标准表：{a.table or '(未指定 --table)'}")
+            return 1
+        print(f"{t['table']}  {t.get('title', '')}  [{t.get('source', '')}]  主键：{', '.join(t.get('pk') or []) or '无'}")
+        for i, f in enumerate(t.get("fields") or [], 1):
+            mark = "PK" if f.get("pk") else ("必填" if f.get("required") else "    ")
+            print(f"  {i:>3}  {f['code']:<32} {f.get('name', ''):<18} {f.get('pg_type', ''):<16} {mark}  {f.get('note', '')[:40]}")
+        return 0
+
+    doc = st.summarize()
+    if not doc["items"]:
+        print("还没有标准表目录：python -m syncguard spec --do import --file <docx|txt>")
+        return 1
+    print(f"导入时间：{doc['imported_at']}")
+    for s in doc["sources"]:
+        print(f"  · {s['name']}（{s['file']}）：{s['tables']} 表 / {s['fields']} 字段")
+    print()
+    for it in doc["items"]:
+        print(f"  {it['table']:<40} {it['title']:<20} {it['field_count']:>3} 字段  主键 {', '.join(it['pk']) or '无'}")
+    return 0
+
+
 def cmd_map(a):
     try:
         spec = mp.load_mapping(a.job)
@@ -675,6 +715,12 @@ def build_parser():
     sp.add_argument("--apply", action="store_true", help="ddl 时真正执行建表")
     sp.add_argument("--reset", action="store_true", help="sync 前先删掉目标表重建")
     sp.set_defaults(func=cmd_map)
+
+    sp = sub.add_parser("spec", help="采集目录 Word 文档 → 标准表目录（std_tables.json，供字段映射设计器选目标字段）")
+    sp.add_argument("--do", choices=["import", "list", "show"], default="list")
+    sp.add_argument("--file", action="append", default=[], help="DOCX 或其文本导出 txt（可重复传）")
+    sp.add_argument("--table", help="show 时的标准表名（如 t_patient / ods_outpatient_info）")
+    sp.set_defaults(func=cmd_spec)
 
     sp = sub.add_parser("indicator", help="指标开发（规则表 → 模块 → 三件套 → 装载 → 校验）")
     common(sp)

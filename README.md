@@ -80,6 +80,7 @@ python -m syncguard indicator --job examples/jobs/indicator_demo.yaml --do verif
 | v1.13.0 | 聚焦核心流程 + 业务表名 | 主导航收敛为 4 项（首页 / 同步作业 / 数据资产 / 更多功能）；首页明确“选择作业 → 预检 → 运行 → 对账”四步；新增表/作业中文业务名映射与「业务表 / 内部表」切换；README 清理经历相关表述 |
 | v1.14.0 | PostgreSQL-only | 彻底移除旧本地嵌入式库：数据层 / 查询 / 报表 / DDL / 方言 / 测试 / CI 统一 PostgreSQL；账号 / 调度 / 任务元数据改 JSON 文档；测试使用 `sg_test` 隔离 schema |
 | v1.14.1 | 文档收尾 | README / CHANGELOG 清理经历时长相关字样；全仓库无旧本地库引用 |
+| v1.18.0 | 拖拽式字段映射 | 字段映射页拖拽设计器（源字段 → 标准表 / 数据库表字段，自动匹配候选）；两份 Word 采集目录导入成标准表目录（35 表 / 1315 字段，存 `SYNCGUARD_HOME`）；主键允许改名直取 |
 | v1.17.0 | 失败收尾 + 窗口更好用 | 运行异常 / 超时卡死的批次自动落 `failed`（不再一直「运行中」）；作业对话框可拖动、可缩放（双击手柄复位）；新建默认填作业名与上次用的连接 |
 | v1.16.0 | 作业更好用 | 主键自动识别（目标表唯一索引 / 源表主键，可改）；建好的作业可「编辑」（名称不可改）；刷新有最短 loading 与「最近刷新 HH:mm:ss」 |
 | v1.15.1 | 连接向导防呆 | 选 PostgreSQL 不再预填 postgres 用户/库名（改为留空 + 必填）；必须「测试连接」成功才能保存连接；作业对话框的表清单失败提示指向「数据连接」 |
@@ -283,7 +284,7 @@ python run_web.py            # http://127.0.0.1:5000/app
 | 数据质量 | `/app/quality` | 质量规则 + 校验结果（通过 / 警告 / 未通过） |
 | 开发工作台 | `/app/studio` | 工作流资源树 + 作业节点 DAG 画布 + 属性面板 |
 | 指标开发 | `/app/indicators` | 规则表 → 三件套 → 装载 → 校验，看模块状态 |
-| 字段映射 | `/app/mapping` | 映射规格字段表 + 校验 / DDL / 同步 |
+| 字段映射 | `/app/mapping` | 拖拽设计器：左源字段 → 右目标字段（标准表 / 数据库表），自动匹配候选、主键、码值映射；校验 / DDL / 同步 |
 | 作业调度 | `/app/schedule` | 获取层 ETL 调度：cron 定时跑同步作业 + 调度记录 |
 | 任务队列 | `/app/tasks` | 异步作业列表 / 状态 / 实时日志；作业页「运行」走异步 |
 | 元数据 | `/app/metadata` | 血缘关系分析 / 指标算法分析 / 数据存储周期分析 |
@@ -407,6 +408,24 @@ python -m syncguard map --job examples/jobs/map_outpatient_diag.yaml --do sync -
 ```
 
 支持的 5 种转换：**直取 / 常量 / 类型转换 / 码值映射（查 `std_code_item`）/ 拼接**。
+
+### 网页拖拽设计器（v1.18.0）
+
+不用手写 YAML：打开「更多功能 → 字段映射」→「新建映射」：
+
+1. 左边选 **源连接 + 源表**，拉出源字段；
+2. 右边选 **目标**：标准表（来自两份 Word 采集目录，如 `ods_outpatient_info` / `t_patient`）或数据库表；
+3. 把左边的源字段**拖到**右边目标字段行上（或点一下源字段再点目标行）；「自动匹配」会按字段名 / 中文名相似度先填一遍候选；
+4. 每行可改：类型 / 非空 / `cast` / 码值映射 / 常量 / 拼接；勾选主键、选分片列；
+5. 「保存映射」写进用户作业目录（`SYNCGUARD_HOME/jobs/<名字>.yaml`），然后照旧 校验 → DDL → 同步。
+
+标准表目录来自两份 Word 采集目录，**存在本机 `SYNCGUARD_HOME/std_tables.json`（不进公开仓库）**，导入命令：
+
+```powershell
+python -m syncguard spec --do import --file 核心数据集.docx --file 全民健康.txt   # .docx 或文本导出都可以
+python -m syncguard spec --do list                                               # 35 张表 / 1315 个字段
+python -m syncguard spec --do show --table t_patient
+```
 码值未命中会置 NULL 并计数——所以典型结果是 **四层对账 PASS、码值未命中若干行**：
 同步是对的，数据本身不合规，这两件事必须分开看。
 
@@ -552,6 +571,7 @@ PG 对账把整表读进内存（→ 服务端游标 + 按主键归并）。
 │  ├─ metrics.py         批次指标：墙钟耗时 / 吞吐 / 慢分片
 │  ├─ dialect.py         SQL 方言判定与能力声明（PostgreSQL / MySQL）
 │  ├─ mapping.py         字段映射 + 码值映射（规格校验 / DDL / 转换）
+│  ├─ stdtables.py       标准表目录（两份 Word 采集目录 → std_tables.json）+ 字段相似度自动匹配
 │  ├─ catalog.py         数仓目录：元数据扫描 / 快照 / 结构漂移
 │  ├─ spec.py            采集目录 DOCX -> 字段/主键 -> 建表 DDL + 链路骨架
 │  ├─ indicator.py       指标开发：规则表 xlsx -> 模块 -> 三件套 -> 装载 -> 校验
@@ -579,7 +599,7 @@ PG 对账把整表读进内存（→ 服务端游标 + 按主键归并）。
 │  ├─ import_standard.py 标准码值导入器（CSV/XLSX → std_code_item，支持 dry-run）
 │  ├─ gen_warehouse.py   采集目录建仓器（DOCX → DDL / lineages.yaml）
 │  └─ make_demo_rules.py 生成演示规则表（标准库 xlsx 写入）
-├─ tests/                231 个测试（PostgreSQL + sg_test 隔离 schema；少数环境相关用例自动跳过）
+├─ tests/                234 个测试（PostgreSQL + sg_test 隔离 schema；少数环境相关用例自动跳过）
 ├─ experiments/          对照实验矩阵（PostgreSQL）
 ├─ local_env.ps1         PG 环境变量（gitignored）
 ├─ docs/design.md        设计说明与面试讲解

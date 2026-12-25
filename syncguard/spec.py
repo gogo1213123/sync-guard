@@ -130,6 +130,8 @@ _RE_SECTION = re.compile(r"^(\d+(?:\.\d+)*)\.?\s*([\u4e00-\u9fa5（(].*)$")
 _RE_DOC_TABLE = re.compile(r"[（(]\s*(t_[A-Za-z0-9_]+)\s*[)）]")
 _RE_TABLE_LINE = re.compile(r"^表\s*名\s*[:：]\s*([A-Za-z][A-Za-z0-9_]*)")
 _RE_CODE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
+# 目录（TOC）行：带点引导符或末尾是页码，如 "3.1.\t门急诊诊疗信息\t2"
+_RE_TOC = re.compile(r"^\d+(?:\.\d+)*\.?\s*[\u4e00-\u9fa5（(].*\t\d+$")
 _NOISE = re.compile(r"^(业务说明|建议提供|表\s*名|注\s*[:：]|说明\s*[:：]|字段说明|[（(]\s*\d+\s*[)）]|必填项|采集的数据|可参照|口径)")
 
 # 核心数据集 → 默认物理表名（仅在文档既无「表名：」也无 (t_xxx) 时兜底）
@@ -266,12 +268,44 @@ def _pick_table(recent: list[str]) -> str:
     return ""
 
 
+def _dump_blocks(path: str):
+    """读取 Word 文档的文本导出（[[TABLE n rows=m]] + "| a | b |" 行），产出与 _blocks 相同的块序列。"""
+    rows: list[list[str]] | None = None
+    with open(path, "r", encoding="utf-8") as f:
+        for raw in f:
+            s = raw.strip()
+            if s.startswith("[[TABLE ") and s.endswith("]]"):
+                if rows:
+                    yield "tbl", rows
+                rows = []
+                continue
+            if rows is not None:
+                if s.startswith("|") and s.endswith("|"):
+                    rows.append([c.strip() for c in s[1:-1].split("|")])
+                    continue
+                yield "tbl", rows
+                rows = None
+            if s and not _RE_TOC.match(s):
+                yield "p", s
+    if rows:
+        yield "tbl", rows
+
+
+def parse_dump(path: str, name_map: dict[str, str] | None = None) -> Catalog:
+    """解析 Word 文档的文本导出（.txt dump）——与 parse_docx 共用版式识别与标题回找。"""
+    return _parse_blocks(_dump_blocks(path), path, name_map)
+
+
 def parse_docx(path: str, name_map: dict[str, str] | None = None) -> Catalog:
     """解析采集目录 DOCX。版式自动识别，标题在表格前若干段里按优先级回找。"""
+    return _parse_blocks(_blocks(path), path, name_map)
+
+
+def _parse_blocks(blocks, source: str, name_map: dict[str, str] | None = None) -> Catalog:
     name_map = {**DEFAULT_TABLE_MAP, **(name_map or {})}
-    cat = Catalog(source=path)
+    cat = Catalog(source=source)
     recent: list[str] = []
-    for kind, val in _blocks(path):
+    for kind, val in blocks:
         if kind == "p":
             recent.append(val)
             if len(recent) > 12:

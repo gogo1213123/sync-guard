@@ -1,5 +1,16 @@
 # Changelog
 
+## v1.18.0 — 2026-12-25
+
+字段映射从「手写 YAML」升级为「网页拖拽设计器」，目标字段可以直接来自两份 Word 采集目录。
+
+- 标准表目录：`spec.parse_dump` 支持解析 Word 的文本导出（目录行自动过滤）；新增 `syncguard/stdtables.py`，把《广东省智慧健康核心数据集 V1.3》20 表 / 579 字段与《广东省全民健康数据采集目录》15 表 / 736 字段导入到 `SYNCGUARD_HOME/std_tables.json`（仓库外，文档内容不进公开仓库），每个字段算出 `pg_type` 与映射规格可用的 `map_type`
+- CLI：`python -m syncguard spec --do import --file <docx|txt> ...` / `--do list` / `--do show --table t_patient`
+- 新接口：`GET /api/v1/std-tables`、`GET /api/v1/std-tables/{table}`；`POST /api/v1/mappings`、`PUT /api/v1/mappings/{name}`（设计器保存 / 修改映射规格，写用户作业目录，`mapping.load_mapping` 校验通过才落盘）；`POST /api/v1/mappings/auto-match`（按 字段名 / 中文名 相似度 + 类型一致性给每个目标字段挑 top-3 候选源字段，规则 + 字符串相似度，不是训练出来的模型）；`GET /api/v1/mapping` 补 `description` / `source_connection` / `target_connection` / `shard_size`
+- 校验放宽：`mapping.validate` 的 M003 从「主键必须同名直取」放宽为「主键必须是源字段直取（允许改名映射）」，常量 / 拼接 / 码值映射做主键仍然禁止
+- 前端：`Mapping.vue` 重写为「已有规格详情 + 拖拽设计器」：左侧源表字段可拖、右侧目标字段行是拖放区（目标可选标准表或数据库表），支持点击选中兜底、自动匹配、主键勾选、类型 / 非空 / cast / 码值映射 / 常量 / 拼接、分片列与分片大小、保存与编辑回填
+- 测试：新增 3 个接口测试（标准表目录与自动匹配、设计器保存与修改、viewer 只读），并调整 1 个 M003 映射校验测试
+
 ## v1.17.0 — 2026-12-25
 
 修「运行失败还显示运行中」的收尾问题 + 新建作业窗口可移动 / 可缩放 / 带默认值。

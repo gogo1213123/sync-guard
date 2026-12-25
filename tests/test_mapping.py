@@ -78,7 +78,8 @@ def test_validate_detects_missing_source_column(pg_src_dsn, pg_dst_dsn):
     assert codes["M002"] == "FAIL"
 
 
-def test_validate_detects_non_direct_key(pg_src_dsn, pg_dst_dsn):
+def test_validate_key_can_be_renamed_but_not_const(pg_src_dsn, pg_dst_dsn):
+    """主键允许改名直取（source != target），但不能是常量 / 拼接 / 码值映射。"""
     _setup_db(pg_src_dsn, "CREATE TABLE s (id TEXT, other TEXT)")
     _setup_db(pg_dst_dsn, "CREATE TABLE t (id TEXT, k TEXT)")
     spec = _spec(
@@ -89,7 +90,17 @@ def test_validate_detects_non_direct_key(pg_src_dsn, pg_dst_dsn):
         ],
     )
     codes = {c["code"]: c["level"] for c in mp.validate(spec)}
-    assert codes["M003"] == "FAIL"
+    assert codes["M003"] == "PASS"
+
+    spec_const = _spec(
+        source_dsn=pg_src_dsn, source_table="s",
+        target_dsn=pg_dst_dsn, target_table="t",
+        key=["k"], fields=[
+            mp.FieldRule(target="k", type="text", const="x", has_const=True),
+        ],
+    )
+    codes2 = {c["code"]: c["level"] for c in mp.validate(spec_const)}
+    assert codes2["M003"] == "FAIL"
 
 
 def test_validate_detects_missing_code_set(pg_src_dsn, pg_dst_dsn):
