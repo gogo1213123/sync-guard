@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 
 import yaml
 
+from syncguard import dbprobe
 from syncguard.config import ConfigError, JobConfig, _pick_dsn
 from syncguard.db import Db
 
@@ -265,7 +266,13 @@ def validate(spec: MappingSpec) -> list[dict]:
 
     src_cols = cols_of(src, spec.source_table)
     if not src_cols:
-        add("FAIL", "M001", f"源表不存在：{spec.source_table}")
+        src_info = dbprobe.relation(src, spec.source_table)
+        if src_info is not None:      # 表在，但当前账号读不到列 = 没有 SELECT 权限
+            add("FAIL", "M001",
+                f"源表存在，但当前账号 {dbprobe.current_user(src)} 没有 SELECT 权限："
+                f"{spec.source_table}（属主 {src_info.get('owner')}）")
+        else:
+            add("FAIL", "M001", f"源表不存在：{spec.source_table}")
     else:
         add("PASS", "M001", f"源表存在：{spec.source_table}（{len(src_cols)} 列）")
 
@@ -297,9 +304,33 @@ def validate(spec: MappingSpec) -> list[dict]:
     else:
         add("PASS", "M004", "未使用码值映射")
 
+    tgt_info = dbprobe.relation(tgt, spec.target_table)
     tgt_cols = cols_of(tgt, spec.target_table)
-    add("PASS" if tgt_cols else "WARN", "M005",
-        f"目标表{'已存在' if tgt_cols else '尚不存在，sync 时会按映射 DDL 新建'}：{spec.target_table}")
+    if tgt_info is not None and not tgt_cols:
+        add("FAIL", "M005",
+            f"目标表 {spec.target_table} 存在，但当前账号没有 SELECT 权限"
+            f"（属主 {tgt_info.get('owner')}）")
+    elif tgt_cols:
+        add("PASS", "M005", f"目标表已存在：{spec.target_table}")
+    else:
+        add("WARN", "M005", f"目标表尚不存在，sync 时会按映射 DDL 新建：{spec.target_table}")
+
+    # 属主 / 建表权限：表不是当前账号建的也能用（只写数据），但缺索引时建不了 → 提前说清
+    user = dbprobe.current_user(tgt)
+    if tgt_info is not None:
+        if tgt_info.get("is_owner"):
+            add("PASS", "M007",
+                f"目标表 {spec.target_table} 属主是当前账号（{user}）：可自动补索引/结构")
+        else:
+            add("WARN", "M007",
+                f"目标表 {spec.target_table} 属主是 {tgt_info.get('owner')}"
+                f"（当前账号 {user} 非属主）：已存在的结构不动；缺索引/改结构会被跳过并提示让属主补")
+    elif dbprobe.can_create_in_schema(tgt, spec.target_table):
+        add("PASS", "M007", f"目标表尚不存在，当前账号（{user}）可在该 schema 建表")
+    else:
+        add("FAIL", "M007",
+            f"目标表 {spec.target_table} 不存在，且当前账号 {user} 在该 schema 没有 CREATE 权限："
+            "请让 DBA 建表或授权")
 
     bad = [f.target for f in spec.fields if f.type not in ALLOWED_TYPES]
     add("FAIL" if bad else "PASS", "M006",

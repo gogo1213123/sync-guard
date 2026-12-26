@@ -18,7 +18,7 @@ import json
 import os
 import time
 
-from syncguard import control, standards
+from syncguard import control, dbprobe, standards
 from syncguard.config import JobConfig
 from syncguard.db import Db
 from syncguard.extract import iter_rows, plan_shards
@@ -39,33 +39,48 @@ def utc_now() -> str:
     return _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
 
 
-def init_all(cfg: JobConfig, force: bool = False, create_source: bool = True) -> None:
+def init_all(cfg: JobConfig, force: bool = False, create_source: bool = True) -> list[dict]:
+    """补建缺失的源表 / 目标表 / 控制表结构（非破坏性；force=True 才 DROP 重建）。
+
+    连库后先解析一遍（对象在不在 / 属主是谁 / 当前账号能不能建），再决定每条 DDL：
+      - 已存在 → 跳过（PG 的 CREATE INDEX IF NOT EXISTS 即使索引已存在也会先查属主 → 42501）
+      - 缺对象但当前账号不是属主 / 没 CREATE 权限 → 抛 DdlPermissionError，
+        写清「属主是谁、让谁跑哪条 SQL」
+    返回 DDL 执行记录（created / exists / denied），接口可以把「跳过了什么」带给页面。
+    """
     src = Db(cfg.source_dsn)
     tgt = Db(cfg.target_dsn)
-    if force:
-        if create_source:              # 映射作业的源表是既有表，绝不能删
-            src.execute(f"DROP TABLE IF EXISTS {cfg.source_table}")
-        # 标准化视图依赖目标表，必须先删视图，否则 DROP TABLE 会被依赖挡住
-        if getattr(cfg, "mapping", None) is None:   # 视图只依赖固定业务列，映射作业别动它
-            tgt.execute(f"DROP VIEW IF EXISTS {standards.STD_VIEW}")
-        tgt.execute(f"DROP TABLE IF EXISTS {cfg.target_table}")
-        for t in ("ctl_batch", "ctl_shard", "ctl_audit", "ctl_recon", "ctl_before_image", "ctl_quality"):
-            tgt.execute(f"DROP TABLE IF EXISTS {t}")
-    if create_source:                  # 映射作业里源表是既有表，不能按演示结构去建
-        for stmt in source_ddl(cfg.source_table):
-            src.execute(stmt)
-    for stmt in target_ddl(cfg):
-        tgt.execute(stmt)
-    control.ensure_control(tgt)
-    if create_source:
-        apply_comments(src, source_comment_map(cfg))
-    apply_comments(tgt, target_comment_map(cfg))
-    # 码表建过就顺手把标准视图重建出来（没建过就跳过，等 std 命令再建）
-    # 标准化视图是按固定业务列写的；映射目标表的列由映射定义，不能套用
-    if getattr(cfg, "mapping", None) is None and standards.has_standards(tgt):
-        standards.ensure_std_view(tgt, cfg.target_table, cfg.tech_columns)
-    src.close()
-    tgt.close()
+    notes: list[dict] = []
+    try:
+        if force:
+            if create_source:              # 映射作业的源表是既有表，绝不能删
+                dbprobe.require_owner(src, cfg.source_table, "DROP")
+                src.execute(f"DROP TABLE IF EXISTS {cfg.source_table}")
+            # 标准化视图依赖目标表，必须先删视图，否则 DROP TABLE 会被依赖挡住
+            if getattr(cfg, "mapping", None) is None:   # 视图只依赖固定业务列，映射作业别动它
+                dbprobe.require_owner(tgt, standards.STD_VIEW, "DROP")
+                tgt.execute(f"DROP VIEW IF EXISTS {standards.STD_VIEW}")
+            dbprobe.require_owner(tgt, cfg.target_table, "DROP")
+            tgt.execute(f"DROP TABLE IF EXISTS {cfg.target_table}")
+            for t in ("ctl_batch", "ctl_shard", "ctl_audit", "ctl_recon", "ctl_before_image", "ctl_quality"):
+                dbprobe.require_owner(tgt, t, "DROP")
+                tgt.execute(f"DROP TABLE IF EXISTS {t}")
+        if create_source:                  # 映射作业里源表是既有表，不能按演示结构去建
+            notes += dbprobe.apply_ddl(src, source_ddl(cfg.source_table))
+        notes += dbprobe.apply_ddl(tgt, target_ddl(cfg))
+        control.ensure_control(tgt)
+        dbprobe.raise_if_denied(notes)     # 缺对象又没权限 → 告诉人「属主是谁 / 让谁跑哪条 SQL」
+        if create_source:
+            apply_comments(src, source_comment_map(cfg))
+        apply_comments(tgt, target_comment_map(cfg))
+        # 码表建过就顺手把标准视图重建出来（没建过就跳过，等 std 命令再建）
+        # 标准化视图是按固定业务列写的；映射目标表的列由映射定义，不能套用
+        if getattr(cfg, "mapping", None) is None and standards.has_standards(tgt):
+            standards.ensure_std_view(tgt, cfg.target_table, cfg.tech_columns)
+    finally:
+        src.close()
+        tgt.close()
+    return notes
 
 
 def prepare_batch(cfg: JobConfig, batch_id: str | None = None, log=print) -> str:

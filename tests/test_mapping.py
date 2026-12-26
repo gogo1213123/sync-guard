@@ -167,3 +167,26 @@ def test_pg_mapping_end_to_end(pg_src_dsn, pg_dst_dsn):
 
     res = reconcile(cfg, write_report=False)
     assert res["passed"], [l for l in res["layers"] if l["status"] == "FAIL"]
+
+
+def test_validate_owner_and_create_permission(pg_src_dsn, pg_dst_dsn):
+    """M007：目标表属主是当前账号 → PASS（带账号名）；目标表不存在但有建表权限 → PASS。"""
+    _setup_db(pg_src_dsn, "CREATE TABLE s (id TEXT)")
+    spec_missing = _spec(
+        source_dsn=pg_src_dsn, source_table="s",
+        target_dsn=pg_dst_dsn, target_table="t_new",
+        key=["id"], fields=[mp.FieldRule(target="id", type="text", source="id")],
+    )
+    by = {c["code"]: c for c in mp.validate(spec_missing)}
+    assert by["M005"]["level"] == "WARN"
+    assert by["M007"]["level"] == "PASS" and "建表" in by["M007"]["message"]
+
+    _setup_db(pg_dst_dsn, "CREATE TABLE t (id TEXT)")
+    spec = _spec(
+        source_dsn=pg_src_dsn, source_table="s",
+        target_dsn=pg_dst_dsn, target_table="t",
+        key=["id"], fields=[mp.FieldRule(target="id", type="text", source="id")],
+    )
+    by2 = {c["code"]: c for c in mp.validate(spec)}
+    assert by2["M007"]["level"] == "PASS"
+    assert "syncguard" in by2["M007"]["message"]

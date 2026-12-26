@@ -20,6 +20,7 @@ from syncguard import auth
 from syncguard import catalog as cat
 from syncguard import connstore as cs
 from syncguard import control
+from syncguard import dbprobe
 from syncguard import dialect as dg
 from syncguard import engine
 from syncguard import indicator as ind
@@ -332,9 +333,20 @@ async def test_connection(request: Request, name: str):
         info = dg.probe(dsn)
     except Exception as e:
         return err(502, f"{type(e).__name__}: {e}", {"name": p.name, "dsn": dg.mask_dsn(dsn)})
-    return {"name": p.name, "dsn": dg.mask_dsn(p.dsn), "ok": True,
-            "server_version": info["server_version"], "match": info["match"],
-            "dialect": info["declared"]}
+    env = {}
+    try:                       # 连上就顺手解析一眼库：当前账号 / 默认 schema / 能不能建表
+        _db = Db(dsn)
+        try:
+            env = dbprobe.env_summary(_db)
+        finally:
+            _db.close()
+    except Exception:
+        env = {}
+    out = {"name": p.name, "dsn": dg.mask_dsn(p.dsn), "ok": True,
+           "server_version": info["server_version"], "match": info["match"],
+           "dialect": info["declared"]}
+    out.update(env)
+    return out
 
 
 
@@ -832,10 +844,14 @@ async def init_job(request: Request, name: str):
         return err(422, "只支持同步作业初始化表结构")
     try:
         cfg = load_job(path)
-        engine.init_all(cfg, force=False)
+        notes = engine.init_all(cfg, force=False)
+    except dbprobe.DdlPermissionError as e:
+        return err(409, str(e))
     except Exception as e:
         return err(502, f"{type(e).__name__}: {e}")
-    return {"ok": True, "job": name}
+    return {"ok": True, "job": name,
+            "ddl": [{"object": n["object"], "kind": n["kind"], "status": n["status"]}
+                    for n in (notes or []) if n["status"] != "exists"]}
 
 @router.post("/jobs/{name}/preflight")
 async def job_preflight(request: Request, name: str):
@@ -909,6 +925,8 @@ async def job_run(request: Request, name: str):
         stats = engine.run(cfg, log=lambda *a, **k: None)
     except engine.EmptySource as e:
         return err(409, f"源端为空，已熔断：{e}")
+    except dbprobe.DdlPermissionError as e:
+        return err(409, str(e))
     except Exception as e:
         return err(502, f"{type(e).__name__}: {e}")
     return {"job": name, "stats": stats, "operator": sess["username"]}
@@ -1509,13 +1527,17 @@ async def mapping_ddl(request: Request, job: str | None = None, apply: int = 0):
         return {"stmts": stmts, "applied": False, "target_table": spec.target_table}
     tgt = Db(spec.target_dsn)
     try:
-        for s in stmts:
-            tgt.execute(s)
+        results = dbprobe.apply_ddl(tgt, stmts)
+        dbprobe.raise_if_denied(results)
+    except dbprobe.DdlPermissionError as e:
+        return err(409, str(e))
     except Exception as e:
         return err(502, f"{type(e).__name__}: {e}")
     finally:
         tgt.close()
-    return {"stmts": stmts, "applied": True, "target_table": spec.target_table}
+    return {"stmts": stmts, "applied": True, "target_table": spec.target_table,
+            "ddl": [{"object": r["object"], "kind": r["kind"], "status": r["status"]}
+                    for r in results]}
 
 
 @router.post("/mapping/sync")
@@ -1541,6 +1563,8 @@ async def mapping_sync(request: Request, job: str | None = None, reset: int = 0)
         spec.miss.clear()
         stats = engine.run(cfg, log=lambda *a, **k: None)
         res = rc.reconcile(cfg, batch_id=stats.get("batch_id"))
+    except dbprobe.DdlPermissionError as e:
+        return err(409, str(e))
     except Exception as e:
         return err(502, f"{type(e).__name__}: {e}")
     return {"stats": stats, "recon_passed": res["passed"], "miss": dict(spec.miss or {})}

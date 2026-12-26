@@ -36,6 +36,7 @@ from fastapi.staticfiles import StaticFiles
 
 import syncguard
 from syncguard import auth
+from syncguard import dbprobe
 from webapp.api_v1 import router as api_v1_router
 from webapp.api_users import router as api_users_router
 from webapp.api_tasks import router as api_tasks_router
@@ -136,6 +137,13 @@ def on_validation_error(request: Request, exc: RequestValidationError):
         {"error": "请求参数不合法", "detail": jsonable_encoder(exc.errors())},
         status_code=422,
     )
+
+
+@app.exception_handler(dbprobe.DdlPermissionError)
+def on_ddl_permission(request: Request, exc: dbprobe.DdlPermissionError):
+    """DDL 缺权限（多半是表不是当前账号建的）：409 + 能照着做的提示（属主是谁 / 让谁跑哪条 SQL）。"""
+    return JSONResponse({"error": str(exc), "detail": {"type": "DdlPermissionError"}},
+                        status_code=409)
 
 
 @app.exception_handler(Exception)

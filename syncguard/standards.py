@@ -16,6 +16,7 @@
 """
 from __future__ import annotations
 
+from syncguard import dbprobe
 from syncguard.db import Db
 
 # ---------------------------------------------------------------
@@ -242,7 +243,16 @@ def _ensure_column(db: Db, table: str, column: str, decl: str) -> bool:
         # 此时对已存在的列执行 ALTER TABLE 仍会被 PG 拒绝（42501）。
         if _column_exists_pg(db, table, column):
             return False
-        db.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {column} {decl}")
+        try:
+            db.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {column} {decl}")
+        except Exception as e:
+            if getattr(e, "pgcode", None) != "42501":
+                raise
+            info = dbprobe.relation(db, table) or {}
+            raise dbprobe.DdlPermissionError(
+                f"表 {table} 缺列 {column}，但属主是 {info.get('owner') or '?'}，"
+                f"当前账号 {dbprobe.current_user(db)} 不是属主，加不了列。\n"
+                f"  让属主执行：ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {column} {decl}") from None
         return True
     have = [r["name"] for r in db.rows(f"PRAGMA table_info({table})")]
     if column in have:
@@ -256,8 +266,7 @@ def _relation_exists_pg(db: Db, name: str) -> bool:
 
 
 def ensure_standards(db: Db) -> None:
-    for stmt in DDL:
-        db.execute(stmt)
+    dbprobe.raise_if_denied(dbprobe.apply_ddl(db, DDL))
     for index_name, stmt in INDEXES:
         if db.kind == "postgres" and _relation_exists_pg(db, index_name):
             continue
@@ -511,7 +520,15 @@ def ensure_std_view(db: Db, table: str, tech_columns: bool = True) -> bool:
         for col, text in VIEW_COL_COMMENTS.items():
             _comment_or_skip(db, f"COMMENT ON COLUMN {STD_VIEW}.{col} IS {_lit(text)}")
         return True
-    db.execute(view_sql(table, tech_columns))
+    try:
+        db.execute(view_sql(table, tech_columns))
+    except Exception as e:
+        if getattr(e, "pgcode", None) != "42501":
+            raise
+        user = dbprobe.current_user(db)
+        raise dbprobe.DdlPermissionError(
+            f"建标准视图 {STD_VIEW} 失败：当前账号 {user} 没有权限（在 schema 里要有 CREATE）。\n"
+            f"  让 DBA 执行：GRANT CREATE ON SCHEMA <schema> TO {user};") from None
     _comment_or_skip(db, f"COMMENT ON VIEW {STD_VIEW} IS {_lit(VIEW_TABLE_COMMENT)}")
     for col, text in VIEW_COL_COMMENTS.items():
         _comment_or_skip(db, f"COMMENT ON COLUMN {STD_VIEW}.{col} IS {_lit(text)}")

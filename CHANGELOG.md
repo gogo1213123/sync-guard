@@ -1,5 +1,17 @@
 # Changelog
 
+## v1.20.0 — 2026-12-26
+
+先连库解析、再决定 DDL：表不是当前账号建的（DBA 预建 / 历史遗留 / 别的账号建的）也能用，不再被 PG 的 42501 打断。
+
+- 新增 `syncguard/dbprobe.py`「连库先探」：`relation()`（对象在不在 / 属主是谁 / 当前账号是不是属主）、`can()` / `table_privileges()` / `can_create_in_schema()` / `env_summary()`；`apply_ddl()` 逐条判断 —— 表 / 索引已存在 → 直接跳过（不靠 `IF NOT EXISTS`：PG 的 `CREATE INDEX IF NOT EXISTS` 即使索引已存在也会先查表属主 → 42501）；缺对象又没权限 → 不抛裸 42501，而是给一条 `denied` 记录，写清「缺什么 / 属主是谁 / 让谁跑哪条 SQL / 或 `ALTER TABLE ... OWNER TO`」；`require_owner()` 给 DROP / 重建这类必须属主的动作做前置检查
+- 接入所有 DDL 入口：`engine.init_all`（源表 / 目标表 / 控制表；`force` 的 DROP 先 `require_owner`）、`control.ensure_control`、模拟数据 `simulator.generate` / `generate_lab_report`、映射 `POST /mapping/ddl?apply=1` 与 `POST /mapping/sync`、`python -m syncguard map --do ddl --apply`、企业模型 / 融合 / 指标装载的 `DROP + CREATE`（aggregate / join / indicator）、目录 / 码表控制面 `catalog.ensure_catalog` / `standards.ensure_standards`
+- 把「探库」提前到校验：`mapping.validate` 新增 **M007**（目标表属主 / 建表权限：属主=当前账号 → PASS；非属主 → WARN「已存在的结构不动，缺索引/改结构会被跳过并提示让属主补」；目标表不存在且当前账号没 CREATE 权限 → FAIL）；M001 / M005 区分「表不存在」与「表存在但没 SELECT 权限（属主 xxx）」；`preflight` 同步（PRE-01 / PRE-02 同上；新增 **PRE-11** 目标表属主提示）
+- 「登录连接数据库」时就解析一眼：`POST /connections/{name}/test` 多返回 `current_user` / `schema` / `can_create`
+- 报错给能照着做的提示：`DdlPermissionError`（`webapp/app.py` 全局异常处理 → 任何接口都返回 409；CLI 退出码 3）；standards 加列 / 建标准视图撞 42501 也转成同样提示；`/jobs/{name}/run` 同样 409；例：「缺索引 ux_x_bk，但表 x 的属主是 codex，当前账号 syncguard 不是属主，建不了。  让属主（codex）执行：CREATE UNIQUE INDEX ...  或把表交给当前账号：ALTER TABLE x OWNER TO syncguard;」
+- 测试：新增 `tests/test_dbprobe.py`（假连接验证「已存在就跳过 / denied 文案 / 建缺失对象 / require_owner」；真 PG 验证 `apply_ddl` 幂等、`relation()` / `env_summary()`）；`tests/test_mapping.py` 加 M007 用例；全量 242 passed / 2 skipped
+- 未做（下个版本）：映射设计器选非整数列当分片列时应在保存时拦住（`_shard_type_problem` 目前只在作业页「新建作业」那条路）
+
 ## v1.19.0 — 2026-12-25
 
 标准表改为「导入自己的规则表」：预置的 35 张拿走，网页点「导入规则表」选文件；导入的规则表归一化成统一格式 CSV 存进 `rule_tables/` 文件夹（可查看 / 删除 / 再导入）；`SYNCGUARD_HOME` 默认路径改成可移植。

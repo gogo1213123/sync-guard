@@ -12,6 +12,7 @@ from __future__ import annotations
 import datetime as _dt
 import uuid
 
+from syncguard import dbprobe
 from syncguard.db import Db
 
 DDL = [
@@ -115,8 +116,7 @@ def _utc() -> str:
 def ensure_catalog(db: Db) -> None:
     if db.kind != "postgres":
         raise RuntimeError("数仓目录只支持 PostgreSQL")
-    for stmt in DDL:
-        db.execute(stmt)
+    dbprobe.raise_if_denied(dbprobe.apply_ddl(db, DDL))
     for table, (tcomment, cols) in COMMENTS.items():
         try:
             db.execute(f"COMMENT ON TABLE {table} IS {_lit(tcomment)}")

@@ -21,7 +21,7 @@ from xml.etree import ElementTree as ET
 
 import yaml
 
-from syncguard import control
+from syncguard import control, dbprobe
 from syncguard.db import Db
 
 NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
@@ -506,6 +506,7 @@ def do_load(job: IndicatorJob, form: str) -> dict:
         ddl = ", ".join(
             [f"{ENTITY_ALIAS} TEXT", f"{TIME_ALIAS} TEXT"] +
             [f"{f.code} {_sql_type(f.dtype)}" for f in m.enabled_fields])
+        dbprobe.require_owner(tgt, m.target_table, "重建")
         tgt.execute(f"DROP TABLE IF EXISTS {m.target_table}")
         tgt.execute(f"CREATE TABLE {m.target_table} ({ddl})")
         if rows:

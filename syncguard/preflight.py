@@ -5,6 +5,7 @@ P-22（源端空表静默清空）。
 """
 from __future__ import annotations
 
+from syncguard import dbprobe
 from syncguard.config import JobConfig
 from syncguard.db import Db
 from syncguard.extract import plan_shards
@@ -42,14 +43,27 @@ def preflight(cfg: JobConfig) -> list[dict]:
     src = Db(cfg.source_dsn)
     tgt = Db(cfg.target_dsn)
 
-    if not table_exists(src, cfg.source_table):
+    src_info = dbprobe.relation(src, cfg.source_table)
+    if src_info is None:
         add(FAIL, "PRE-01", f"源表不存在：{cfg.source_table}")
         return checks
-    if not table_exists(tgt, cfg.target_table):
+    if not dbprobe.can(src, cfg.source_table, "SELECT"):
+        add(FAIL, "PRE-01",
+            f"源表存在，但当前账号 {dbprobe.current_user(src)} 没有 SELECT 权限："
+            f"{cfg.source_table}（属主 {src_info.get('owner')}）")
+        return checks
+    tgt_info = dbprobe.relation(tgt, cfg.target_table)
+    if tgt_info is None:
         add(FAIL, "PRE-02", f"目标表不存在：{cfg.target_table}（先执行 init）")
         return checks
     add(INFO, "PRE-01", f"源表存在：{cfg.source_table}")
     add(INFO, "PRE-02", f"目标表存在：{cfg.target_table}")
+    if tgt_info.get("is_owner"):
+        add(INFO, "PRE-11", f"目标表属主：{tgt_info.get('owner')}（当前账号可改结构）")
+    else:
+        add(WARN, "PRE-11",
+            f"目标表属主是 {tgt_info.get('owner')}，当前账号 {dbprobe.current_user(tgt)} 非属主："
+            "写入不受影响；init / 建索引会被跳过并提示让属主补")
 
     src_cols = set(columns_of(src, cfg.source_table))
     tgt_cols = set(columns_of(tgt, cfg.target_table))

@@ -18,6 +18,7 @@ from dataclasses import dataclass
 
 import yaml
 
+from syncguard import dbprobe
 from syncguard.db import Db
 from syncguard.indicator import _sql_type
 
@@ -168,6 +169,7 @@ def run(job: JoinJob) -> dict:
 
         dtypes = [_dtype(v[i] for v in out) for i in range(len(names))]
         ddl = ", ".join(f"{n} {_sql_type(dt)}" for n, dt in zip(names, dtypes))
+        dbprobe.require_owner(tdb, job.target_table, "重建")
         tdb.execute(f"DROP TABLE IF EXISTS {job.target_table}")
         tdb.execute(f"CREATE TABLE {job.target_table} ({ddl})")
         if out:

@@ -9,7 +9,7 @@ import sys
 
 import yaml
 
-from syncguard import control, engine
+from syncguard import control, dbprobe, engine
 from syncguard import preflight as pf
 from syncguard import auth
 from syncguard import connstore as cs
@@ -356,9 +356,14 @@ def cmd_map(a):
             print(s + ";")
         if a.apply:
             tgt = Db(spec.target_dsn)
-            for s in stmts:
-                tgt.execute(s)
-            print(f"\n已执行 {len(stmts)} 条 DDL -> {spec.target_table}")
+            try:
+                results = dbprobe.apply_ddl(tgt, stmts)
+                dbprobe.raise_if_denied(results)
+            finally:
+                tgt.close()
+            made = [r for r in results if r["status"] == "created"]
+            kept = [r for r in results if r["status"] == "exists"]
+            print(f"\nDDL 已处理 -> {spec.target_table}：新建 {len(made)} 条，已存在跳过 {len(kept)} 条")
         else:
             print("\n（只打印，未执行；加 --apply 才会建表）")
         return 0
@@ -770,6 +775,9 @@ def main(argv=None) -> int:
     except ConfigError as e:
         print(f"配置错误：{e}")
         return 2
+    except dbprobe.DdlPermissionError as e:
+        print(f"数据库权限不足：{e}")
+        return 3
 
 
 if __name__ == "__main__":

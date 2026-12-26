@@ -12,6 +12,7 @@ import datetime as _dt
 import json
 import uuid
 
+from syncguard import dbprobe
 from syncguard.db import Db
 from syncguard.schema import CONTROL_DDL
 
@@ -25,8 +26,8 @@ def new_batch_id() -> str:
 
 
 def ensure_control(db: Db) -> None:
-    for stmt in CONTROL_DDL:
-        db.execute(stmt)
+    """补建控制表：先探一遍（已存在就跳过）；缺表又没建表权限 → DdlPermissionError 写清属主 / 该授什么权。"""
+    dbprobe.raise_if_denied(dbprobe.apply_ddl(db, CONTROL_DDL))
 
 
 def audit(db: Db, batch_id: str | None, event: str, detail: str = "") -> None:

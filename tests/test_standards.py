@@ -116,7 +116,16 @@ class _FakePGDb:
         self.fail_alter = fail_alter
         self.executed: list[str] = []
 
+    def one(self, sql, params=()):
+        """dbprobe.relation()：existing=True 时假装这些对象是 codex 建的（非属主）。"""
+        if not self.existing:
+            return None
+        return {"schema": "public", "name": params[0] if params else "",
+                "kind": "r", "owner": "codex", "is_owner": False, "oid": 1}
+
     def scalar(self, sql, params=()):
+        if "current_user" in sql:
+            return "syncguard"
         if "to_regclass" in sql:
             return 1 if self.existing else None
         return None
@@ -152,5 +161,5 @@ def test_ensure_standards_missing_objects_still_created():
 
 def test_ensure_standards_missing_column_without_privilege_raises():
     db = _FakePGDb(existing=False, fail_alter=True)
-    with pytest.raises(RuntimeError, match="must be owner"):
+    with pytest.raises(RuntimeError, match="属主"):
         standards.ensure_standards(db)

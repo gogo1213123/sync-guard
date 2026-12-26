@@ -12,6 +12,12 @@ class _FakeDb:
         self.pgcode = pgcode
         self.executed: list[str] = []
 
+    def one(self, sql, params=()):
+        return None          # 对象都不存在 → dbprobe.apply_ddl 会去建
+
+    def scalar(self, sql, params=()):
+        return "syncguard" if "current_user" in sql else None
+
     def execute(self, sql, params=()):
         self.executed.append(sql)
         if self.fail_on and self.fail_on in sql:

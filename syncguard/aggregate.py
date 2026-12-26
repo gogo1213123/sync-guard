@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 
 import yaml
 
+from syncguard import dbprobe
 from syncguard.db import Db
 from syncguard.indicator import _sql_type
 
@@ -124,6 +125,7 @@ def run(job: AggregateJob) -> dict:
         ddl = ", ".join(
             [f"{c} TEXT" for c in job.group_by] +
             [f"{m.name} {_sql_type(m.dtype)}" for m in job.metrics])
+        dbprobe.require_owner(tgt, job.target_table, "重建")
         tgt.execute(f"DROP TABLE IF EXISTS {job.target_table}")
         tgt.execute(f"CREATE TABLE {job.target_table} ({ddl})")
         if rows:

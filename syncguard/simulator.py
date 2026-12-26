@@ -14,6 +14,7 @@ import datetime as _dt
 import hashlib
 import random
 
+from syncguard import dbprobe
 from syncguard.db import Db
 from syncguard.schema import BUSINESS_COLUMNS, source_ddl
 
@@ -73,8 +74,7 @@ def generate(src: Db, table: str, rows: int, seed: int = 42, start: str = "2026-
 
     dirty：注入非国标码值的比例（默认 1%），传 0 生成全合规数据。
     """
-    for stmt in source_ddl(table):
-        src.execute(stmt)
+    dbprobe.raise_if_denied(dbprobe.apply_ddl(src, source_ddl(table)))
     rnd = random.Random(seed)
     base = _dt.datetime.strptime(start, "%Y-%m-%d")
     total = 0
@@ -147,9 +147,9 @@ def generate_lab_report(src: Db, table: str, rows: int = 2000, seed: int = 42) -
     列：empi / item_name / result_num / result_text / report_time
     一个 (empi, report_time) = 一份报告，含 1~3 个项目；约 5% 取值列为空。
     """
-    src.execute(
+    dbprobe.raise_if_denied(dbprobe.apply_ddl(src, [
         f"CREATE TABLE IF NOT EXISTS {table} ("
-        "empi TEXT, item_name TEXT, result_num REAL, result_text TEXT, report_time TEXT)")
+        "empi TEXT, item_name TEXT, result_num REAL, result_text TEXT, report_time TEXT)"]))
     rnd = random.Random(seed)
     base = _dt.datetime(2026, 1, 1)
     payload = []

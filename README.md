@@ -80,6 +80,7 @@ python -m syncguard indicator --job examples/jobs/indicator_demo.yaml --do verif
 | v1.13.0 | 聚焦核心流程 + 业务表名 | 主导航收敛为 4 项（首页 / 同步作业 / 数据资产 / 更多功能）；首页明确“选择作业 → 预检 → 运行 → 对账”四步；新增表/作业中文业务名映射与「业务表 / 内部表」切换；README 清理经历相关表述 |
 | v1.14.0 | PostgreSQL-only | 彻底移除旧本地嵌入式库：数据层 / 查询 / 报表 / DDL / 方言 / 测试 / CI 统一 PostgreSQL；账号 / 调度 / 任务元数据改 JSON 文档；测试使用 `sg_test` 隔离 schema |
 | v1.14.1 | 文档收尾 | README / CHANGELOG 清理经历时长相关字样；全仓库无旧本地库引用 |
+| v1.20.0 | 先探库、再改结构 | 表不是当前账号建的（DBA 预建 / 历史遗留）也不再撞 42501：新 `dbprobe` 连库先解析（对象在不在 / 属主是谁 / 有没有权限），DDL 表或索引已存在就跳过，缺对象没权限就提示「属主是谁、让谁跑哪条 SQL」；映射校验加 M007 属主/建表权限、预检加 PRE-11；测试连接返回 current_user / schema / can_create |
 | v1.19.0 | 导入规则表 + 规则表文件夹 | 预置的 35 张标准表拿走；网页「导入规则表」（系统文件框默认桌面）选 .docx / .xlsx / .csv / .txt → 解析入库；每次导入归一成统一格式 CSV 存 `SYNCGUARD_HOME/rule_tables/`（可 Excel 打开 / 可再导入 / 删文件即失效），网页「已导入 N 个文件」可管理删除；`SYNCGUARD_HOME` 默认路径可移植（未设环境变量且无老目录 → 有 D 盘用 `D:\sync-guard-data`，没 D 盘用 `~/sync-guard-data`） |
 | v1.18.2 | 无权限表提示 | 表清单只列当前账号能 SELECT 的表；表存在但没权限时给 403「没有 SELECT 权限（属主 xxx）」，不再 200 返 0 列显示「没有读到字段」 |
 | v1.18.1 | 旧进程提示 | 前端 bundle 注入版本号，与 `/healthz` 的后端版本不一致时顶部提示「请重启 run_web.py」；404 文案点明接口不存在 |
@@ -121,6 +122,19 @@ python experiments/run_matrix.py --backend pg       # 六场景矩阵（PG 版�
 
 数据同步、查询、报表、测试与 CI 全部只使用 PostgreSQL；本地账号 / 调度 / 任务队列元数据使用
 `SYNCGUARD_HOME` 下的 JSON 文档，不再依赖嵌入式数据库。
+
+
+### 表不是当前账号建的也能用（先探库，再改结构）
+
+PostgreSQL 有个坑：`CREATE INDEX IF NOT EXISTS` 即使索引**已经存在**，也会先检查「你是不是这张表的属主」，
+非属主账号直接 42501（`必须是表 xxx 的属主`）。现实里的库往往不是应用账号建的（DBA 预建、历史遗留、别的账号建的），
+所以 sync-guard 不假设「表一定是我建的」：连上库后先解析一遍（对象在不在 / 属主是谁 / 当前账号能不能建），
+再决定每条 DDL —— 已存在就跳过；缺对象又没权限，就给一条能照着做的提示
+（缺什么、属主是谁、让属主跑哪条 SQL，或 `ALTER TABLE xx OWNER TO 当前账号`），而不是一句 42501。
+
+- 映射页「校验」的 **M007**、作业页「预检」的 **PRE-11** 会先把目标表属主 / 建表权限报出来
+- 数据连接「测试连接」会返回当前账号 / 默认 schema / 能不能建表
+- 只写数据（INSERT / UPDATE / DELETE）本来就不需要属主，只有建索引 / 改结构 / DROP 才要
 
 ## 可视化看板
 
