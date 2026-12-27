@@ -1663,6 +1663,14 @@ def test_create_and_update_mapping_from_designer(client, monkeypatch, workdir):
             "fields": [{**payload["fields"][0], "type": "double precision"}]}
     assert client.post("/api/v1/mappings", json=bad2, headers=h).status_code == 422
 
+    # 分片列不是整数列 → 422（visit_id 是 text）；row_id 不受影响
+    monkeypatch.setattr(api_v1, "_shard_type_problem",
+                        lambda conn, table, col: "" if col == "row_id"
+                        else f"分片列必须是整数列（例如 row_id）：{col} 的类型是 text")
+    bad3 = {**payload, "name": "bad_map3", "shard": {"column": "visit_id", "size": 2000}}
+    r = client.post("/api/v1/mappings", json=bad3, headers=h)
+    assert r.status_code == 422 and "分片列" in r.text
+
     # GET /mapping?job= 能读回（带连接名）
     r = client.get("/api/v1/mapping?job=visit_to_std")
     assert r.status_code == 200, r.text

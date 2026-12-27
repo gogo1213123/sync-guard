@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.20.1 — 2026-12-27
+
+修「映射设计器把非整数列选成分片列 → 运行时报 `ValueError: invalid literal for int()`」：分片列必须是整数列，现在保存 / 校验就拦住。
+
+- 保存映射（`POST /mappings`、`PUT /mappings/{name}`）走 `_build_mapping_cfg` 时调用已有的 `_shard_type_problem()`：分片列不是整数列 → 422「分片列必须是整数列（例如 row_id）：visit_id 的类型是 text」；读不到源表元数据时不拦（保持原行为）
+- 映射校验新增 **M008**：分片列必须是源表里的整数列（smallint / integer / bigint …），否则 FAIL → `POST /mapping/sync`、`map --do sync` 会在校验阶段 422，不再跑到 `extract.plan_shards` 才炸
+- 映射设计器：「分片列」下拉里非整数列置灰并标「非整数」；保存前同样提示
+- 测试：`test_mapping.py` 新增 M008 用例（row_id PASS / visit_id FAIL）；`test_api_v1.py` 的设计器保存用例加「分片列是 text → 422」
+
 ## v1.20.0 — 2026-12-26
 
 先连库解析、再决定 DDL：表不是当前账号建的（DBA 预建 / 历史遗留 / 别的账号建的）也能用，不再被 PG 的 42501 打断。

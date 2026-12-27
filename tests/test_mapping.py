@@ -190,3 +190,17 @@ def test_validate_owner_and_create_permission(pg_src_dsn, pg_dst_dsn):
     by2 = {c["code"]: c for c in mp.validate(spec)}
     assert by2["M007"]["level"] == "PASS"
     assert "syncguard" in by2["M007"]["message"]
+
+
+def test_validate_shard_column_must_be_integer(pg_src_dsn, pg_dst_dsn):
+    """M008：分片列必须是整数列（引擎按整数区间切片：int(MIN(col))）。"""
+    _setup_db(pg_src_dsn, "CREATE TABLE s (row_id INTEGER, visit_id TEXT, id TEXT)")
+    _setup_db(pg_dst_dsn, "CREATE TABLE t (id TEXT)")
+    base = dict(source_dsn=pg_src_dsn, source_table="s",
+                target_dsn=pg_dst_dsn, target_table="t",
+                key=["id"], fields=[mp.FieldRule(target="id", type="text", source="id")])
+    ok = {c["code"]: c for c in mp.validate(_spec(shard_column="row_id", **base))}
+    assert ok["M008"]["level"] == "PASS"
+    bad = {c["code"]: c for c in mp.validate(_spec(shard_column="visit_id", **base))}
+    assert bad["M008"]["level"] == "FAIL"
+    assert "整数" in bad["M008"]["message"]

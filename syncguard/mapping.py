@@ -31,6 +31,9 @@ from syncguard.db import Db
 
 ALLOWED_TYPES = ("text", "integer", "bigint", "numeric(12,2)", "numeric(18,4)",
                  "date", "timestamp", "boolean")
+# 分片列必须是整数列：引擎按整数区间切片（extract.plan_shards 里直接 int(MIN(col))）
+_INT_TYPES = ("smallint", "integer", "bigint", "int", "int2", "int4", "int8",
+              "serial", "bigserial", "smallserial")
 _SQL_TYPES = {
     "text": "TEXT", "integer": "INTEGER", "bigint": "BIGINT",
     "numeric(12,2)": "NUMERIC(12,2)", "numeric(18,4)": "NUMERIC(18,4)",
@@ -335,4 +338,19 @@ def validate(spec: MappingSpec) -> list[dict]:
     bad = [f.target for f in spec.fields if f.type not in ALLOWED_TYPES]
     add("FAIL" if bad else "PASS", "M006",
         f"类型不支持：{', '.join(bad)}" if bad else "字段类型都在允许范围内")
+
+    # 分片列必须是整数列：否则跑到 extract.plan_shards 才炸 ValueError: invalid literal for int()
+    if src_cols:
+        st = src.one(
+            "SELECT data_type AS t FROM information_schema.columns "
+            "WHERE table_schema=current_schema() AND table_name=? AND column_name=?",
+            (spec.source_table, spec.shard_column)) or {}
+        stype = str(st.get("t") or "")
+        if not stype:
+            add("FAIL", "M008", f"分片列 {spec.shard_column} 不在源表 {spec.source_table} 里")
+        elif any(k in stype.lower() for k in _INT_TYPES):
+            add("PASS", "M008", f"分片列 {spec.shard_column} 是整数列（{stype}）")
+        else:
+            add("FAIL", "M008",
+                f"分片列必须是整数列（例如 row_id）：{spec.shard_column} 的类型是 {stype}")
     return checks

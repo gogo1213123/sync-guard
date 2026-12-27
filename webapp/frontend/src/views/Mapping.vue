@@ -319,10 +319,12 @@
             <el-select v-model="shardColumn" filterable allow-create default-first-option clearable style="width: 220px"
                        :loading="sourceColumnsLoading" :disabled="!sourceTable"
                        placeholder="整数列，例如 row_id">
-              <el-option v-for="c in sourceColumns" :key="c.name" :label="c.name" :value="c.name">
+              <el-option v-for="c in sourceColumns" :key="c.name" :label="c.name" :value="c.name"
+                         :disabled="!isIntColumn(c)">
                 <div class="option-row">
                   <span class="option-name mono">{{ c.name }}</span>
                   <span v-if="c.type" class="option-meta">{{ c.type }}</span>
+                  <span v-if="!isIntColumn(c)" class="option-meta">非整数</span>
                 </div>
               </el-option>
             </el-select>
@@ -515,6 +517,10 @@ const targetRows = ref<TargetRow[]>([])
 
 const shardColumn = ref('')
 const shardSize = ref(DEFAULT_SHARD_SIZE)
+const INT_TYPE_RE = /smallint|integer|bigint|int2|int4|int8|serial/i
+function isIntColumn(c: { type?: string }): boolean {
+  return INT_TYPE_RE.test(String(c.type || ''))
+}
 const autoMatching = ref(false)
 const importingStd = ref(false)
 const fileInputRef = ref<HTMLInputElement | null>(null)
@@ -1453,6 +1459,10 @@ function buildPayload(): { ok: true; payload: MappingPayload } | { ok: false; me
 
   const shardCol = String(shardColumn.value || '').trim()
   if (!shardCol) return { ok: false, message: '请选择分片列（整数列，例如 row_id）' }
+  const shardMeta = sourceColumns.value.find((c) => c.name === shardCol)
+  if (shardMeta && !isIntColumn(shardMeta)) {
+    return { ok: false, message: `分片列必须是整数列（例如 row_id）：${shardCol} 的类型是 ${shardMeta.type || '未知'}` }
+  }
   const size = Number(shardSize.value)
   if (!Number.isFinite(size) || size < 1 || size > 10000000) {
     return { ok: false, message: '分片大小需在 1 - 10000000 之间的整数' }

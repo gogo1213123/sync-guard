@@ -1738,6 +1738,9 @@ def _build_mapping_cfg(body: dict, name: str):
         return None, err(422, "分片大小必须是整数")
     if shard_size < 1 or shard_size > 10000000:
         return None, err(422, "分片大小需在 1 - 10000000 之间")
+    bad_shard = _shard_type_problem(src_conn, src_table, shard_column)
+    if bad_shard:
+        return None, err(422, bad_shard)
 
     cfg = {
         "name": name,
