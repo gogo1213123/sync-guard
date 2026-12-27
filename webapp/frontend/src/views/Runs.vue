@@ -206,7 +206,7 @@ function jobQuery() {
 async function loadJobs() {
   try {
     const r = await api<any>('/jobs')
-    jobs.value = (r.items || []).filter((j: any) => j.type !== 'mapping')
+    jobs.value = r.items || []
     if (!job.value && jobs.value.length) {
       const saved = localStorage.getItem('sg-runs-job')
       const hit = jobs.value.find((j: any) => j.id === saved)

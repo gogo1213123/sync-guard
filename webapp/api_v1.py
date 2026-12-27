@@ -55,7 +55,11 @@ def err(status: int, msg: str, detail=None):
 
 
 def _job_path() -> str:
-    """默认作业：优先 SYNCGUARD_JOB，其次用户作业目录里的第一个同步作业。"""
+    """默认作业：优先 SYNCGUARD_JOB，其次用户作业目录里的第一个**同步**作业。
+
+    映射规格（带 fields）不算同步作业 —— 它的执行入口在「字段映射」页；
+    以前把映射规格当默认同步作业 → 运行记录 / 质量 等页面报 ConfigError: 缺少 'columns'。
+    """
     env = os.environ.get("SYNCGUARD_JOB")
     if env and os.path.isfile(env):
         return env
@@ -63,7 +67,6 @@ def _job_path() -> str:
         files = sorted(fn for fn in os.listdir(JOBS_DIR) if fn.endswith(".yaml"))
     except OSError:
         return ""
-    fallback = ""
     for fn in files:
         path = os.path.join(JOBS_DIR, fn)
         try:
@@ -71,11 +74,21 @@ def _job_path() -> str:
                 raw = yaml.safe_load(f) or {}
         except Exception:
             continue
-        if str(raw.get("kind") or "") in ("", "sync"):
+        if str(raw.get("kind") or "") in ("", "sync") and "fields" not in raw:
             return path
-        if not fallback:
-            fallback = path
-    return fallback
+    return ""
+
+
+def _load_cfg_any(path: str):
+    """作业 YAML → JobConfig：同步作业走 load_job；映射规格（带 fields）走 mp.load_mapping(path).to_job()。
+
+    映射页的「同步」也写 ctl_batch（job = 映射名），所以运行记录 / 质量 等页面也要能读映射规格。
+    """
+    with open(path, "r", encoding="utf-8") as f:
+        raw = yaml.safe_load(f) or {}
+    if "fields" in raw and str(raw.get("kind") or "") != "indicator":
+        return mp.load_mapping(path).to_job()
+    return load_job(path)
 
 
 def _session(request: Request):
@@ -992,7 +1005,12 @@ async def list_runs(request: Request, limit: int = 20, job: str | None = None):
     if not path:
         return {"items": [], "job": ""}
     try:
-        c = load_job(path)
+        c = _load_cfg_any(path)
+    except ConfigError:
+        # 聚合作业 / 融合作业 / 指标作业不写 ctl_batch（没有批次记录）—— 不算错误
+        name = job or os.path.splitext(os.path.basename(path))[0]
+        return {"items": [], "job": name, "note": "这类作业不写批次记录（ctl_batch）"}
+    try:
         tgt = Db(c.target_dsn)
         try:
             control.ensure_control(tgt)
@@ -1028,7 +1046,7 @@ async def run_detail(request: Request, batch_id: str, job: str | None = None):
     if not path:
         return err(422, "还没有同步作业：请先在「作业」页新建一个作业")
     try:
-        c = load_job(path)
+        c = _load_cfg_any(path)
         tgt = Db(c.target_dsn)
         try:
             _heal_stale_running(tgt)
@@ -1064,7 +1082,7 @@ async def run_reconcile(request: Request, batch_id: str, job: str | None = None)
     if not path:
         return err(422, "还没有同步作业：请先在「作业」页新建一个作业")
     try:
-        cfg = load_job(path)
+        cfg = _load_cfg_any(path)
         res = rc.reconcile(cfg, batch_id=batch_id)
     except Exception as e:
         msg = str(e)
@@ -1191,7 +1209,7 @@ def _sync_job_cfg(job: str | None):
         if not path:
             return None, err(422, "还没有同步作业：请先在「作业」页新建一个作业")
     try:
-        return load_job(path), None
+        return _load_cfg_any(path), None
     except ConfigError as e:
         return None, err(422, str(e))
     except FileNotFoundError:

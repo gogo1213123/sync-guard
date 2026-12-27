@@ -1,5 +1,16 @@
 # Changelog
 
+## v2.0.0 — 2026-12-27
+
+修「运行记录 / 首页体检报 `ConfigError: 配置缺少必填字段：'columns'`」：字段映射作业（带 `fields`、没有 `columns`）被当成默认同步作业去 `load_job`。
+
+- `_job_path()`（默认作业）：只认真正的同步作业（`kind` 为空 / `sync` 且**没有** `fields`）；映射规格、聚合作业、融合作业、指标作业都不再被当成默认同步作业（找不到就返回空 → 页面提示「还没有同步作业」，而不是 ConfigError）
+- 运行记录能读映射规格：新增 `_load_cfg_any(path)`（有 `fields` → `mp.load_mapping(path).to_job()`，其余走 `load_job`）；`GET /runs`、`GET /runs/{batch_id}`、`POST /runs/{batch_id}/reconcile` 与 `_sync_job_cfg`（质量 / 目录 / 分层等共用）都改用它 —— 映射页「同步」写的 ctl_batch 也能在运行记录里看到
+- `GET /runs` 选到聚合作业 / 融合作业 / 指标作业（不写 ctl_batch）→ 返回空列表 + `note`，不再报错
+- 运行记录页：作业下拉不再过滤映射作业
+- 版本号规则改成 SemVer（X.Y.Z；升 X/Y 时低位归零；`-alpha/-beta/-rc` 预发布；`+build` 构建信息）—— 本次开始从 **2.0.0** 起
+- 测试：`test_runs_accepts_mapping_spec`（只有映射规格时 `/runs` 不报 ConfigError；`?job=映射名` 能读配置、返回空批次）
+
 ## v1.20.1 — 2026-12-27
 
 修「映射设计器把非整数列选成分片列 → 运行时报 `ValueError: invalid literal for int()`」：分片列必须是整数列，现在保存 / 校验就拦住。

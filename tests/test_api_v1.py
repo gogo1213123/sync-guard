@@ -471,6 +471,41 @@ def test_runs_job_param_and_detail(client, monkeypatch, make_job):
     assert client.get("/api/v1/runs?job=nope").status_code == 404
 
 
+def test_runs_accepts_mapping_spec(client, monkeypatch, workdir, pg_src_dsn, pg_dst_dsn):
+    """运行记录：映射规格（带 fields、没有 columns）不再报 ConfigError（v2.0.0）。"""
+    from webapp import api_v1
+
+    jobs_dir = os.path.join(workdir, "runs_map_jobs")
+    os.makedirs(jobs_dir, exist_ok=True)
+    spec = {
+        "name": "map_run",
+        "source": {"dsn": pg_src_dsn, "table": "t_src"},
+        "target": {"dsn": pg_dst_dsn, "table": "t_dst"},
+        "key": ["id"],
+        "shard": {"column": "row_id", "size": 10},
+        "fields": [{"target": "id", "source": "id", "type": "integer"}],
+    }
+    with open(os.path.join(jobs_dir, "map_run.yaml"), "w", encoding="utf-8", newline="\n") as f:
+        yaml.safe_dump(spec, f, allow_unicode=True, sort_keys=False)
+    monkeypatch.setattr(api_v1, "JOBS_DIR", jobs_dir)
+    monkeypatch.delenv("SYNCGUARD_JOB", raising=False)
+
+    _login(client)
+    # 不传 job：默认作业不再把映射规格当同步作业 → 不报 ConfigError
+    r = client.get("/api/v1/runs")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert not body.get("warning"), body
+    assert body["items"] == []
+    # 显式选映射作业：能读配置（mp.load_mapping），返回空批次列表
+    r = client.get("/api/v1/runs?job=map_run")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert not body.get("warning"), body
+    assert body["job"] == "map_run"
+    assert body["items"] == []
+
+
 def test_validation_error_unified_json(client):
     """请求参数校验失败统一成 {error, detail}，而不是 FastAPI 默认的 {"detail": [...]}。"""
     _login(client)
