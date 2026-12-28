@@ -244,3 +244,27 @@ def test_run_async_api(client, env):
     # 未登录 → 401
     client.cookies.clear()
     assert client.get("/api/v1/tasks").status_code == 401
+
+
+def test_run_async_queue_full_returns_429(client, env, monkeypatch):
+    """队列满：taskq.TaskQueueFull → 429，并留一条 rejected 任务（v2.0.1 补漏）。"""
+    import queue as _queue
+
+    from syncguard import localstore
+
+    _make_aggregate_job(env, "agg_full")
+    _login(client, "op_full", "secret123", "operator")
+    h = {"X-CSRF-Token": _csrf(client)}
+
+    q = _queue.Queue(maxsize=1)
+    q.put(("busy", "agg_full", env["jobs"]))     # 先占满
+    monkeypatch.setattr(taskq, "_Q", q)
+
+    r = client.post("/api/v1/jobs/agg_full/run-async", headers=h)
+    assert r.status_code == 429, r.text
+    assert "队列已满" in r.json()["error"]
+    state = localstore.read_json("tasks.json", {"tasks": {}})
+    assert any(t.get("status") == "rejected" for t in state["tasks"].values())
+    # 清掉占位任务：env fixture 的 wait_idle 会看 unfinished_tasks
+    q.get_nowait()
+    q.task_done()

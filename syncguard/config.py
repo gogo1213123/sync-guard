@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
 
 import yaml
@@ -13,6 +14,23 @@ import yaml
 
 class ConfigError(RuntimeError):
     pass
+
+# v2.0.1：标识符白名单下沉到配置层。
+# 以前只有 Web 侧「新建作业」校验表名 / 字段名，手写 YAML、映射规格、以及
+# update_job 保留下来的旧键都能绕过去，表名 / 列名会直接拼进 DDL 与 SQL。
+# 这里统一收口：表名允许 table 或 schema.table 两段，字段名只允许普通标识符。
+IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+TABLE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?$")
+
+def check_ident(kind: str, name: object) -> None:
+    if not isinstance(name, str) or not IDENT_RE.match(name):
+        raise ConfigError(
+            f"{kind} 不合法：{name!r}（只允许字母、数字、下划线，且不能以数字开头）"
+        )
+
+def check_table(kind: str, name: object) -> None:
+    if not isinstance(name, str) or not TABLE_RE.match(name):
+        raise ConfigError(f"{kind} 不合法：{name!r}（允许 table 或 schema.table）")
 
 
 @dataclass
@@ -39,6 +57,9 @@ class JobConfig:
     quality_rules: list[dict] = None   # 数据质量规则（可空）
     mapping: object = None             # 映射规格（v0.5，可空）
     layer: str = ""                     # 数据分层（接口层/存储层/轻度/融合/中度/企业模型/信息子层）
+    # v2.0.1：源端行数较上一批的跌幅阈值；低于它就按 empty_source 熔断。
+    # 0 表示不检查（上游本来就只保留近 N 天、或确实要整体缩量时关掉）。
+    min_rows_ratio: float = 0.5
 
     @property
     def tech_cols(self) -> list[str]:
@@ -106,6 +127,7 @@ def load_job(path: str) -> JobConfig:
             run_dir=os.path.normpath(os.path.join(base, raw.get("run_dir", "runs"))),
             quality_rules=list((raw.get("quality") or {}).get("rules") or []),
             layer=str(raw.get("layer") or ""),
+            min_rows_ratio=float(write.get("min_rows_ratio", 0.5)),
         )
     except KeyError as e:
         raise ConfigError(f"配置缺少必填字段：{e}") from e
@@ -118,11 +140,21 @@ def load_job(path: str) -> JobConfig:
         raise ConfigError("commit.mode 只能是 per_shard 或 single")
     if cfg.write_mode == "upsert" and not cfg.unique_key:
         raise ConfigError("upsert 必须要求 write.unique_key=true")
+    if not 0 <= cfg.min_rows_ratio <= 1:
+        raise ConfigError("write.min_rows_ratio 取值 0~1（0 表示不做源端缩水检查）")
     if cfg.shard_column not in cfg.columns:
         raise ConfigError("shard.column 必须出现在 columns 中")
     for k in cfg.key:
         if k not in cfg.columns:
             raise ConfigError(f"业务主键 {k} 不在 columns 中")
+    # v2.0.1：所有入口（CLI / Web / 映射）都走这里，标识符在这里挡一次就够
+    check_table("source.table", cfg.source_table)
+    check_table("target.table", cfg.target_table)
+    check_ident("shard.column", cfg.shard_column)
+    for c in cfg.columns:
+        check_ident("columns 里的字段", c)
+    for k in cfg.key:
+        check_ident("key", k)
     _validate_quality(cfg.quality_rules or [], cfg)
     return cfg
 _QUALITY_TYPES = ("not_null", "domain", "range", "unique")

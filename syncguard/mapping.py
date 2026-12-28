@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 import yaml
 
 from syncguard import dbprobe
-from syncguard.config import ConfigError, JobConfig, _pick_dsn
+from syncguard.config import ConfigError, JobConfig, _pick_dsn, check_ident, check_table
 from syncguard.db import Db
 
 ALLOWED_TYPES = ("text", "integer", "bigint", "numeric(12,2)", "numeric(18,4)",
@@ -241,6 +241,21 @@ def load_mapping(path: str) -> MappingSpec:
         )
     except KeyError as e:
         raise ConfigError(f"映射配置缺少必填字段：{e}") from e
+
+    # v2.0.1：映射规格也是手写 YAML，不走 config.load_job —— 标识符同样在这里过一道白名单，
+    # 否则 source/target 的表名、字段名（target / source / concat）能直接拼进 DDL 与 SQL。
+    # 放在 names / key 校验之前：先报「不合法」的标识符，而不是绕一圈报「主键不在 fields 里」。
+    check_table("source.table", spec.source_table)
+    check_table("target.table", spec.target_table)
+    check_ident("shard.column", spec.shard_column)
+    for k in spec.key:
+        check_ident("key", k)
+    for f in spec.fields:
+        check_ident("fields.target", f.target)
+        if f.source:
+            check_ident("fields.source", f.source)
+        for c in (f.concat or []):
+            check_ident("fields.concat", c)
 
     names = [f.target for f in spec.fields]
     if len(names) != len(set(names)):

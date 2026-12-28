@@ -26,6 +26,19 @@ def plan_shards(db: Db, cfg: JobConfig) -> list[dict]:
     return out
 
 
+def _keyset_cursor(cfg: JobConfig, select: str) -> list[str]:
+    """keyset 游标列：分片列 + 业务主键（只保留 select 里真取到了的列）。
+
+    v2.0.1：分片列不唯一时（批次号、日期序号、枚举值），只用分片列做游标会丢行：
+    同一取值组正好被 LIMIT 切开时，下一页 `> last` 会把整组剩下的行跳过。
+    """
+    cols = [cfg.shard_column]
+    for k in cfg.key:
+        if k not in cols:
+            cols.append(k)
+    available = {c.strip() for c in select.split(",")}
+    return [c for c in cols if c in available] or [cfg.shard_column]
+
 def iter_rows(db: Db, cfg: JobConfig, shard: dict, on_page=None):
     """逐页产出数据行。on_page(page_no, shard_no) 用于故障注入。"""
     col = cfg.shard_column
@@ -35,17 +48,27 @@ def iter_rows(db: Db, cfg: JobConfig, shard: dict, on_page=None):
     lo, hi = int(shard["lo"]), int(shard["hi"])
 
     if cfg.page_mode == "keyset":
-        last = lo - 1
+        # v2.0.1：游标从「只看分片列」改成「(分片列, 业务主键) 复合游标」。
+        # 边界落在一行上而不是一个值上，同值组被 LIMIT 切开也不会丢行。
+        cursor = _keyset_cursor(cfg, select)
+        order = ", ".join(cursor)
+        last = None
         page = 0
         while True:
+            if last is None:
+                where, args = f"{col} > ? AND {col} <= ?", (lo - 1, hi)
+            else:
+                marks = ", ".join(["?"] * len(cursor))
+                where = f"({order}) > ({marks}) AND {col} <= ?"
+                args = tuple(last) + (hi,)
             rows = db.rows(
                 f"SELECT {select} FROM {table} "
-                f"WHERE {col} > ? AND {col} <= ? ORDER BY {col} LIMIT ?",
-                (last, hi, cfg.page_size),
+                f"WHERE {where} ORDER BY {order} LIMIT ?",
+                tuple(args) + (cfg.page_size,),
             )
             if not rows:
                 return
-            last = int(rows[-1][col])
+            last = tuple(rows[-1][c] for c in cursor)
             page += 1
             if mapping:
                 rows = [mapping.transform_row(r) for r in rows]

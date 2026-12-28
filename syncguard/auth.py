@@ -12,6 +12,7 @@ r"""账号与登录（v0.6.0，L2 小型团队版）。
 from __future__ import annotations
 
 import base64
+import functools
 import hashlib
 import hmac
 import json
@@ -155,10 +156,20 @@ def set_role(username: str, role: str) -> None:
     localstore.update_json(_USERS_FILE, _empty_doc(), apply)
 
 
+@functools.lru_cache(maxsize=1)
+def _dummy_hash() -> str:
+    """假密码哈希（v2.0.1）：账号不存在时也跑一遍 PBKDF2。
+
+    以前不存在 / 已停用的账号直接 return，跳过了 20 万轮计算，响应时间差
+    能用来枚举有效用户名。缓存一份固定哈希，开销与真校验一致。
+    """
+    return hash_password("syncguard-dummy-password")
+
 def verify_login(username: str, password: str) -> dict | None:
     doc = localstore.read_json(_USERS_FILE, _empty_doc())
     raw = _users_map(doc).get(username)
     if not isinstance(raw, dict) or not raw.get("active"):
+        verify_password(password, _dummy_hash())
         return None
     if not verify_password(password, raw.get("pwd_hash") or ""):
         return None
@@ -202,8 +213,17 @@ def _secret() -> bytes:
             return f.read()
     os.makedirs(home_dir(), exist_ok=True)
     key = secrets.token_bytes(32)
-    with open(path, "wb") as f:
-        f.write(key)
+    # v2.0.1：session.key 是唯一的会话签名密钥，能读它就能离线伪造任意角色的 token。
+    # 用 0600 创建（Windows 上 chmod 只对当前用户生效，仍比默认 0644 好）；
+    # 已存在的旧文件也收紧一次权限。
+    if not os.path.exists(path):
+        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(key)
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
     return key
 
 

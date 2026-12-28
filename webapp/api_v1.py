@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
 import time
 
 import yaml
@@ -168,12 +169,51 @@ def _job_summary(path: str) -> dict:
 
 
 # ---------------- 认证 ----------------
+# v2.0.1：登录失败限流（IP + 用户名维度、5 分钟窗口）。之前没有任何限制，
+# 可以无限爆力，也能靠 401 响应时间枚举有效账号。
+_LOGIN_FAILS: dict[str, list[float]] = {}
+_LOGIN_LOCK = threading.Lock()
+_LOGIN_WINDOW_SEC = 300
+_LOGIN_MAX_FAILS = 5
+
+def _login_key(request: Request, username: str) -> str:
+    ip = request.client.host if request.client else ""
+    return f"{ip}|{username}".lower()
+
+def _login_blocked(key: str) -> bool:
+    now = time.time()
+    with _LOGIN_LOCK:
+        hits = [t for t in _LOGIN_FAILS.get(key, []) if now - t < _LOGIN_WINDOW_SEC]
+        _LOGIN_FAILS[key] = hits
+        return len(hits) >= _LOGIN_MAX_FAILS
+
+def _login_record(key: str, ok: bool) -> None:
+    now = time.time()
+    with _LOGIN_LOCK:
+        if ok:
+            _LOGIN_FAILS.pop(key, None)
+            return
+        hits = [t for t in _LOGIN_FAILS.get(key, []) if now - t < _LOGIN_WINDOW_SEC]
+        hits.append(now)
+        _LOGIN_FAILS[key] = hits
+        if len(_LOGIN_FAILS) > 1000:   # 免费增长：把过期的 key 扫一遍
+            stale = [k for k, v in _LOGIN_FAILS.items()
+                     if not v or now - v[-1] > _LOGIN_WINDOW_SEC]
+            for k in stale:
+                _LOGIN_FAILS.pop(k, None)
+
 @router.post("/auth/login")
 async def login(request: Request):
     body = await request.json()
-    user = auth.verify_login((body.get("username") or "").strip(), body.get("password") or "")
+    username = (body.get("username") or "").strip()
+    key = _login_key(request, username)
+    if _login_blocked(key):
+        return err(429, "登录失败次数过多，请 5 分钟后再试")
+    user = auth.verify_login(username, body.get("password") or "")
     if not user:
+        _login_record(key, False)
         return err(401, "用户名或密码错误")
+    _login_record(key, True)
     token = auth.sign_session(user["username"], user["role"])
     out = JSONResponse({"user": user})
     out.set_cookie(auth.COOKIE_NAME, token, httponly=True, samesite="lax", max_age=8 * 3600, path="/")
@@ -1609,14 +1649,24 @@ async def import_std_table(request: Request, file: UploadFile = File(...)):
     name = os.path.basename(file.filename or "")
     if not name:
         return err(422, "缺少文件名")
+    # v2.0.1：边读边记长度，超限立即停，不再把整个文件读进内存后才判大小。
+    # 以前一个 500 MB 并发上传就能把单进程 uvicorn 的内存吃光。
+    limit = 20 * 1024 * 1024
     try:
-        data = await file.read()
+        chunks, total = [], 0
+        while True:
+            chunk = await file.read(1024 * 1024)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > limit:
+                return err(413, "文件太大（上限 20 MB）")
+            chunks.append(chunk)
+        data = b"".join(chunks)
     except Exception as e:
         return err(400, f"读取上传文件失败：{type(e).__name__}: {e}")
     if not data:
         return err(422, "文件是空的")
-    if len(data) > 20 * 1024 * 1024:
-        return err(413, "文件太大（上限 20 MB）")
     try:
         res = st.import_bytes(name, data)
     except ValueError as e:
@@ -1834,6 +1884,9 @@ async def update_mapping(request: Request, name: str):
     try:
         mp.load_mapping(path)
     except ConfigError as e:
+        # v2.0.1：校验失败要把文件恢复成修改之前的样子。
+        # 以前只返回 422，坏配置已经落盘，下次读作业还会炸（并会把异常原文带回前端）。
+        _write_job_yaml(path, raw)
         return err(422, f"映射规格校验失败：{e}")
     return {"mapping": _mapping_detail(path)}
 

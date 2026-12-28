@@ -9,6 +9,7 @@ v0.7.3 起移除了旧 Jinja 页面（同步看板 / 批次详情 / 数仓目录
 """
 from __future__ import annotations
 
+import logging
 import mimetypes
 import os
 import re
@@ -148,4 +149,13 @@ def on_ddl_permission(request: Request, exc: dbprobe.DdlPermissionError):
 
 @app.exception_handler(Exception)
 def on_error(request: Request, exc: Exception):
-    return JSONResponse({"error": type(exc).__name__, "detail": str(exc)}, status_code=500)
+    # v2.0.1：异常原文只进服务端日志，不再回给调用方。
+    # 以前直接把 str(exc) 写进响应：viewer 能从 YAML 解析报错里拿到 SYNCGUARD_HOME 绝对路径，
+    # 从 DbError / ConfigError 里拿到库地址、DSN 原文与表结构（绕过 mask_dsn）。
+    # 响应只保留异常类型名（够定位），细节留在日志里。
+    logging.getLogger("syncguard").warning(
+        "未处理异常 %s %s：%s: %s", request.method, request.url.path,
+        type(exc).__name__, exc, exc_info=True)
+    return JSONResponse(
+        {"error": "内部错误", "detail": f"服务端处理失败（{type(exc).__name__}），详见服务端日志"},
+        status_code=500)

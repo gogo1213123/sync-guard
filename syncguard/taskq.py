@@ -26,7 +26,13 @@ FMT = "%Y-%m-%d %H:%M:%S"
 _TASKS_FILE = "tasks.json"
 _LOG_DIR = "task_logs"
 
-_Q: "queue.Queue[tuple[str, str, str]]" = queue.Queue()
+# v2.0.1：以前 queue 无上限，operator 连点「运行」就能把内存与 tasks.json 撞满。
+# 满了返回 429，让用户等前面的任务跑完。
+QUEUE_MAX = 200
+_Q: "queue.Queue[tuple[str, str, str]]" = queue.Queue(maxsize=QUEUE_MAX)
+
+class TaskQueueFull(RuntimeError):
+    """队列已满（v2.0.1）；API 层转成 429。"""
 _LOCK = threading.Lock()
 _WORKER: threading.Thread | None = None
 
@@ -137,7 +143,15 @@ def submit(job_name: str, jobs_dir: str) -> str:
             return doc
 
         localstore.update_json(_TASKS_FILE, _empty_state(), insert)
-        _Q.put((task_id, job_name, jobs_dir))
+        try:
+            _Q.put_nowait((task_id, job_name, jobs_dir))
+        except queue.Full:
+            # 没进队列就把状态改成 rejected，不留下一个永远 queued 的僵尸任务
+            _update_task(task_id, status="rejected",
+                         message=f"任务队列已满（上限 {QUEUE_MAX}），本次未执行")
+            raise TaskQueueFull(
+                f"任务队列已满（上限 {QUEUE_MAX}），等前面的任务跑完再提交"
+            ) from None
         _ensure_worker_locked()
     return task_id
 

@@ -25,11 +25,21 @@ router = APIRouter(prefix="/api/v1")
 
 
 def _job_file(name: str) -> str:
-    """按名称找用户作业目录下的 {name}.yaml；禁止路径穿越（逻辑同 api_v1._job_file）。"""
-    if not name or "/" in name or "\\" in name or ".." in name:
+    """按名称找用户作业目录下的 {name}.yaml；禁止路径穿越（逻辑同 api_v1._job_file）。
+
+    v2.0.1：改成 listdir 精确匹配，跟 api_v1 用同一套白名单；不再把用户输入拼成路径
+    后只查黑名单 —— Windows 下 `:`、结尾空格/点等畸形名能绕过，含 NUL 还会抛 ValueError。
+    """
+    if not name:
         return ""
-    path = os.path.join(JOBS_DIR, f"{name}.yaml")
-    return path if os.path.isfile(path) else ""
+    try:
+        files = os.listdir(JOBS_DIR)
+    except OSError:
+        return ""
+    for fn in files:
+        if fn.endswith(".yaml") and os.path.splitext(fn)[0] == name:
+            return os.path.join(JOBS_DIR, fn)
+    return ""
 
 
 @router.get("/tasks")
@@ -79,6 +89,9 @@ async def run_job_async(request: Request, name: str):
         return err(422, "这是映射规格，请用 map 命令执行（映射页在 v0.8 提供）")
     try:
         task_id = taskq.submit(name, JOBS_DIR)
+    except taskq.TaskQueueFull as e:
+        # v2.0.1：队列满 → 429（原先兜底成 500，前端只会显示「提交任务失败」）
+        return err(429, str(e))
     except Exception as e:
         return err(500, f"提交任务失败：{type(e).__name__}: {e}")
     return JSONResponse({"task_id": task_id}, status_code=202)

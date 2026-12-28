@@ -109,6 +109,21 @@ def prepare_batch(cfg: JobConfig, batch_id: str | None = None, log=print) -> str
             raise EmptySource(
                 f"源表 {cfg.source_table} 为空（或分片列为空），按配置熔断，未写入任何数据"
             )
+    # v2.0.1：empty_source=abort 以前只挡「源端全空」。上游只删一部分（重出数、
+    # 只保留近 N 天、误删区间）时分片仍然非空，旧行就永久留在目标端当孤儿，
+    # 而四层对账只看本批口径，检查全 PASS。这里加一道「行数大幅缩水」熔断。
+    if cfg.empty_source == "abort" and cfg.min_rows_ratio > 0:
+        prev = control.last_committed_rows(tgt, cfg.name)
+        # 小表不算：演示 / 回归里 100 行降到 5 行是正常业务变更，比例跌幅没有统计意义。
+        if prev and prev >= 1000:
+            now_rows = src.scalar(f"SELECT COUNT(*) FROM {cfg.source_table}") or 0
+            if now_rows < prev * cfg.min_rows_ratio:
+                control.audit(tgt, None, "SOURCE_SHRUNK", f"prev={prev} now={now_rows}")
+                raise EmptySource(
+                    f"源表 {cfg.source_table} 行数从上一批 {prev} 降到 {now_rows}"
+                    f"（低于阈值 {cfg.min_rows_ratio:.0%}），按 empty_source=abort 熔断。"
+                    f"确属正常缩量就把 write.min_rows_ratio 调小或设 0"
+                )
     bid = control.create_batch(
         tgt, cfg.name, shards,
         {"shard_size": cfg.shard_size, "page_size": cfg.page_size,
@@ -183,12 +198,19 @@ def _run_impl(cfg: JobConfig, batch_id: str, fault: str | None = None,
     if cfg.commit_mode == "single":
         if worker:
             raise RuntimeError("commit.mode=single 不支持多进程（整批只有一个事务）")
+        # v2.0.1：single 整批一个事务，崩溃后有两种残留：
+        # ①事务已回滚（无行，分片 pending）；②事务已提交、检查点未写（有行，分片 running）。
+        # 以前不区分②，直接开新事务重写 → 重复插入（insert）或记账为 0；
+        # 现在恢复时先把本批残留行清掉再整批重来。
+        cleared = _clear_batch_rows(cfg, tgt, batch_id)
+        if cleared:
+            log(f"[recover] 单事务批次 {batch_id} 发现上次提交残留 {cleared} 行，已清掉重跑")
         total = 0
         spent: dict[int, int] = {}
         with tgt.transaction():
             for sh in shards:
                 t0 = time.perf_counter()
-                n = _process_single(src, tgt, cfg, writer, sh, page_hook)
+                n = _process_single(src, tgt, cfg, writer, sh, page_hook, batch_id)
                 spent[sh["shard_no"]] = int((time.perf_counter() - t0) * 1000)
                 total += n
                 if fault and fault_shard == sh["shard_no"]:
@@ -248,6 +270,14 @@ def _run_impl(cfg: JobConfig, batch_id: str, fault: str | None = None,
 
     sm = control.shard_summary(tgt, batch_id)
     if sm.get("total", 0) and sm.get("committed", 0) == sm.get("total", 0):
+        # v2.0.1：状态全 committed ≠ 数据真落库。分片空转（数据被别的批次覆盖、
+        # 并发冲突）时以前也会标 committed，L1 PASS、页面显示「已完成」。
+        if sm.get("rows_written", 0) == 0:
+            control.mark_failed(
+                tgt, batch_id,
+                "完成校验失败：分片全部 committed 但写入 0 行（数据可能被其它批次覆盖或分片空转）")
+            log(f"[fail] 批次 {batch_id} 分片全部 committed 但写入 0 行，已标记 failed")
+            return stats
         if not (batch and batch["status"] == "committed"):
             control.set_batch_status(tgt, batch_id, "committed")
             control.audit(tgt, batch_id, "BATCH_COMMITTED", f"rows={stats['written']}")
@@ -323,10 +353,25 @@ def _worker_entry(cfg: JobConfig, batch_id: str, worker: str, q) -> None:
     except BaseException as e:  # noqa: BLE001 - 子进程里必须把异常带回父进程
         q.put({"ok": False, "worker": worker, "error": f"{type(e).__name__}: {e}"})
 
-def _process_single(src: Db, tgt: Db, cfg: JobConfig, writer, sh: dict, page_hook) -> int:
+def _process_single(src: Db, tgt: Db, cfg: JobConfig, writer, sh: dict, page_hook,
+                    batch_id: str = "SINGLE") -> int:
+    """single 模式写一页。v2.0.1：批次号用真实 batch_id（以前写死 "SINGLE"，
+    回滚、对账、审计都找不到这批行）。"""
     n = 0
     for page in iter_rows(src, cfg, sh, on_page=page_hook):
-        n += writer(tgt, page, "SINGLE", sh["shard_no"], utc_now())
+        n += writer(tgt, page, batch_id, sh["shard_no"], utc_now())
+    return n
+
+def _clear_batch_rows(cfg: JobConfig, tgt: Db, batch_id: str) -> int:
+    """清掉本批已落库的行（v2.0.1，single 恢复专用）；没批次列时无法定位，返回 0。"""
+    if not cfg.tech_columns:
+        return 0
+    t = cfg.target_table
+    n = tgt.scalar(f"SELECT COUNT(*) FROM {t} WHERE _batch_id=?", (batch_id,)) or 0
+    if n:
+        with tgt.transaction():
+            tgt.execute(f"DELETE FROM {t} WHERE _batch_id=?", (batch_id,))
+        control.audit(tgt, batch_id, "RECOVER_SINGLE_RESET", f"deleted={n}")
     return n
 
 
@@ -409,10 +454,24 @@ def _load_before_images(tgt: Db, batch_id: str, table: str) -> list[dict]:
             "WHERE batch_id=? AND table_name=? ORDER BY captured_at, shard_no",
             (batch_id, table),
         )
-    except Exception:
-        return []          # v0.1 的库里没有这张表：退回"只删不还原"的旧行为
+    except Exception as e:  # noqa: BLE001
+        # v2.0.1：只有「表不存在」（42P01，v0.1 的库里没有前镜像表）才退回
+        # 「只删不还原」的旧行为。其它异常（连接断、权限不足、SQL 错）以前
+        # 也被吞成 []，回滚就静默变成“只删不还原”，旧值永久丢失。
+        if getattr(e, "pgcode", None) == "42P01":
+            return []
+        raise
     seen: dict[str, dict] = {}
     for r in rows:
+        # v2.0.1：崩溃恢复重跑分片时，upsert 会覆盖本批自己上一次写的行，
+        # 也就会存下一条「_batch_id 就是本批」的前镜像。这种镜像不是「覆盖前的旧值」，
+        # 回滚时不能写回去 —— 否则删完本批行又冒出一批孤儿（演示里会看到「剩余 2000 行」）。
+        try:
+            prev = json.loads(r["row_json"])
+        except Exception:
+            prev = {}
+        if prev.get("_batch_id") == batch_id:
+            continue
         seen.setdefault(r["key_json"], r)
     return list(seen.values())
 

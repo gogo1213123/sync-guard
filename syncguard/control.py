@@ -61,6 +61,20 @@ def get_batch(db: Db, batch_id: str):
 def latest_batch(db: Db, job: str):
     return db.one("SELECT * FROM ctl_batch WHERE job=? ORDER BY started_at DESC LIMIT 1", (job,))
 
+def last_committed_rows(db: Db, job: str) -> int | None:
+    """上一批成功批次实际读了多少行（v2.0.1，用于「源端大幅缩水」熔断）。
+
+    没有历史批次时返回 None（首跑不参与跌幅比较）。
+    """
+    row = db.one(
+        "SELECT batch_id FROM ctl_batch WHERE job=? AND status='committed' "
+        "ORDER BY started_at DESC LIMIT 1", (job,))
+    if not row:
+        return None
+    return db.scalar(
+        "SELECT COALESCE(SUM(rows_read),0) FROM ctl_shard WHERE batch_id=?",
+        (row["batch_id"],)) or 0
+
 
 def set_batch_status(db: Db, batch_id: str, status: str, note: str | None = None) -> None:
     fin = now() if status in ("committed", "failed", "rolled_back") else None
@@ -159,12 +173,14 @@ def claim_shard(db: Db, batch_id: str, worker: str) -> dict | None:
         if not row:
             return None
         no = row["shard_no"]
-        db.execute(
+        # v2.0.1：选行和改状态合成一条 UPDATE ... RETURNING。
+        # 原写法在同一事务里 SELECT → UPDATE → 再 SELECT，`AND status='pending'`
+        # 起不到二次校验作用（rowcount 被丢掉），并发保护全靠 FOR UPDATE SKIP LOCKED。
+        return db.one(
             "UPDATE ctl_shard SET status='running', worker=?, started_at=? "
-            "WHERE batch_id=? AND shard_no=? AND status='pending'",
+            "WHERE batch_id=? AND shard_no=? AND status='pending' RETURNING *",
             (worker, now(), batch_id, no),
         )
-        return db.one("SELECT * FROM ctl_shard WHERE batch_id=? AND shard_no=?", (batch_id, no))
 
 def shard_summary(db: Db, batch_id: str) -> dict:
     rows = db.rows(

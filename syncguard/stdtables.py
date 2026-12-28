@@ -392,10 +392,28 @@ def _docx_or_dump_bytes(filename: str, data: bytes):
             pass
 
 
+ZIP_MAX_UNCOMPRESSED = 200 * 1024 * 1024   # 解压后上限（v2.0.1）
+
+def _check_zip_budget(data: bytes, suffix: str) -> None:
+    """docx / xlsx 本质是 zip：先看解压后总量，挡 zip 炸弹与「几 KB 包解开几百 MB」。"""
+    if suffix not in (".docx", ".xlsx"):
+        return
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            total = sum(i.file_size for i in z.infolist())
+    except zipfile.BadZipFile as e:
+        raise ValueError(f"文件不是有效的 {suffix}（压缩包损坏）：{e}") from e
+    if total > ZIP_MAX_UNCOMPRESSED:
+        raise ValueError(
+            f"解压后体积过大（{total // (1024 * 1024)} MB，上限 "
+            f"{ZIP_MAX_UNCOMPRESSED // (1024 * 1024)} MB），已拒绝"
+        )
+
 def import_bytes(filename: str, data: bytes) -> dict:
     """网页上传：按后缀解析（.docx / .xlsx / .csv / .txt 文本导出）→ 并入标准表目录。"""
     name = os.path.basename(filename or "")
     suffix = os.path.splitext(name)[1].lower()
+    _check_zip_budget(data, suffix)
     if suffix not in (".docx", ".xlsx", ".csv", ".txt"):
         raise ValueError(f"不支持的文件类型：{suffix or '(无后缀)'}（支持 .docx / .xlsx / .csv / .txt）")
     if not data:

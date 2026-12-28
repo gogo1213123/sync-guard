@@ -1,5 +1,42 @@
 # Changelog
 
+## v2.0.1 — 2026-12-28
+
+按审查结果收口：配置层补标识符白名单、异常不再回显、keyset 改复合游标、`single` 崩溃记账、源端缩水熔断、本地 JSON 跨进程锁。
+
+安全
+
+- 标识符白名单下沉到 `config.load_job`（`IDENT_RE` / `TABLE_RE` / `check_ident` / `check_table`）：手写 YAML、映射规格、`update_job` 保留下来的旧键都走同一道校验；表名 / 列名 / 分片列 / 主键不合法直接 `ConfigError`，不再拼进 DDL 与 SQL（原来只有 Web「新建作业」校验，可绕过）；映射规格不走 `load_job`，`mapping.load_mapping` 也补了同一套 `check_table` / `check_ident`
+- `app.py` 全局 500 不再回显 `str(exc)`：异常原文只进服务端日志，响应固定「内部错误 + 异常类型」。以前 viewer 能从 YAML 报错里拿到 `SYNCGUARD_HOME` 绝对路径，从 `DbError` / `ConfigError` 拿到库地址、DSN 原文与表结构（绕过了 `mask_dsn`）
+- `api_tasks._job_file` 改成 listdir 精确匹配（与 `api_v1._job_file` 同一套白名单），不再把用户输入拼成路径后查黑名单 —— `:`、结尾空格 / 点、NUL 都拦住
+- 登录限流：IP + 用户名维度 5 分钟窗口，连续 5 次失败返回 429（`_LOGIN_FAILS` / `_login_blocked`）；`auth.verify_login` 对不存在 / 已停用的账号也跑一次 PBKDF2（`_dummy_hash`），消掉枚举有效账号的响应时间差
+- `session.key` 用 0600 创建，并对已存在的旧文件收紧一次权限（能读它就能离线伪造任意角色的 token）
+- 上传规则表：分块读、累计超 20 MB 立即中止（原来整份读进内存后才判大小）；docx / xlsx 先查解压后总量（`ZIP_MAX_UNCOMPRESSED` 200 MB），挡 zip 炸弹
+- 任务队列加容量上限（`QUEUE_MAX` 200）：满了抛 `TaskQueueFull` → 429，任务记 `rejected`，不再无限堆积（`/jobs/{name}/run-async` 返回 429；原先该异常会被兜底成 500）
+- 映射规格更新校验失败时把文件恢复成修改前的样子（以前坏配置留在盘上，之后每次读作业都会炸）
+
+数据正确性
+
+- keyset 分页改「(分片列, 业务主键) 复合游标」（`extract._keyset_cursor`）：分片列不唯一（批次号、日期序号）且同值组正好被 LIMIT 切开时，旧实现下一页 `> last` 会把剩下半段整段跳过 → 静默丢行。游标只取 select 里真取到的列，映射规格仍走原有单列行为
+- `commit.mode=single`：写真实 `batch_id`（以前写死 `"SINGLE"`，回滚 / 对账都找不到这批行）；恢复时先 `_clear_batch_rows` 清掉本批残留再整批重来 —— 不再重复插入（insert），不再把 `rows_written` 永久记成 0
+- 批次完成判定加「写入行数」：分片全部 `committed` 但 `rows_written=0` → 标 `failed`（以前照样算提交，L1 PASS、页面显示「已完成」）
+- `empty_source=abort` 增源端缩水熔断：上一批行数 ≥1000 且本批跌到 `write.min_rows_ratio`（默认 0.5）以下 → `EmptySource` + 审计 `SOURCE_SHRUNK`。小表与首跑不参与比较；设 0 关闭。以前只挡源端全空，变子集时旧行成永久孤儿而检查全 PASS
+- `ctl_shard` 抢占改 `UPDATE ... RETURNING *`（`control.claim_shard`）：选行与改状态合成一句，`AND status='pending'` 真正生效，不再依赖 `FOR UPDATE SKIP LOCKED` 单点保障
+- 回滚取前镜像：只有 `42P01`（v0.1 的库里没有前镜像表）才退回「只删不还原」，其它异常上抛 —— 以前一律吞成空列表，回滚静默丢旧值
+- 回滚过滤「本批覆盖本批」的前镜像（`_load_before_images`）：崩溃恢复重跑分片时，upsert 会覆盖本批自己上一次写的行并留下镜像；以前回滚会把它当旧值插回去，删完又冒出一批孤儿（演示里「剩余 2000 行」）
+
+可靠性
+
+- `localstore` 增跨进程文件锁（`_file_lock`，Windows `msvcrt.LK_LOCK` / POSIX `fcntl.flock`）：多进程读-改-写不再丢更新，Windows 上 `os.replace` 也不会被另一个进程正打开目标文件打断
+
+测试
+
+- 新增 `tests/test_v201_fixes.py`：配置注入拦截（表名 / 列名 / 分片列）、`schema.table` 仍可用、重复分片列不丢行、4 进程 × 40 次自增不丢更新、队列满记 `rejected`、zip 解压超限、作业名白名单、崩溃恢复后回滚不留孤儿；另有 2 条补漏用例（映射规格标识符白名单、run-async 队列满 429）；全量 **256 passed / 2 skipped**
+
+未做（下一个版本）
+
+- upsert 冲突时改写 `_batch_id`（要加 `_first_batch_id` 并与对账口径一起改）、回滚对后来批次的归属核验、同作业单实例 advisory lock、调度补跑与 TZ
+
 ## v2.0.0 — 2026-12-27
 
 修「运行记录 / 首页体检报 `ConfigError: 配置缺少必填字段：'columns'`」：字段映射作业（带 `fields`、没有 `columns`）被当成默认同步作业去 `load_job`。
