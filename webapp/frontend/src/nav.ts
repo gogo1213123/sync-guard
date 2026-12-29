@@ -122,7 +122,7 @@ export const advancedGroups: AdvancedGroup[] = [
     icon: DataBoard,
     desc: '配置加工流程、指标与字段映射',
     items: [
-      { label: '开发工作台', path: '/studio', icon: DataBoard, desc: '查看作业依赖与工作流画布' },
+      { label: '开发工作台', path: '/studio', icon: DataBoard, desc: '依赖图 + 直接预检/运行；可按依赖顺序跑整条工作流' },
       { label: '指标开发', path: '/indicators', icon: TrendCharts, desc: '从规则表生成指标作业并校验' },
       { label: '字段映射', path: '/mapping', icon: Share, desc: '配置源列到目标列的类型与码值' }
     ]

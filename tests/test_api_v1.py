@@ -1815,3 +1815,46 @@ def test_rule_table_files_folder_and_delete(client):
     from syncguard import stdtables as st
     os.remove(os.path.join(st.rule_tables_dir(), "second.csv"))
     assert "ods_f2" not in [i["table"] for i in client.get("/api/v1/std-tables").json()["items"]]
+
+
+def test_studio_layout_get_put(client):
+    """工作台布局：GET 默认空 → PUT 存 flows / positions（浅合并）→ 空名字 / null 恢复；非法 body 422；viewer 403。"""
+    _login(client)
+    h = {"X-CSRF-Token": _csrf(client)}
+
+    r = client.get("/api/v1/studio")
+    assert r.status_code == 200, r.text
+    assert r.json() == {"flows": {}, "positions": {}, "customFlows": []}
+
+    r = client.put("/api/v1/studio", headers=h,
+                   json={"flows": {"wf:src_visit_diag": "我的工作流"},
+                         "positions": {"a": {"x": 10, "y": 20}}})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["flows"]["wf:src_visit_diag"] == "我的工作流"
+    assert body["positions"]["a"] == {"x": 10, "y": 20}
+
+    # 浅合并：再改另一个，不影响之前存的
+    r = client.put("/api/v1/studio", headers=h, json={"flows": {"wf:x": "另一个"}})
+    assert r.json()["flows"]["wf:src_visit_diag"] == "我的工作流"
+    assert r.json()["positions"]["a"] == {"x": 10, "y": 20}
+
+    # 空名字 = 恢复默认名字；positions 传 null = 恢复自动布局
+    r = client.put("/api/v1/studio", headers=h,
+                   json={"flows": {"wf:src_visit_diag": ""}, "positions": {"a": None}})
+    assert "wf:src_visit_diag" not in r.json()["flows"]
+    assert "a" not in r.json()["positions"]
+
+    assert client.put("/api/v1/studio", headers=h, json={"flows": []}).status_code == 422
+    assert client.put("/api/v1/studio", headers=h, json={"positions": []}).status_code == 422
+
+    # 自建工作流 customFlows：[{id, name, jobs}]
+    r = client.put("/api/v1/studio", headers=h, json={"customFlows": [
+        {"id": "wf:custom:abc", "name": "自建工作流", "jobs": ["a", "b"]}]})
+    assert r.status_code == 200, r.text
+    assert r.json()["customFlows"] == [{"id": "wf:custom:abc", "name": "自建工作流", "jobs": ["a", "b"]}]
+    assert client.put("/api/v1/studio", headers=h, json={"customFlows": {}}).status_code == 422
+
+    _login(client, "v_studio", "secret123", "viewer")
+    assert client.put("/api/v1/studio", headers={"X-CSRF-Token": _csrf(client)},
+                      json={"flows": {}}).status_code == 403

@@ -27,6 +27,7 @@ from syncguard import engine
 from syncguard import indicator as ind
 from syncguard import interface as iface
 from syncguard import jobstore
+from syncguard import localstore
 from syncguard import layers as lay
 from syncguard import lineage as lin
 from syncguard import mapping as mp
@@ -2102,3 +2103,92 @@ async def delete_schedule_api(request: Request, name: str):
     if not sch.remove_schedule(name):
         return err(404, f"没有这个调度：{name}")
     return {"ok": True}
+
+
+# ---------------- 开发工作台（用户布局：工作流改名 + 节点拖拽位置） ----------------
+_STUDIO_FILE = "studio.json"
+
+
+def _studio_doc() -> dict:
+    doc = localstore.read_json(_STUDIO_FILE, {}) or {}
+    if not isinstance(doc, dict):
+        doc = {}
+    flows = doc.get("flows") if isinstance(doc.get("flows"), dict) else {}
+    positions = doc.get("positions") if isinstance(doc.get("positions"), dict) else {}
+    custom = doc.get("customFlows") if isinstance(doc.get("customFlows"), list) else []
+    return {"flows": flows, "positions": positions, "customFlows": custom}
+
+
+@router.get("/studio")
+async def get_studio_layout(request: Request):
+    """开发工作台布局：flows = 工作流 id → 自定义名字；positions = 作业 → {x, y}（存 SYNCGUARD_HOME/studio.json）。"""
+    sess, bad = _need(request)
+    if bad:
+        return bad
+    try:
+        return _studio_doc()
+    except Exception as e:
+        return err(502, f"{type(e).__name__}: {e}")
+
+
+@router.put("/studio")
+async def put_studio_layout(request: Request):
+    """保存工作台布局（operator + CSRF，浅合并）：flows 传空串 = 恢复默认名字；positions 传 null = 恢复自动布局。"""
+    sess, bad = _need(request, "operator")
+    if bad:
+        return bad
+    bad = _need_csrf(request)
+    if bad:
+        return bad
+    body = await request.json()
+    if not isinstance(body, dict):
+        return err(422, "请求体必须是 JSON 对象")
+    flows, positions = body.get("flows"), body.get("positions")
+    if flows is not None and not isinstance(flows, dict):
+        return err(422, "flows 必须是 {工作流 id: 名字}")
+    if positions is not None and not isinstance(positions, dict):
+        return err(422, "positions 必须是 {作业: {x, y} 或 null}")
+    custom_flows = body.get("customFlows")
+    if custom_flows is not None and not isinstance(custom_flows, list):
+        return err(422, "customFlows 必须是 [{id, name, jobs}]")
+
+    def apply(doc: dict) -> dict:
+        if not isinstance(doc, dict):
+            doc = {}
+        cur_flows = dict(doc.get("flows") or {})
+        cur_pos = dict(doc.get("positions") or {})
+        for k, v in (flows or {}).items():
+            nm = str(v or "").strip()[:60]
+            if nm:
+                cur_flows[str(k)] = nm
+            else:
+                cur_flows.pop(str(k), None)     # 空名字 = 恢复默认名字
+        for k, v in (positions or {}).items():
+            if v is None:
+                cur_pos.pop(str(k), None)       # null = 恢复自动布局
+            elif isinstance(v, dict):
+                try:
+                    cur_pos[str(k)] = {"x": int(round(float(v["x"]))), "y": int(round(float(v["y"])))}
+                except (KeyError, TypeError, ValueError):
+                    continue
+        if custom_flows is not None:
+            cleaned = []
+            for it in custom_flows:
+                if not isinstance(it, dict):
+                    continue
+                cid = str(it.get("id") or "").strip()
+                nm = str(it.get("name") or "").strip()[:60]
+                jobs = [str(j) for j in (it.get("jobs") or []) if str(j).strip()]
+                if cid and nm:
+                    cleaned.append({"id": cid, "name": nm, "jobs": jobs})
+            doc["customFlows"] = cleaned
+        doc["flows"] = cur_flows
+        doc["positions"] = cur_pos
+        return doc
+
+    try:
+        doc = localstore.update_json(_STUDIO_FILE, {}, apply)
+    except Exception as e:
+        return err(502, f"{type(e).__name__}: {e}")
+    return {"flows": doc.get("flows") or {}, "positions": doc.get("positions") or {},
+            "customFlows": doc.get("customFlows") or []}

@@ -131,6 +131,7 @@
 
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
+import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { api } from '@/api'
 import { useAuth } from '@/stores/auth'
@@ -138,6 +139,7 @@ import { checkStatusLabel, formatDateTime, runStatusLabel, runStatusType } from 
 import { jobLabel } from '@/domainNames'
 
 const auth = useAuth()
+const route = useRoute()
 const jobs = ref<any[]>([])
 const job = ref('')
 const items = ref<any[]>([])
@@ -207,6 +209,8 @@ async function loadJobs() {
   try {
     const r = await api<any>('/jobs')
     jobs.value = r.items || []
+    const fromQuery = String(route.query.job || '')
+    if (fromQuery && jobs.value.some((j: any) => j.id === fromQuery)) job.value = fromQuery
     if (!job.value && jobs.value.length) {
       const saved = localStorage.getItem('sg-runs-job')
       const hit = jobs.value.find((j: any) => j.id === saved)

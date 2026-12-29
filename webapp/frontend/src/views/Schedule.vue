@@ -3,7 +3,7 @@
     <div class="page-head">
       <div>
         <h2>作业调度</h2>
-        <div class="desc">获取层 · ETL 调度工具：按 cron 定时跑同步作业（调度配置存仓库外 scheduler.json）</div>
+        <div class="desc">获取层 · ETL 调度工具：按设定的执行时间定时跑同步作业（调度配置存仓库外 scheduler.json）</div>
       </div>
       <div class="toolbar">
         <el-button :loading="loading" @click="load">刷新</el-button>
@@ -23,9 +23,18 @@
         <el-table-column label="作业" min-width="180">
           <template #default="{ row }"><div class="job-cell"><b>{{ jobLabel(row.name) }}</b><span class="mono">{{ row.name }}</span></div></template>
         </el-table-column>
-        <el-table-column label="cron（分 时 日 月 周）" width="220">
+        <el-table-column label="执行时间（年-月-日 时:分）" width="230">
           <template #default="{ row }">
-            <el-input v-model="row._cron" size="small" placeholder="例：0 2 * * *" :disabled="!auth.canOperate" />
+            <el-date-picker
+              v-model="row._when"
+              type="datetime"
+              size="small"
+              placeholder="选择日期时间"
+              format="YYYY-MM-DD HH:mm"
+              value-format="YYYY-MM-DD HH:mm"
+              style="width: 100%"
+              :disabled="!auth.canOperate"
+            />
           </template>
         </el-table-column>
         <el-table-column label="下次运行" min-width="170">
@@ -74,7 +83,7 @@
         <el-table-column prop="message" label="说明" min-width="170" />
       </el-table>
       <div v-else class="empty-tip">
-        还没有调度运行记录 —— 设置 cron 后等后台调度跑到，或点「检查并运行到期任务」。
+        还没有调度运行记录 —— 设置执行时间后等后台调度跑到，或点「检查并运行到期任务」。
       </div>
     </el-card>
   </div>
@@ -100,7 +109,7 @@ async function load() {
   warning.value = ''
   try {
     const r = await api<any>('/schedules')
-    jobs.value = (r.jobs || []).map((j: any) => ({ ...j, _cron: j.schedule?.cron || '' }))
+    jobs.value = (r.jobs || []).map((j: any) => ({ ...j, _when: whenOf(j.schedule) }))
     runs.value = r.runs || []
   } catch (e: any) {
     warning.value = e.message
@@ -109,14 +118,31 @@ async function load() {
   }
 }
 
+function cronFromWhen(v: string): string {
+  // 'YYYY-MM-DD HH:mm' → '分 时 日 月 *'（这一天的这个时刻，每年重复）
+  const [d, t] = String(v || '').split(' ')
+  if (!d || !t) return ''
+  const [y, mo, dd] = d.split('-').map(Number)
+  const [hh, mm] = t.split(':').map(Number)
+  if (![y, mo, dd, hh, mm].every((n) => Number.isFinite(n))) return ''
+  return `${mm} ${hh} ${dd} ${mo} *`
+}
+
+function whenOf(s: any): string {
+  // 下次运行时间 'YYYY-MM-DD HH:MM:SS' → 日期选择器用的 'YYYY-MM-DD HH:mm'
+  const nx = String(s?.next_run_at || '')
+  return nx ? nx.slice(0, 16) : ''
+}
+
 async function save(row: any) {
-  if (!row._cron || !row._cron.trim()) {
-    ElMessage.warning('先填 cron')
+  const cron = row._when ? cronFromWhen(row._when) : ''
+  if (!cron) {
+    ElMessage.warning('先选执行时间（年-月-日 时:分）')
     return
   }
   try {
     const r = await api<any>(`/schedules/${encodeURIComponent(row.name)}`, {
-      method: 'POST', json: { cron: row._cron.trim() }
+      method: 'POST', json: { cron }
     })
     ElMessage.success(`${row.name}：已设置，下次 ${formatDateTime(r.next_run_at)}`)
     await load()
