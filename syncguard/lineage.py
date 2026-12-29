@@ -13,7 +13,6 @@ import os
 
 import yaml
 
-from syncguard import indicator as ind
 
 
 def _load(path: str) -> dict:
@@ -34,16 +33,7 @@ def collect(jobs_dir: str) -> dict:
         raw = _load(path)
         name = str(raw.get("name") or os.path.splitext(fn)[0])
         try:
-            if str(raw.get("kind") or "") == "indicator":
-                job = ind.load_indicator_job(path)
-                book = ind.parse_rules(job.rules_file, job.rules_sheet)
-                for m in book.modules:
-                    edges.append({
-                        "from": job.source_table, "to": m.target_table,
-                        "kind": "indicator", "name": name,
-                        "label": f"{book.sheet} / {m.form}",
-                    })
-            elif str(raw.get("kind") or "") == "join":
+            if str(raw.get("kind") or "") == "join":
                 tgt = (raw.get("target") or {}).get("table")
                 if tgt:
                     for side in ("left", "right"):
@@ -70,32 +60,3 @@ def collect(jobs_dir: str) -> dict:
         "edges": edges,
     }
 
-
-def indicator_algorithms(jobs_dir: str) -> dict:
-    """指标算法分析：规则表里每个指标字段的「匹配条件 → 取值列 → 目标列」。"""
-    items: list[dict] = []
-    jobs: list[str] = []
-    for fn in sorted(os.listdir(jobs_dir)):
-        if not fn.endswith(".yaml"):
-            continue
-        path = os.path.join(jobs_dir, fn)
-        raw = _load(path)
-        if str(raw.get("kind") or "") != "indicator":
-            continue
-        try:
-            job = ind.load_indicator_job(path)
-            book = ind.parse_rules(job.rules_file, job.rules_sheet)
-        except Exception:
-            continue
-        jobs.append(job.name)
-        for m in book.modules:
-            for f in m.fields:
-                items.append({
-                    "job": job.name, "sheet": book.sheet, "form": m.form,
-                    "source_table": job.source_table, "target_table": m.target_table,
-                    "code": f.code, "name": f.name, "dtype": f.dtype,
-                    "match_field": f.match_field, "match_value": f.match_value,
-                    "value_col": f.value_col, "enabled": f.enabled,
-                    "row_no": f.row_no, "note": f.note,
-                })
-    return {"jobs": jobs, "items": items}

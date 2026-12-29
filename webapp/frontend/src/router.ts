@@ -21,7 +21,6 @@ export const router = createRouter({
         { path: 'connections', name: 'connections', meta: { title: '数据连接' }, component: () => import('@/views/Connections.vue') },
         { path: 'jobs', name: 'jobs', meta: { title: '作业' }, component: () => import('@/views/Jobs.vue') },
         { path: 'runs', name: 'runs', meta: { title: '运行记录' }, component: () => import('@/views/Runs.vue') },
-        { path: 'indicators', name: 'indicators', meta: { title: '指标开发' }, component: () => import('@/views/Indicators.vue') },
         { path: 'query', name: 'query', meta: { title: '数据查询' }, component: () => import('@/views/Query.vue') },
         { path: 'quality', name: 'quality', meta: { title: '数据质量' }, component: () => import('@/views/Quality.vue') },
         { path: 'std', name: 'std', meta: { title: '数据标准' }, component: () => import('@/views/Std.vue') },

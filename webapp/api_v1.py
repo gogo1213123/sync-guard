@@ -24,7 +24,6 @@ from syncguard import control
 from syncguard import dbprobe
 from syncguard import dialect as dg
 from syncguard import engine
-from syncguard import indicator as ind
 from syncguard import interface as iface
 from syncguard import jobstore
 from syncguard import localstore
@@ -88,7 +87,7 @@ def _load_cfg_any(path: str):
     """
     with open(path, "r", encoding="utf-8") as f:
         raw = yaml.safe_load(f) or {}
-    if "fields" in raw and str(raw.get("kind") or "") != "indicator":
+    if "fields" in raw:
         return mp.load_mapping(path).to_job()
     return load_job(path)
 
@@ -154,8 +153,7 @@ def _job_summary(path: str) -> dict:
         "id": os.path.splitext(os.path.basename(path))[0],
         "name": raw.get("name") or os.path.splitext(os.path.basename(path))[0],
         "description": raw.get("description") or "",
-        "type": ("indicator" if kind == "indicator" else
-                 "aggregate" if kind == "aggregate" else
+        "type": ("aggregate" if kind == "aggregate" else
                  "join" if kind == "join" else
                  ("mapping" if is_mapping else "sync")),
         "source_table": src.get("table"),
@@ -767,8 +765,8 @@ def _editable_job_raw(path: str):
     except Exception as e:
         return None, f"作业配置无法解析：{type(e).__name__}: {e}"
     kind = str(raw.get("kind") or "")
-    if "fields" in raw or kind in ("indicator", "aggregate", "join"):
-        return None, "只有同步作业可以编辑（映射 / 指标 / 聚合 / 融合作业请用对应页面或命令行）"
+    if "fields" in raw or kind in ("aggregate", "join"):
+        return None, "只有同步作业可以编辑（映射 / 聚合 / 融合作业请用对应页面或命令行）"
     return raw, ""
 
 
@@ -920,8 +918,6 @@ async def job_preflight(request: Request, name: str):
         return err(404, f"找不到作业：{name}")
     with open(path, "r", encoding="utf-8") as f:
         _raw = __import__("yaml").safe_load(f) or {}
-    if _raw.get("kind") == "indicator":
-        return err(422, "这是指标作业，请到「指标开发」页操作")
     if _raw.get("kind") == "aggregate":
         return {"job": name, "passed": True, "checks": [
             {"level": "PASS", "code": "AGG", "message": "聚合作业：无需预检，直接点「运行」"}]}
@@ -952,8 +948,6 @@ async def job_run(request: Request, name: str):
         return err(404, f"找不到作业：{name}")
     with open(path, "r", encoding="utf-8") as f:
         raw = __import__("yaml").safe_load(f) or {}
-    if raw.get("kind") == "indicator":
-        return err(422, "这是指标作业，请到「指标开发」页操作")
     if raw.get("kind") == "aggregate":
         try:
             from syncguard import aggregate as agg
@@ -1132,111 +1126,6 @@ async def run_reconcile(request: Request, batch_id: str, job: str | None = None)
         return err(502, f"{type(e).__name__}: {e}")
     return {"batch_id": batch_id, "passed": res["passed"],
             "layers": [{"layer": l["layer"], "status": l["status"]} for l in res.get("layers", [])]}
-
-# ---------------- 指标开发 ----------------
-def _indicator_job(name: str | None):
-    """按作业名找指标作业；不传就取用户作业目录下第一个 kind: indicator 的配置。"""
-    if name:
-        path = _job_file(name)
-        if not path:
-            return None, err(404, f"找不到作业：{name}")
-    else:
-        path = ""
-        for fn in sorted(os.listdir(JOBS_DIR)):
-            if not fn.endswith(".yaml"):
-                continue
-            p = os.path.join(JOBS_DIR, fn)
-            try:
-                with open(p, "r", encoding="utf-8") as f:
-                    raw = __import__("yaml").safe_load(f) or {}
-            except Exception:
-                continue
-            if raw.get("kind") == "indicator":
-                path = p
-                break
-        if not path:
-            return None, err(404, "没有指标作业（用户作业目录里 kind: indicator）")
-    try:
-        return ind.load_indicator_job(path), None
-    except ind.IndicatorError as e:
-        return None, err(422, str(e))
-
-
-@router.get("/indicators")
-async def list_indicators(request: Request, job: str | None = None):
-    sess, bad = _need(request)
-    if bad:
-        return bad
-    j, bad = _indicator_job(job)
-    if bad:
-        return bad
-    try:
-        return ind.list_modules(j)
-    except ind.IndicatorError as e:
-        return err(422, str(e))
-    except Exception as e:
-        return err(502, f"{type(e).__name__}: {e}")
-
-
-@router.get("/indicators/{form}")
-async def indicator_detail(request: Request, form: str, job: str | None = None):
-    sess, bad = _need(request)
-    if bad:
-        return bad
-    j, bad = _indicator_job(job)
-    if bad:
-        return bad
-    try:
-        return ind.module_detail(j, form)
-    except ind.IndicatorError as e:
-        return err(404, str(e))
-    except Exception as e:
-        return err(502, f"{type(e).__name__}: {e}")
-
-
-def _indicator_op(job_name, form, fn):
-    j, bad = _indicator_job(job_name)
-    if bad:
-        return bad
-    try:
-        return fn(j, form)
-    except ind.IndicatorError as e:
-        return err(404 if "没有表单" in str(e) else 422, str(e))
-    except Exception as e:
-        return err(502, f"{type(e).__name__}: {e}")
-
-
-@router.post("/indicators/{form}/scaffold")
-async def indicator_scaffold(request: Request, form: str, job: str | None = None):
-    sess, bad = _need(request, "operator")
-    if bad:
-        return bad
-    bad = _need_csrf(request)
-    if bad:
-        return bad
-    return _indicator_op(job, form, ind.do_scaffold)
-
-
-@router.post("/indicators/{form}/load")
-async def indicator_load(request: Request, form: str, job: str | None = None):
-    sess, bad = _need(request, "operator")
-    if bad:
-        return bad
-    bad = _need_csrf(request)
-    if bad:
-        return bad
-    return _indicator_op(job, form, ind.do_load)
-
-
-@router.post("/indicators/{form}/verify")
-async def indicator_verify(request: Request, form: str, job: str | None = None):
-    sess, bad = _need(request, "operator")
-    if bad:
-        return bad
-    bad = _need_csrf(request)
-    if bad:
-        return bad
-    return _indicator_op(job, form, ind.do_verify)
 
 # ---------------- 数据质量（架构图：数据管理 / 数据质量管理） ----------------
 def _sync_job_cfg(job: str | None):
@@ -1501,7 +1390,7 @@ def _mapping_job(name: str | None):
                     raw = __import__("yaml").safe_load(f) or {}
             except Exception:
                 continue
-            if "fields" in raw and raw.get("kind") != "indicator":
+            if "fields" in raw:
                 path = p
                 break
         if not path:
@@ -1905,18 +1794,6 @@ async def metadata_lineage(request: Request):
         return err(502, f"{type(e).__name__}: {e}")
 
 
-@router.get("/metadata/algorithms")
-async def metadata_algorithms(request: Request):
-    """指标算法分析：规则表里每个指标字段的匹配条件 → 取值列 → 目标列。"""
-    sess, bad = _need(request)
-    if bad:
-        return bad
-    try:
-        return lin.indicator_algorithms(JOBS_DIR)
-    except Exception as e:
-        return err(502, f"{type(e).__name__}: {e}")
-
-
 @router.get("/metadata/storage")
 async def metadata_storage(request: Request, job: str | None = None):
     """数据存储周期分析：数仓目录快照里的存储用量与相邻快照增量（仅 PostgreSQL）。"""
@@ -2033,7 +1910,7 @@ def _sched_jobs() -> list[dict]:
                 raw = __import__("yaml").safe_load(f) or {}
         except Exception:
             continue
-        if "fields" in raw or str(raw.get("kind") or "") == "indicator":
+        if "fields" in raw:
             continue
         out.append({"name": os.path.splitext(fn)[0],
                     "description": raw.get("description") or ""})

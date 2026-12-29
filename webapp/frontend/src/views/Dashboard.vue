@@ -254,7 +254,7 @@ const noticeType = computed<'warning' | 'error'>(() =>
 const availableJobs = computed(() =>
   jobs.value.filter((job: any) => {
     const type = String(job?.type || 'sync')
-    return type !== 'mapping' && type !== 'indicator' && type !== 'broken'
+    return type !== 'mapping' && type !== 'broken'
   })
 )
 

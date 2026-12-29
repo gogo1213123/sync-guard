@@ -20,7 +20,7 @@ import yaml
 
 from syncguard import dbprobe
 from syncguard.db import Db
-from syncguard.indicator import _sql_type
+from syncguard.sqltypes import sql_type as _sql_type
 
 HOWS = {"left", "inner"}
 

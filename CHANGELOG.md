@@ -1,5 +1,21 @@
 # Changelog
 
+## v3.0.0 — 2026-12-29
+
+删掉「指标开发」功能：`/app/indicators` 页面、`syncguard/indicator.py`、`/api/v1/indicators*`、`python -m syncguard indicator` 整条链路（规则表 xlsx → 三件套 → 装载 → 校验）不再保留；`/metadata/algorithms`（指标算法分析）与 `ctl_indicator` 一并移除。删页面 / 删接口属于不兼容改动，按 SemVer 主版本 +1 → 3.0.0。
+
+删除
+
+- 前端：`views/Indicators.vue` + 路由 `/indicators` + 「更多功能 → 数据开发 → 指标开发」入口 + 命令面板关键词；元数据页的「指标算法分析」tab；`labels.ts` / `domainNames.ts` 里的 indicator 词条；Dashboard / Jobs 的指标作业分支；Studio 的「指标」类型图例；Guide 的指标术语/任务
+- 后端：`syncguard/indicator.py` 整个模块；`webapp/api_v1.py` 的 `_indicator_job` / `_indicator_op` / `/indicators*` 5 个接口 / `/metadata/algorithms`；`cli.py` 的 `indicator` 子命令（以及 `init` / `gen` 的 indicator 分支）
+- 依赖清理：`lineage.py` 去掉指标血缘分支与 `indicator_algorithms`；`layers.py` 去掉 indicator 分支；`schema.py` 去掉 `ctl_indicator`；`taskq.py` / `api_tasks.py` 去掉指标作业分支；`simulator.generate_lab_report` 删掉
+- 新增 `syncguard/sqltypes.py`：`_sql_type`（原在 indicator.py 里）挪出来，聚合作业 / 融合作业继续用
+- 资源：删 `examples/jobs/indicator_demo.yaml`、`rules/demo_gcp_rules.xlsx`、`tools/make_demo_rules.py`、`tests/test_indicator.py`；`tests/test_api_v1.py` / `test_connref.py` 里指标相关用例/断言删除；README 删「指标开发」整节与演示命令
+
+测试
+
+- 全量 pytest：**250 passed / 2 skipped**；前端 typecheck + build 通过
+
 ## v2.1.0 — 2026-12-29
 
 调度页改用「执行时间（年-月-日 时:分）」日期时间选择器（不再要 cron 输入框）；开发工作台从「只看 DAG」改成能干活：节点可预检 / 初始化 / 运行、可按依赖顺序运行整个工作流，节点可拖动、树枝状连线、右键菜单（重命名工作流等），布局存 `SYNCGUARD_HOME/studio.json`。

@@ -97,12 +97,6 @@ const TABLE_META: Record<string, TableMeta> = {
     desc: '每条质量规则每批次一行，记录通过、警告或失败及命中行数',
     internal: true
   },
-  ctl_indicator: {
-    label: '指标构建状态',
-    layer: '内部表',
-    desc: '每个指标作业每个表单一行，记录生成、装载与校验状态',
-    internal: true
-  },
   ctl_catalog_snapshot: {
     label: '目录快照（表）',
     layer: '内部表',
@@ -172,10 +166,6 @@ const JOB_META: Record<string, JobEntry> = {
   dwa_dept_lab: {
     label: '科室检验汇总',
     desc: '中度汇总：在融合宽表上按科室汇总血常规指标（hgb 均值 / 最高 / 最低）'
-  },
-  indicator_demo: {
-    label: '检验指标构建',
-    desc: '指标开发演示：自造规则表 + 模拟检验数据，与真实病种无关'
   }
 }
 

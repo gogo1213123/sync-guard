@@ -550,77 +550,6 @@ def test_runs_reconcile_endpoint(client, make_job, monkeypatch):
     r = client.get(f"/api/v1/runs/{bid}?job=rec_api")
     assert len(r.json()["recon"]) == 4
 
-def _make_indicator_job(workdir, pg_src_dsn, pg_dst_dsn):
-    """临时指标作业：测试 schema 的 PG 源 / 目标 + 仓库里的演示规则表。"""
-    from syncguard.db import Db
-    from syncguard.simulator import generate_lab_report
-
-    jobs_dir = os.path.join(workdir, "jobs")
-    os.makedirs(jobs_dir, exist_ok=True)
-    src = Db(pg_src_dsn)
-    try:
-        generate_lab_report(src, "src_lab_report", 80, seed=3)
-    finally:
-        src.close()
-    cfg = {
-        "name": "ind_api",
-        "kind": "indicator",
-        "source": {"dsn": pg_src_dsn, "table": "src_lab_report",
-                   "entity_column": "empi", "time_column": "report_time"},
-        "target": {"dsn": pg_dst_dsn},
-        "rules": {"file": os.path.join(PROJECT, "rules", "demo_gcp_rules.xlsx"),
-                  "sheet": "演示病种"},
-        "key": ["vid", "jcsj"],
-        "run_dir": os.path.join(workdir, "runs"),
-    }
-    with open(os.path.join(jobs_dir, "ind_api.yaml"), "w",
-              encoding="utf-8", newline="\n") as f:
-        yaml.safe_dump(cfg, f, allow_unicode=True, sort_keys=False)
-    return "ind_api", jobs_dir
-
-
-def test_indicators_api_flow(client, monkeypatch, workdir, pg_src_dsn, pg_dst_dsn):
-    from webapp import api_v1
-    _login(client, "op_ind", "secret123", "operator")
-    name, jobs_dir = _make_indicator_job(workdir, pg_src_dsn, pg_dst_dsn)
-    monkeypatch.setattr(api_v1, "JOBS_DIR", jobs_dir)
-    h = {"X-CSRF-Token": _csrf(client)}
-
-    r = client.get(f"/api/v1/indicators?job={name}")
-    assert r.status_code == 200, r.text
-    body = r.json()
-    assert [i["form"] for i in body["items"]] == ["血常规", "血糖"]
-    assert body["items"][0]["status"] == "todo"
-
-    r = client.post(f"/api/v1/indicators/%E8%A1%80%E5%B8%B8%E8%A7%84/scaffold?job={name}", headers=h)
-    assert r.status_code == 200, r.text
-
-    r = client.post(f"/api/v1/indicators/%E8%A1%80%E5%B8%B8%E8%A7%84/load?job={name}", headers=h)
-    assert r.status_code == 200 and r.json()["rows"] > 0
-
-    r = client.post(f"/api/v1/indicators/%E8%A1%80%E5%B8%B8%E8%A7%84/verify?job={name}", headers=h)
-    assert r.status_code == 200 and r.json()["passed"] is True
-
-    r = client.get(f"/api/v1/indicators/%E8%A1%80%E5%B8%B8%E8%A7%84?job={name}")
-    d = r.json()
-    assert d["status"] == "verified"
-    assert len(d["fields"]) == 4
-    assert any(c["check"].startswith("非空率") for c in d["checks"])
-
-
-def test_indicators_requires_operator_for_writes(client, monkeypatch, workdir,
-                                                pg_src_dsn, pg_dst_dsn):
-    from webapp import api_v1
-    name, jobs_dir = _make_indicator_job(workdir, pg_src_dsn, pg_dst_dsn)
-    monkeypatch.setattr(api_v1, "JOBS_DIR", jobs_dir)
-    _login(client, "v_ind", "secret123", "viewer")
-    h = {"X-CSRF-Token": _csrf(client)}
-    r = client.post(f"/api/v1/indicators/%E8%A1%80%E5%B8%B8%E8%A7%84/load?job={name}", headers=h)
-    assert r.status_code == 403
-    assert client.get(f"/api/v1/indicators?job={name}").status_code == 200
-
-
-
 def test_query_rows_with_filters(client, pg_src_dsn, schema):
     _login(client)
     name, password = _make_query_conn(client, pg_src_dsn)
@@ -932,8 +861,8 @@ def test_mapping_api(client, monkeypatch, workdir, pg_src_dsn, pg_dst_dsn):
 
 
 
-def test_metadata_lineage_and_algorithms(client, monkeypatch):
-    """元数据：表级血缘（jobs 推导）+ 指标算法（规则表）。"""
+def test_metadata_lineage(client, monkeypatch):
+    """元数据：表级血缘（jobs 推导）。"""
     from webapp import api_v1
     # 血缘 / 分层只读示例作业目录 examples/jobs/*.yaml，不连接数据库，也不写演示 schema。
     monkeypatch.setattr(api_v1, "JOBS_DIR", os.path.join(PROJECT, "examples", "jobs"))
@@ -945,15 +874,7 @@ def test_metadata_lineage_and_algorithms(client, monkeypatch):
     assert any(e["from"] == "src_visit_diag" and e["to"] == "dwd_visit_diag"
                and e["kind"] == "sync" for e in edges)
     assert any(e["kind"] == "mapping" and e["to"] == "dwd_visit_diag_map" for e in edges)
-    assert any(e["kind"] == "indicator" and e["to"] == "crf_xuechanggui" for e in edges)
     assert any(n["table"] == "src_visit_diag" for n in body["nodes"])
-
-    r = client.get("/api/v1/metadata/algorithms")
-    assert r.status_code == 200, r.text
-    items = r.json()["items"]
-    hgb = [x for x in items if x["code"] == "hgb"]
-    assert hgb and hgb[0]["match_value"] == "血红蛋白测定" and hgb[0]["row_no"] == 2
-    assert any(x["code"] == "note" and x["enabled"] is False for x in items)
 
 
 def test_metadata_storage_pg_snapshots(client, monkeypatch, make_job, schema):
@@ -1010,7 +931,6 @@ def test_layers_api(client, monkeypatch):
     by = {x["layer"]: x for x in layers}
     assert layers[0]["layer"] == "信息子层"        # 与架构图一致：信息子层在最上
     assert layers[-1]["layer"] == "接口层"
-    assert "crf_xuechanggui" in by["信息子层"]["tables"]
     assert "dwd_visit_diag" in by["存储层"]["tables"]
     assert "dwd_visit_diag_map" in by["存储层"]["tables"]
     assert "src_visit_diag" in by["接口层"]["tables"]
@@ -1061,15 +981,11 @@ def test_schedules_api(client):
 
     _login(client, "op_sch", "secret123", "operator")
     h = {"X-CSRF-Token": _csrf(client)}
-    with open(os.path.join(api_v1.JOBS_DIR, "indicator_demo.yaml"), "w",
-              encoding="utf-8", newline="\n") as f:
-        yaml.safe_dump({"name": "indicator_demo", "kind": "indicator"},
-                       f, allow_unicode=True, sort_keys=False)
 
     r = client.get("/api/v1/schedules")
     assert r.status_code == 200, r.text
     names = [j["name"] for j in r.json()["jobs"]]
-    assert "api_default" in names and "indicator_demo" not in names
+    assert "api_default" in names
 
     r = client.post("/api/v1/schedules/api_default", json={"cron": "0 2 * * *"}, headers=h)
     assert r.status_code == 200, r.text
@@ -1480,7 +1396,7 @@ def test_job_detail_and_update(client, monkeypatch, workdir):
 
 
 def test_job_detail_and_update_non_sync_and_viewer(client, monkeypatch, workdir):
-    """映射 / 指标作业不能编辑；viewer 不能 PUT。"""
+    """映射作业不能编辑；viewer 不能 PUT。"""
     from webapp import api_tasks, api_v1
 
     jobs_dir = os.path.join(workdir, "ro_edit")

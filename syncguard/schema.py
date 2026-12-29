@@ -124,18 +124,6 @@ CONTROL_DDL = [
         captured_at TIMESTAMPTZ NOT NULL,
         PRIMARY KEY (batch_id, shard_no, table_name, key_json)
     )""",
-    """CREATE TABLE IF NOT EXISTS ctl_indicator (
-        job          TEXT NOT NULL,
-        form         TEXT NOT NULL,
-        disease      TEXT NOT NULL,
-        target_table TEXT NOT NULL,
-        field_count  INTEGER NOT NULL DEFAULT 0,
-        status       TEXT NOT NULL,
-        loaded_rows  INTEGER,
-        detail       TEXT,
-        updated_at   TIMESTAMPTZ NOT NULL,
-        PRIMARY KEY (job, form)
-    )""",
 ]
 # =====================================================================
 # 表与字段注释（PostgreSQL 原生 COMMENT ON）
@@ -240,20 +228,6 @@ CONTROL_COMMENTS = {
             "status": "该层结论：PASS / FAIL / WARN",
             "detail": "该层明细（JSON），含源端/目标端计数与差异样本",
             "checked_at": "对账执行时间（timestamptz）",
-        },
-    ),
-    "ctl_indicator": (
-        "指标开发状态表：每个指标作业每个表单一行（规则表 → 三件套 → 装载 → 校验）",
-        {
-            "job": "指标作业名，对应用户作业目录 jobs/*.yaml 里的 name（kind: indicator）",
-            "form": "表单（模块）名，来自规则表「表单」列",
-            "disease": "病种 = 规则表 sheet 名",
-            "target_table": "目标表名，例如 crf_xuechanggui",
-            "field_count": "启用的字段数（是否开发=是）",
-            "status": "状态：todo / scaffolded / loaded / verified / failed",
-            "loaded_rows": "装载进目标表的行数（未装载为空）",
-            "detail": "明细 JSON：校验结果 checks、三件套产物路径 artifacts",
-            "updated_at": "最近更新时间（timestamptz）",
         },
     ),
 }

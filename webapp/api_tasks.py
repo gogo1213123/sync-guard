@@ -83,8 +83,6 @@ async def run_job_async(request: Request, name: str):
             raw = yaml.safe_load(f) or {}
     except Exception as e:
         return err(422, f"作业配置无法解析：{type(e).__name__}: {e}")
-    if raw.get("kind") == "indicator":
-        return err(422, "这是指标作业，请到「指标开发」页操作")
     if "fields" in raw:
         return err(422, "这是映射规格，请用 map 命令执行（映射页在 v0.8 提供）")
     try:

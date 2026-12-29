@@ -24,13 +24,6 @@ pip install -r requirements.txt psycopg2-binary
 # 先按下方「主目标：PostgreSQL」建库 + sg_test schema，并配置 SYNCGUARD_PG_SRC / SYNCGUARD_PG_DST
 python -m pytest                                          # 全量测试（PostgreSQL）
 python -m syncguard demo --job examples/jobs/outpatient_diag_pg.yaml --rows 5000
-
-# 指标开发演示：规则表 xlsx → 三件套 → 装载 → 校验
-python -m syncguard gen --job examples/jobs/indicator_demo.yaml --rows 500
-python -m syncguard indicator --job examples/jobs/indicator_demo.yaml --do scan
-python -m syncguard indicator --job examples/jobs/indicator_demo.yaml --do scaffold --form 血常规
-python -m syncguard indicator --job examples/jobs/indicator_demo.yaml --do load --form 血常规
-python -m syncguard indicator --job examples/jobs/indicator_demo.yaml --do verify --form 血常规
 ```
 
 `demo` 会自己走完一条完整链路：生成 5000 行模拟数据 → 分片同步 → 人为崩溃 → 断点恢复
@@ -78,6 +71,7 @@ python -m syncguard indicator --job examples/jobs/indicator_demo.yaml --do verif
 | v1.11.0 | 收尾修复 | 内置报表改 PG 数据源；`aggregate` 支持 `null_label`（NULL 归入「未知」）；用户创建 201 / 校验错误统一 JSON；`/users` 路由守卫 |
 | v1.12.0 | 导航与首页改版 | 8 顶栏 → 5 工作域 + 管理员「系统管理」；常驻左栏 + 页内子标签；任务优先首页；`Ctrl+K` 页面搜索 + 最近访问；作业/运行/质量/调度/血缘中文化；目录与数据标准非属主 `42501` 权限修复 |
 | v1.13.0 | 聚焦核心流程 + 业务表名 | 主导航收敛为 4 项（首页 / 同步作业 / 数据资产 / 更多功能）；首页明确“选择作业 → 预检 → 运行 → 对账”四步；新增表/作业中文业务名映射与「业务表 / 内部表」切换；README 清理经历相关表述 |
+| v3.0.0 | 删掉指标开发 | 移除 `/app/indicators`、`syncguard/indicator.py`、`/api/v1/indicators*`、`cli indicator`、`ctl_indicator`、`/metadata/algorithms`（指标算法）与演示规则表；`_sql_type` 挪到 `sqltypes.py` 给聚合 / 融合用（不兼容 → 主版本 3.0.0） |
 | v2.1.0 | 调度改日期选择器 + 工作台能干活 | 调度页去掉 cron 输入框，改「执行时间（年-月-日 时:分）」选择器（内部换算 cron）；开发工作台：节点 预检/初始化/运行 + 按依赖「运行整个工作流」；节点可拖动、树枝状连线、右键菜单（重命名工作流等）；布局存 `SYNCGUARD_HOME/studio.json`（GET/PUT `/api/v1/studio`） |
 | v2.0.1 | 审查收口 | 标识符白名单下沉到配置层、500 不回显异常原文、登录限流与账号枚举防护、上传 / 队列容量上限；keyset 改复合游标（重复分片列不再丢行）、`single` 崩溃记账、批次完成校验、源端缩水熔断、`ctl_shard` 抢占 `RETURNING`、回滚前镜像异常上抛、`localstore` 跨进程文件锁 |
 | v1.14.0 | PostgreSQL-only | 彻底移除旧本地嵌入式库：数据层 / 查询 / 报表 / DDL / 方言 / 测试 / CI 统一 PostgreSQL；账号 / 调度 / 任务元数据改 JSON 文档；测试使用 `sg_test` 隔离 schema |
@@ -304,11 +298,10 @@ python run_web.py            # http://127.0.0.1:5000/app
 | 数据表 | `/app/catalog` | 业务表 / 内部表切换；中文业务名 + 分层 + 字段/注释覆盖/快照/结构变更 |
 | 数据质量 | `/app/quality` | 质量规则 + 校验结果（通过 / 警告 / 未通过） |
 | 开发工作台 | `/app/studio` | 工作流资源树 + 作业节点 DAG 画布 + 属性面板；节点可拖动（位置存 `SYNCGUARD_HOME/studio.json`）+ 树枝状连线；右键菜单：重命名工作流 / 预检 / 运行 / 初始化 / 查看运行记录 / 复制作业名 / 恢复自动位置…；左侧「工作流」空白处右键可**新建工作流**（节点右键加入/移出）；「运行整个工作流」按依赖顺序逐个跑（失败即停） |
-| 指标开发 | `/app/indicators` | 规则表 → 三件套 → 装载 → 校验，看模块状态 |
 | 字段映射 | `/app/mapping` | 拖拽设计器：左源字段 → 右目标字段（标准表 / 数据库表），自动匹配候选、主键、码值映射；校验 / DDL / 同步 |
 | 作业调度 | `/app/schedule` | 获取层 ETL 调度：cron 定时跑同步作业 + 调度记录 |
 | 任务队列 | `/app/tasks` | 异步作业列表 / 状态 / 实时日志；作业页「运行」走异步 |
-| 元数据 | `/app/metadata` | 血缘关系分析 / 指标算法分析 / 数据存储周期分析 |
+| 元数据 | `/app/metadata` | 血缘关系分析 / 数据存储周期分析 |
 | 数据分层 | `/app/layers` | 接口层 → 存储层 → 轻度 → 融合 → 中度 → 企业模型 → 信息子层 |
 | 数据标准 | `/app/std` | 国标码表 / 字段标准覆盖 / 码表校验 |
 | 安全管理 | `/app/security` | 字段分级分类（L1~L4）+ 脱敏样例 |
@@ -325,8 +318,8 @@ python run_web.py            # http://127.0.0.1:5000/app
 | ![](docs/screenshots/runs.png) | ![](docs/screenshots/connections.png) |
 | **数据表** | **数据质量** |
 | ![](docs/screenshots/catalog.png) | ![](docs/screenshots/quality.png) |
-| **开发工作台** | **指标开发** |
-| ![](docs/screenshots/studio.png) | ![](docs/screenshots/indicators.png) |
+| **开发工作台** | |
+| ![](docs/screenshots/studio.png) | |
 | **字段映射** | **作业调度** |
 | ![](docs/screenshots/mapping.png) | ![](docs/screenshots/schedule.png) |
 | **任务队列** | **元数据** |
@@ -358,35 +351,6 @@ python run_web.py            # http://127.0.0.1:5000/app
 - 条件过滤：`字段 运算符 值`（= / != / 包含 / > / >= / < / <= / 为空 / 不为空），多条件 AND；
   字段走元数据白名单、值走参数绑定
 - 支持 PostgreSQL / MySQL（驱动分别是 `psycopg2` / `pymysql`）
-
----
-
-## 指标开发（v0.8.0）
-
-把专病指标开发的流程搬进平台：**规则表 xlsx → 模块 → 三件套 → 装载 → 校验 → 看板**。
-规则表是演示用的自造表（`rules/demo_gcp_rules.xlsx`），与任何真实病种无关。
-
-```powershell
-# 1. 生成模拟检验报告（源表 src_lab_report）
-python -m syncguard gen --job examples/jobs/indicator_demo.yaml --rows 2000
-
-# 2. 读规则表 → 模块清单（落 ctl_indicator）
-python -m syncguard indicator --job examples/jobs/indicator_demo.yaml --do scan
-
-# 3. 生成三件套（探查 / 提取 / 方案）
-python -m syncguard indicator --job examples/jobs/indicator_demo.yaml --do scaffold --form 血常规
-
-# 4. 装载到 crf_<表单>；5. 校验（非空率 / 主键重复 / 行数对账）
-python -m syncguard indicator --job examples/jobs/indicator_demo.yaml --do load --form 血常规
-python -m syncguard indicator --job examples/jobs/indicator_demo.yaml --do verify --form 血常规
-python -m syncguard indicator --job examples/jobs/indicator_demo.yaml --do status
-```
-
-- 规则表列（演示契约）：`表单 | 目标表 | 字段编码 | 字段名称 | 字段类型 | 匹配字段 | 匹配值 | 取值列 | 是否开发 | 备注`
-  —— 每个字段带 Excel 行号，可追溯；`是否开发=否` 的字段只登记、不纳入提取
-- 只支持「匹配字段 = 某值 → 取某列」的**透视**模式（不做任意 SQL 表达式）
-- 状态机：`todo → scaffolded → loaded → verified | failed`（落 `ctl_indicator`）；界面在 `/app/indicators`
-- 三件套产物在 `runs/indicators/<病种>/<表单>/`（不入库）
 
 ---
 
@@ -596,16 +560,16 @@ PG 对账把整表读进内存（→ 服务端游标 + 按主键归并）。
 │  ├─ metrics.py         批次指标：墙钟耗时 / 吞吐 / 慢分片
 │  ├─ dialect.py         SQL 方言判定与能力声明（PostgreSQL / MySQL）
 │  ├─ mapping.py         字段映射 + 码值映射（规格校验 / DDL / 转换）
+│  ├─ sqltypes.py        数据类型 → SQL 类型（聚合 / 融合共用）
 │  ├─ stdtables.py       标准表目录（两份 Word 采集目录 → std_tables.json）+ 字段相似度自动匹配
 │  ├─ catalog.py         数仓目录：元数据扫描 / 快照 / 结构漂移
 │  ├─ spec.py            采集目录 DOCX -> 字段/主键 -> 建表 DDL + 链路骨架
-│  ├─ indicator.py       指标开发：规则表 xlsx -> 模块 -> 三件套 -> 装载 -> 校验
 │  ├─ aggregate.py       企业模型：主题聚合（group_by + count/sum/avg/min/max）
 │  ├─ join.py            融合中间层：两表等值关联成宽表（left/right + on + columns）
 │  ├─ taskq.py           异步任务队列：tasks.json + 日志文件 + 单 worker（/api/v1/tasks）
 │  ├─ report.py          BI 报表：reports/*.yaml 只读报表（白名单列 / 排序 / 限行）
 │  ├─ layers.py          数据分层：作业 layer 标注 -> 7 层（接口层 → … → 信息子层）
-│  ├─ lineage.py         元数据：表级血缘 + 指标算法清单
+│  ├─ lineage.py         元数据：表级血缘
 │  ├─ security.py        安全：字段分级分类（L1~L4）+ 脱敏样例
 │  ├─ interface.py       接口质量校验：源表体检（行数 / 主键 / 时间列 / 空值率）
 │  ├─ scheduler.py       获取层 ETL 调度：cron 定时跑作业（scheduler.json）
@@ -616,10 +580,7 @@ PG 对账把整表读进内存（→ 服务端游标 + 按主键归并）。
 │  ├─ outpatient_diag_pg.yaml    PostgreSQL 版作业配置（dsn 直连）
 │  ├─ dws_visit_dept_diag.yaml   轻度中间层（aggregate：科室 × 诊断）
 │  ├─ dwm_visit_lab.yaml         融合中间层（join：就诊诊断 ⋈ 血常规）
-│  ├─ dwa_dept_lab.yaml          中度中间层（aggregate：融合宽表按科室汇总）
-│  └─ indicator_demo.yaml        指标开发演示作业（kind: indicator）
-├─ rules/
-│  └─ demo_gcp_rules.xlsx        自造演示规则表（演示病种：血常规 / 血糖）
+│  └─ dwa_dept_lab.yaml          中度中间层（aggregate：融合宽表按科室汇总）
 ├─ tools/
 │  ├─ import_standard.py 标准码值导入器（CSV/XLSX → std_code_item，支持 dry-run）
 │  ├─ gen_warehouse.py   采集目录建仓器（DOCX → DDL / lineages.yaml）

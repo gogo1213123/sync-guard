@@ -151,7 +151,7 @@
             <el-button size="small" :disabled="!auth.canOperate || !!busy[cur.id] || flowRunning || !canInit(cur.type)"
                        :loading="busy[cur.id] === 'init'" @click="initJob(cur.id)">初始化</el-button>
           </div>
-          <div v-if="!canRun(cur.type)" class="jc-meta muted">这类作业不在工作台执行：映射去「字段映射」页、指标去「指标开发」页</div>
+          <div v-if="!canRun(cur.type)" class="jc-meta muted">这类作业不在工作台执行：请到「字段映射」页操作</div>
           <div class="insp-actions">
             <el-button size="small" @click="router.push('/jobs')">去「作业」页</el-button>
             <el-button size="small" @click="router.push({ path: '/runs', query: { job: cur.id } })">运行记录</el-button>
@@ -240,9 +240,9 @@ const VGAP = 64
 const PADX = 30
 const PADY = 26
 
-const JOB_TYPES = ['sync', 'mapping', 'join', 'indicator', 'aggregate']
-const TYPE_LABEL: Record<string, string> = { sync: '同步作业', mapping: '映射作业', join: '融合作业', indicator: '指标作业', aggregate: '聚合作业' }
-const TYPE_BADGE: Record<string, string> = { sync: '同步', mapping: '映射', join: '融合', indicator: '指标', aggregate: '聚合' }
+const JOB_TYPES = ['sync', 'mapping', 'join', 'aggregate']
+const TYPE_LABEL: Record<string, string> = { sync: '同步作业', mapping: '映射作业', join: '融合作业', aggregate: '聚合作业' }
+const TYPE_BADGE: Record<string, string> = { sync: '同步', mapping: '映射', join: '融合', aggregate: '聚合' }
 const FLOW_ALIAS: Record<string, string> = { src_visit_diag: '门诊诊断数据流', src_lab_report: '检验指标数据流' }
 
 const router = useRouter()
@@ -274,7 +274,7 @@ const menu = ref<{ open: boolean; x: number; y: number; kind: 'node' | 'flow' | 
 
 const legend = [
   { k: 'sync', t: '同步' }, { k: 'mapping', t: '映射' }, { k: 'join', t: '融合' },
-  { k: 'indicator', t: '指标' }, { k: 'aggregate', t: '聚合' }
+  { k: 'aggregate', t: '聚合' }
 ]
 
 /** 作业元数据：/jobs + 血缘边补全 (src/tgt 表) */
@@ -979,7 +979,6 @@ onMounted(load)
 .lg i.sync { background: var(--sg-grad-cyan); }
 .lg i.mapping { background: var(--sg-grad-amber); }
 .lg i.join { background: var(--sg-grad-rose); }
-.lg i.indicator { background: var(--sg-grad-accent); }
 .lg i.aggregate { background: var(--sg-grad-violet); }
 .vsep { width: 1px; height: 14px; background: var(--sg-line-strong); margin: 0 4px; }
 .zval { width: 38px; text-align: center; font-variant-numeric: tabular-nums; }
@@ -1002,7 +1001,6 @@ onMounted(load)
 .chip.sync { background: var(--sg-grad-cyan); }
 .chip.mapping { background: var(--sg-grad-amber); }
 .chip.join { background: var(--sg-grad-rose); }
-.chip.indicator { background: var(--sg-grad-accent); }
 .chip.aggregate { background: var(--sg-grad-violet); }
 .chip.big { width: 34px; height: 34px; font-size: 11.5px; border-radius: 8px; }
 .fbody { display: flex; flex-direction: column; min-width: 0; line-height: 1.25; }

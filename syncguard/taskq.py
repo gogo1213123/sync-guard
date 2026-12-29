@@ -247,8 +247,6 @@ def _run_job(job_name: str, jobs_dir: str, log) -> str:
     with open(path, "r", encoding="utf-8") as f:
         raw = yaml.safe_load(f) or {}
     kind = str(raw.get("kind") or "")
-    if kind == "indicator":
-        raise ValueError("这是指标作业，请到「指标开发」页操作")
     if "fields" in raw:
         raise ValueError("这是映射规格，不能进入异步作业队列")
     if kind == "aggregate":

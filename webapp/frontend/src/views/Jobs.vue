@@ -507,7 +507,7 @@ let columnsReq = 0
 let targetKeyReq = 0
 let editDetailReq = 0
 
-const TYPE_ORDER = ['sync', 'mapping', 'indicator', 'aggregate', 'join']
+const TYPE_ORDER = ['sync', 'mapping', 'aggregate', 'join']
 
 const typeFilters = computed(() => {
   const counts: Record<string, number> = {}
@@ -639,16 +639,12 @@ function jobFieldCount(row: any): number | string {
   return '—'
 }
 
-function isIndicatorNoTarget(row: any): boolean {
-  return jobType(row) === 'indicator' && !row?.target_table
-}
-
 function sourceBusinessLabel(row: any): string {
   return tableLabel(row?.source_table)
 }
 
 function targetBusinessLabel(row: any): string {
-  return isIndicatorNoTarget(row) ? '按规则表生成 CRF 表' : tableLabel(row?.target_table)
+  return tableLabel(row?.target_table)
 }
 
 function sourcePhysicalLabel(row: any): string {
@@ -656,7 +652,6 @@ function sourcePhysicalLabel(row: any): string {
 }
 
 function targetPhysicalLabel(row: any): string {
-  if (isIndicatorNoTarget(row)) return 'crf_*'
   return String(row?.target_table || '').trim() || '—'
 }
 
@@ -669,7 +664,7 @@ function connectionLabel(row: any): string {
 
 function isNonExecutable(row: any): boolean {
   const type = jobType(row)
-  return type === 'mapping' || type === 'indicator'
+  return type === 'mapping'
 }
 
 function isExecDisabled(row: any): boolean {
@@ -679,7 +674,6 @@ function isExecDisabled(row: any): boolean {
 function execDisabledReason(row: any): string {
   if (!auth.canOperate) return '只读账号不能执行'
   if (jobType(row) === 'mapping') return '字段映射不是执行型作业，请到「更多功能 → 字段映射」查看'
-  if (jobType(row) === 'indicator') return '指标作业请到「更多功能 → 指标开发」操作'
   return ''
 }
 
@@ -696,7 +690,6 @@ function editDisabledReason(row: any): string {
   if (!isEditableJob(row)) {
     const type = jobType(row)
     if (type === 'mapping') return '字段映射不支持在此编辑，请到「更多功能 → 字段映射」查看'
-    if (type === 'indicator') return '指标作业不支持在此编辑，请到「更多功能 → 指标开发」操作'
     return `${jobTypeLabel(type)}类型作业不是可编辑的同步作业`
   }
   return ''

@@ -3,7 +3,6 @@ export type SgTagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
 export const JOB_TYPE_LABELS: Record<string, string> = {
   sync: '数据同步',
   mapping: '字段映射',
-  indicator: '指标开发',
   aggregate: '主题聚合',
   join: '融合关联'
 }
@@ -17,8 +16,6 @@ export function jobTypeTagType(type?: string | null): SgTagType {
   switch (type) {
     case 'mapping':
       return 'warning'
-    case 'indicator':
-      return 'primary'
     case 'aggregate':
       return 'success'
     case 'join':

@@ -3,7 +3,7 @@
     <div class="page-head">
       <div>
         <h2>元数据管理</h2>
-        <div class="desc">血缘关系分析 / 指标算法分析 / 数据存储周期分析</div>
+        <div class="desc">血缘关系分析 / 数据存储周期分析</div>
       </div>
       <el-button :loading="loading" @click="reload">刷新</el-button>
     </div>
@@ -38,41 +38,6 @@
             </el-table-column>
           </el-table>
           <div v-else class="empty-tip">当前用户作业目录下还没有能推导出血缘的作业配置。</div>
-        </el-card>
-      </el-tab-pane>
-
-      <el-tab-pane label="指标算法分析" name="algo">
-        <el-card shadow="never">
-          <template #header>
-            <div class="card-head">
-              <b>指标算法（来自规则表）</b>
-              <span class="hint">{{ algo.items.length }} 个字段（启用 {{ algoEnabled }} 个）</span>
-            </div>
-          </template>
-          <el-table v-if="algo.items.length" :data="algo.items" size="small">
-            <el-table-column prop="form" label="表单" width="100" />
-            <el-table-column prop="code" label="字段编码" width="120">
-              <template #default="{ row }"><span class="mono">{{ row.code }}</span></template>
-            </el-table-column>
-            <el-table-column prop="name" label="名称" width="110" />
-            <el-table-column prop="dtype" label="类型" width="80" />
-            <el-table-column label="算法：匹配条件" min-width="220">
-              <template #default="{ row }"><span class="mono">{{ row.match_field }} = '{{ row.match_value }}'</span></template>
-            </el-table-column>
-            <el-table-column label="取值列" width="100">
-              <template #default="{ row }"><span class="mono">{{ row.value_col }}</span></template>
-            </el-table-column>
-            <el-table-column label="目标表" min-width="140">
-              <template #default="{ row }"><span class="mono">{{ row.target_table }}</span></template>
-            </el-table-column>
-            <el-table-column prop="row_no" label="规则行" width="70" />
-            <el-table-column label="开发" width="70">
-              <template #default="{ row }">
-                <el-tag size="small" :type="row.enabled ? 'success' : 'info'">{{ row.enabled ? '是' : '否' }}</el-tag>
-              </template>
-            </el-table-column>
-          </el-table>
-          <div v-else class="empty-tip">没有指标作业（kind: indicator 的配置）。</div>
         </el-card>
       </el-tab-pane>
 
@@ -130,8 +95,6 @@ const loading = ref(false)
 
 const lineage = ref<any>({ nodes: [], edges: [] })
 const lineageWarning = ref('')
-const algo = ref<any>({ jobs: [], items: [] })
-const algoEnabled = computed(() => (algo.value.items || []).filter((x: any) => x.enabled).length)
 
 const jobs = ref<any[]>([])
 const job = ref('')
@@ -156,7 +119,6 @@ const TableRef = defineComponent({
 function kindType(k: string) {
   if (k === 'sync') return 'success'
   if (k === 'mapping') return 'warning'
-  if (k === 'indicator') return ''
   return 'info'
 }
 
@@ -166,14 +128,6 @@ async function loadLineage() {
     lineage.value = await api<any>('/metadata/lineage')
   } catch (e: any) {
     lineageWarning.value = e.message
-  }
-}
-
-async function loadAlgo() {
-  try {
-    algo.value = await api<any>('/metadata/algorithms')
-  } catch (e: any) {
-    algo.value = { jobs: [], items: [] }
   }
 }
 
@@ -213,7 +167,7 @@ function onTab(name: string | number) {
 async function reload() {
   loading.value = true
   try {
-    await Promise.all([loadLineage(), loadAlgo()])
+    await loadLineage()
     if (job.value) await loadStorage()
   } finally {
     loading.value = false
@@ -221,7 +175,7 @@ async function reload() {
 }
 
 onMounted(async () => {
-  await Promise.all([loadLineage(), loadAlgo(), loadJobs()])
+  await Promise.all([loadLineage(), loadJobs()])
 })
 </script>
 
