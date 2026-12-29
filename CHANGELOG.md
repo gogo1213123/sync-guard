@@ -1,5 +1,21 @@
 # Changelog
 
+## v3.0.1 — 2026-12-29
+
+补审查里剩下的两条「高」：upsert 覆盖会改写 `_batch_id`（上一批「消失」）、回滚不核验后来批次归属（`conflicts` 恒 0）。加 `_first_batch_id`（首次写入批次，upsert 覆盖不改）+ 回滚按它核验。
+
+数据正确性
+
+- 技术列新增 `_first_batch_id`（首次写入这一行的批次）：`config.tech_cols` / `schema.target_ddl` / `mapping.ddl` / `load.build_writer`；upsert 的 `DO UPDATE SET` 显式排除 `_first_batch_id` —— `_batch_id` 仍是「最后一次写入的批次」，覆盖不再抹掉上一批的归属
+- 回滚 `conflicts` 真正生效：`_first_batch_id=本批 且 _batch_id≠本批`（本批创建、被更晚批次覆盖的行）也计入 `conflicts`，只统计不删 —— 以前这类行数不出来，`conflicts` 恒为 0
+- 对账 L2 详情加 `first_batch_rows`（本批首次写进来的行现在还剩多少）；status 口径不变（`_batch_id=本批` 的行数 vs 源端）
+- 老目标表兼容：`schema.ensure_first_batch_column()`（init_all / run 都会幂等调用）—— 缺 `_first_batch_id` 就 `ALTER TABLE ADD COLUMN` 并用 `_batch_id` 回填；非属主 → `dbprobe.DdlPermissionError` 的可照做提示
+- `_restore_one` 恢复旧镜像时若缺 `_first_batch_id` → 用行上的 `_batch_id` 顶上；`security.py` 技术列清单加 `_first_batch_id`
+
+测试
+
+- `tests/test_sync.py` 新增 5 条：upsert 后 `_first_batch_id`/`_batch_id` 语义、被覆盖后回滚报 conflicts、两批往返回滚、L2 `first_batch_rows`、老表补列回填；全量 **255 passed / 2 skipped**
+
 ## v3.0.0 — 2026-12-29
 
 删掉「指标开发」功能：`/app/indicators` 页面、`syncguard/indicator.py`、`/api/v1/indicators*`、`python -m syncguard indicator` 整条链路（规则表 xlsx → 三件套 → 装载 → 校验）不再保留；`/metadata/algorithms`（指标算法分析）与 `ctl_indicator` 一并移除。删页面 / 删接口属于不兼容改动，按 SemVer 主版本 +1 → 3.0.0。

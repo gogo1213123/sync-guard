@@ -1,6 +1,7 @@
 """源端 / 目标端表结构（演示用模拟数据，字段名不对应任何真实系统）。"""
 from __future__ import annotations
 
+from syncguard import dbprobe
 from syncguard.config import JobConfig
 
 BUSINESS_DDL = """
@@ -51,6 +52,7 @@ def target_ddl(cfg: JobConfig) -> list[str]:
     if cfg.tech_columns:
         tech = (
             ",\n    _batch_id   TEXT    NOT NULL,"
+            "\n    _first_batch_id TEXT,"
             "\n    _shard_no   INTEGER NOT NULL,"
             "\n    _row_hash   TEXT    NOT NULL,"
             "\n    _loaded_at  TIMESTAMPTZ NOT NULL"
@@ -148,6 +150,7 @@ BUSINESS_COMMENTS = {
 
 TECH_COMMENTS = {
     "_batch_id": "写入批次号：B+UTC时间+随机后缀，是批次查询、对账、回滚的依据",
+    "_first_batch_id": "首次写入批次号：这一行第一次由哪一批写进来（upsert 覆盖不改，回滚用它判断「本批创建的行是否已被更晚批次占用」）",
     "_shard_no": "分片序号：该批次内的第几个分片，与 _batch_id 一起定位残行",
     "_row_hash": "内容指纹：业务列按固定规则序列化后的 MD5，用于内容层对账",
     "_loaded_at": "写入时间：timestamptz，UTC 瞬间",
@@ -300,3 +303,27 @@ def apply_comments(db, mapping: dict) -> int:
             if _comment_or_skip(db, f"COMMENT ON COLUMN {table}.{col} IS {_lit(text)}"):
                 count += 1
     return count
+
+
+
+def has_first_batch_column(db, table: str) -> bool:
+    """v3.0.1：目标表有没有 _first_batch_id 列（升级前建的老表没有）。"""
+    return bool(db.scalar(
+        "SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass(?) "
+        "AND attname = '_first_batch_id' AND attnum > 0 AND NOT attisdropped", (table,)))
+
+
+def ensure_first_batch_column(db, table: str) -> None:
+    """v3.0.1：老目标表没有 _first_batch_id 时补列并回填 —— 老数据的 _batch_id 就是首次写入批次。"""
+    if has_first_batch_column(db, table):
+        return
+    try:
+        db.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS _first_batch_id TEXT")
+        db.execute(f"UPDATE {table} SET _first_batch_id = _batch_id WHERE _first_batch_id IS NULL")
+    except Exception as e:      # 42501 = 不是属主 → 和 dbprobe 一样给能照做的提示
+        if getattr(e, "pgcode", None) == "42501":
+            raise dbprobe.DdlPermissionError(
+                f"给表 {table} 补列 _first_batch_id 失败：当前账号不是它的属主。\n"
+                f"  让属主执行：ALTER TABLE {table} ADD COLUMN IF NOT EXISTS _first_batch_id TEXT;"
+                f" UPDATE {table} SET _first_batch_id = _batch_id WHERE _first_batch_id IS NULL;") from None
+        raise

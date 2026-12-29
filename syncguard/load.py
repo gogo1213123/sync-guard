@@ -79,7 +79,9 @@ def build_writer(cfg: JobConfig) -> Callable:
     prefix = f"INSERT INTO {cfg.target_table} ({', '.join(cols)})"
     suffix = ""
     if cfg.write_mode == "upsert":
-        updates = [c for c in cols if c not in cfg.key]
+        # v3.0.1：_first_batch_id 记「首次写入这一行的批次」，冲突覆盖时不能改（否则上一批的归属就"消失"了）。
+        # _batch_id 仍是「最后一次写入的批次」——对账 / 回滚 / 审计按它算「现在归谁」。
+        updates = [c for c in cols if c not in cfg.key and c != "_first_batch_id"]
         set_sql = ", ".join(f"{c}=excluded.{c}" for c in updates)
         suffix = f"ON CONFLICT ({', '.join(cfg.key)}) DO UPDATE SET {set_sql}"
     ncols = len(cols)
@@ -95,7 +97,8 @@ def build_writer(cfg: JobConfig) -> Callable:
         for r in rows:
             base = [r[c] for c in cfg.columns]
             if cfg.tech_columns:
-                payload.append(base + [batch_id, shard_no, row_hash(base), loaded_at])
+                # 列顺序 = cfg.tech_cols：_batch_id, _first_batch_id, _shard_no, _row_hash, _loaded_at
+                payload.append(base + [batch_id, batch_id, shard_no, row_hash(base), loaded_at])
             else:
                 payload.append(base)
         return db.bulk_write(prefix, suffix, ncols, payload)

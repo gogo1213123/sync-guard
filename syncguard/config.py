@@ -63,7 +63,10 @@ class JobConfig:
 
     @property
     def tech_cols(self) -> list[str]:
-        return ["_batch_id", "_shard_no", "_row_hash", "_loaded_at"] if self.tech_columns else []
+        # v3.0.1：_first_batch_id = 首次写入这一行的批次（upsert 覆盖不改）；_batch_id = 最后一次写入的批次。
+        # 顺序即 INSERT 的列顺序（与 schema.target_ddl / mapping.ddl 的列顺序一致）。
+        return (["_batch_id", "_first_batch_id", "_shard_no", "_row_hash", "_loaded_at"]
+                if self.tech_columns else [])
 
     @property
     def target_columns(self) -> list[str]:

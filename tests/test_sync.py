@@ -320,3 +320,84 @@ def test_rollback_twice_is_refused(make_job):
     engine.rollback(cfg, bid)
     with pytest.raises(RuntimeError):
         engine.rollback(cfg, bid)
+
+
+def test_upsert_keeps_first_batch_and_updates_last(make_job):
+    """v3.0.1：upsert 覆盖后 _batch_id 变最后写入的批次，_first_batch_id 仍是首次写入的那批。"""
+    cfg = make_job("first_batch", rows=100, shard_size=50)
+    _prepare(cfg, rows=100).close()
+    b1 = engine.run(cfg, log=_quiet)["batch_id"]
+    b2 = engine.run(cfg, log=_quiet)["batch_id"]
+
+    assert _count(cfg, "_batch_id=? AND _first_batch_id=?", (b2, b1)) == 100
+    assert _count(cfg, "_batch_id=?", (b1,)) == 0
+
+
+def test_rollback_reports_conflicts_after_later_batch_overwrote(make_job):
+    """v3.0.1：本批创建的行被更晚批次覆盖 → 回滚它要报 conflicts（只统计、不删别人数据）。"""
+    cfg = make_job("rb_conf", rows=100, shard_size=50)
+    _prepare(cfg, rows=100).close()
+    b1 = engine.run(cfg, log=_quiet)["batch_id"]
+    b2 = engine.run(cfg, log=_quiet)["batch_id"]
+
+    res = engine.rollback(cfg, b1)
+    assert res["deleted"] == 0
+    assert res["conflicts"] == 100
+    assert _count(cfg, "_batch_id=?", (b2,)) == 100      # b2 的数据没被破坏
+    assert _count(cfg) == 100
+
+
+def test_rollback_two_batches_roundtrip(make_job):
+    """v3.0.1：B1 → B2 覆盖 → 回滚 B2 回到 B1 的状态（_batch_id 还原成 B1）→ 再回滚 B1 全删。"""
+    cfg = make_job("rb_two", rows=100, shard_size=50)
+    _prepare(cfg, rows=100).close()
+    b1 = engine.run(cfg, log=_quiet)["batch_id"]
+    b2 = engine.run(cfg, log=_quiet)["batch_id"]
+
+    res2 = engine.rollback(cfg, b2)
+    assert res2 == {"deleted": 100, "restored": 100, "conflicts": 0}
+    assert _count(cfg, "_batch_id=?", (b1,)) == 100
+    assert _count(cfg, "_first_batch_id=?", (b1,)) == 100
+
+    res1 = engine.rollback(cfg, b1)
+    assert res1 == {"deleted": 100, "restored": 0, "conflicts": 0}
+    assert _count(cfg) == 0
+
+
+def test_reconcile_l2_reports_first_batch_rows(make_job):
+    """v3.0.1：L2 详情带 first_batch_rows（本批首次写进来的行现在还剩多少）。"""
+    cfg = make_job("rb_l2", rows=100, shard_size=50)
+    _prepare(cfg, rows=100).close()
+    b1 = engine.run(cfg, log=_quiet)["batch_id"]
+    engine.run(cfg, log=_quiet)                       # b2 覆盖全部
+
+    res = reconcile(cfg, batch_id=b1, write_report=False)
+    l2 = [x for x in res["layers"] if x["layer"] == "L2_rowcount"][0]
+    assert l2["status"] == "FAIL"                     # 本批行全被 b2 覆盖了
+    assert l2["detail"]["target_rows"] == 0
+    assert l2["detail"]["first_batch_rows"] == 100
+
+
+def test_init_all_backfills_first_batch_column_for_old_table(make_job):
+    """v3.0.1：升级前的老目标表（没有 _first_batch_id）→ init 补列并用 _batch_id 回填。"""
+    cfg = make_job("mig_first", rows=10, shard_size=5)
+    engine.init_all(cfg, force=True)
+    tgt = Db(cfg.target_dsn)
+    try:
+        tgt.execute(f"ALTER TABLE {cfg.target_table} DROP COLUMN _first_batch_id")
+        tgt.execute(
+            f"INSERT INTO {cfg.target_table} (row_id, visit_id, diag_seq, patient_key, dept_code, "
+            f"diag_code, diag_name, visit_time, doctor_hash, amount, "
+            f"_batch_id, _shard_no, _row_hash, _loaded_at) "
+            f"VALUES (1,'V1',1,'P1','D01','E11.900','2型糖尿病','2026-01-01 00:00:00',"
+            f"'deadbeef',1.0,'BOLD',1,'x','2026-01-01T00:00:00Z')")
+    finally:
+        tgt.close()
+
+    engine.init_all(cfg, force=False)                 # 应补列 + 回填
+
+    tgt = Db(cfg.target_dsn)
+    try:
+        assert tgt.scalar(f"SELECT _first_batch_id FROM {cfg.target_table} WHERE visit_id='V1'") == "BOLD"
+    finally:
+        tgt.close()

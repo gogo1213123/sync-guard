@@ -151,7 +151,8 @@ class MappingSpec:
         for f in self.fields:
             cols.append(f"    {f.target} {_SQL_TYPES[f.type]}" + (" NOT NULL" if f.not_null else ""))
         if tech_columns:
-            cols += ["    _batch_id TEXT NOT NULL", "    _shard_no INTEGER NOT NULL",
+            cols += ["    _batch_id TEXT NOT NULL", "    _first_batch_id TEXT",
+                     "    _shard_no INTEGER NOT NULL",
                      "    _row_hash TEXT NOT NULL", "    _loaded_at TIMESTAMPTZ NOT NULL"]
         stmts = ["CREATE TABLE IF NOT EXISTS " + self.target_table + " (\n" + ",\n".join(cols) + "\n)"]
         stmts.append(f"CREATE UNIQUE INDEX IF NOT EXISTS ux_{self.target_table}_bk "

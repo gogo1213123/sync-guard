@@ -21,6 +21,7 @@ from syncguard import control
 from syncguard.config import JobConfig
 from syncguard.db import Db
 from syncguard.load import row_hash
+from syncguard.schema import has_first_batch_column
 
 PASS, FAIL, WARN = "PASS", "FAIL", "WARN"
 
@@ -77,11 +78,13 @@ def reconcile(cfg: JobConfig, batch_id: str | None = None, write_report: bool = 
         got = tgt.scalar(f"SELECT COUNT(*) FROM {t} WHERE _batch_id=?", (batch_id,)) or 0
     else:
         got = tgt.scalar(f"SELECT COUNT(*) FROM {t}") or 0
-    layers.append({
-        "layer": "L2_rowcount", "status": PASS if exp == got else FAIL,
-        "detail": {"source_rows": exp, "target_rows": got, "diff": got - exp,
-                   "scope": "batch" if cfg.tech_columns else "whole_table(无批次列)"},
-    })
+    l2 = {"source_rows": exp, "target_rows": got, "diff": got - exp,
+          "scope": "batch" if cfg.tech_columns else "whole_table(无批次列)"}
+    if cfg.tech_columns and has_first_batch_column(tgt, t):
+        # v3.0.1：本批「首次写进来」的行现在还剩多少（被更晚批次覆盖 ≠ 没写进来）
+        l2["first_batch_rows"] = tgt.scalar(
+            f"SELECT COUNT(*) FROM {t} WHERE _first_batch_id=?", (batch_id,)) or 0
+    layers.append({"layer": "L2_rowcount", "status": PASS if exp == got else FAIL, "detail": l2})
 
     # ---------- L3 + L4：一次按主键归并（两侧都流式、有序） ----------
     m = _merge_compare(src, tgt, cfg, st, t, lo, hi)

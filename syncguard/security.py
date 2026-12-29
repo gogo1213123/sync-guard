@@ -28,7 +28,7 @@ RULES = [
      "L3", "个人信息", True),
     (("diag_name", "diagnosis", "diagnose"),
      "L3", "医疗诊断", True),
-    (("_batch_id", "_shard_no", "_row_hash", "_loaded_at", "row_id"),
+    (("_batch_id", "_first_batch_id", "_shard_no", "_row_hash", "_loaded_at", "row_id"),
      "L1", "技术列", False),
 ]
 DEFAULT = ("L2", "业务数据", False)

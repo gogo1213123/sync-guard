@@ -71,6 +71,7 @@ python -m syncguard demo --job examples/jobs/outpatient_diag_pg.yaml --rows 5000
 | v1.11.0 | 收尾修复 | 内置报表改 PG 数据源；`aggregate` 支持 `null_label`（NULL 归入「未知」）；用户创建 201 / 校验错误统一 JSON；`/users` 路由守卫 |
 | v1.12.0 | 导航与首页改版 | 8 顶栏 → 5 工作域 + 管理员「系统管理」；常驻左栏 + 页内子标签；任务优先首页；`Ctrl+K` 页面搜索 + 最近访问；作业/运行/质量/调度/血缘中文化；目录与数据标准非属主 `42501` 权限修复 |
 | v1.13.0 | 聚焦核心流程 + 业务表名 | 主导航收敛为 4 项（首页 / 同步作业 / 数据资产 / 更多功能）；首页明确“选择作业 → 预检 → 运行 → 对账”四步；新增表/作业中文业务名映射与「业务表 / 内部表」切换；README 清理经历相关表述 |
+| v3.0.1 | upsert 归属 + 回滚核验 | 加 `_first_batch_id`（首次写入批次，upsert 覆盖不改）；回滚 `conflicts` 能数出「本批创建后被更晚批次覆盖」的行（只统计不删）；L2 详情加 `first_batch_rows`；老目标表 init/run 时自动补列并用 `_batch_id` 回填 |
 | v3.0.0 | 删掉指标开发 | 移除 `/app/indicators`、`syncguard/indicator.py`、`/api/v1/indicators*`、`cli indicator`、`ctl_indicator`、`/metadata/algorithms`（指标算法）与演示规则表；`_sql_type` 挪到 `sqltypes.py` 给聚合 / 融合用（不兼容 → 主版本 3.0.0） |
 | v2.1.0 | 调度改日期选择器 + 工作台能干活 | 调度页去掉 cron 输入框，改「执行时间（年-月-日 时:分）」选择器（内部换算 cron）；开发工作台：节点 预检/初始化/运行 + 按依赖「运行整个工作流」；节点可拖动、树枝状连线、右键菜单（重命名工作流等）；布局存 `SYNCGUARD_HOME/studio.json`（GET/PUT `/api/v1/studio`） |
 | v2.0.1 | 审查收口 | 标识符白名单下沉到配置层、500 不回显异常原文、登录限流与账号枚举防护、上传 / 队列容量上限；keyset 改复合游标（重复分片列不再丢行）、`single` 崩溃记账、批次完成校验、源端缩水熔断、`ctl_shard` 抢占 `RETURNING`、回滚前镜像异常上抛、`localstore` 跨进程文件锁 |
@@ -239,8 +240,8 @@ T4  置分片 committed
 
 **2. 目标端每行带身份**
 
-`_batch_id`、`_shard_no`、`_row_hash`、`_loaded_at`。
-有了它，才能回答"这批数据是哪次跑出来的""按批次回滚要删哪些行"。
+`_batch_id`（最后一次写入的批次）、`_first_batch_id`（首次写入的批次，upsert 覆盖不改）、`_shard_no`、`_row_hash`、`_loaded_at`。
+有了它，才能回答"这批数据是哪次跑出来的""这批创建的行现在归谁""按批次回滚要删哪些行"。
 
 **3. 两种恢复策略（按写模式区分）**
 
@@ -518,8 +519,6 @@ target:
 | 生成表 NOT NULL 占 85% | 文档把「必填」当硬约束；ODS 直灌脏数据会大面积入库失败 | 加 `--relax` 后置校验 |
 | 生成表无技术列、无二级索引 | 文档不描述 `_batch_id` / `_loaded_at`，也不描述查询模式 | 加 `--tech-cols` / `--indexes` |
 | MySQL DDL 未在实例上验证 | 方言层尚未接 MySQL，只做了语法生成 | 接入 MySQL 后统一回归 |
-| upsert 冲突仍改写 `_batch_id` | 改它要同时动对账 / 回滚 / 审计口径（需 `_first_batch_id`） | 下个版本随前镜像保留期一起做 |
-| 回滚不校验后来批次的归属 | 要按主键逐行比对 `_batch_id`，和上一条同一个根 | 与 `_first_batch_id` 一起做 |
 | 同作业没有单实例锁 | 分片级互斥靠 `FOR UPDATE SKIP LOCKED`，整作业级没有 | 加 `pg_try_advisory_lock(job)` + 部分唯一索引 |
 | 调度错过窗口不补跑、无 TZ | 长任务跨过下一次触发时中间窗口会丢 | 记 `skipped` 并从上次计划时间推进 |
 

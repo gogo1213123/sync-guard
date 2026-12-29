@@ -23,7 +23,8 @@ from syncguard.config import JobConfig
 from syncguard.db import Db
 from syncguard.extract import iter_rows, plan_shards
 from syncguard.load import build_writer, row_hash
-from syncguard.schema import (apply_comments, source_comment_map, source_ddl,
+from syncguard.schema import (apply_comments, ensure_first_batch_column,
+                               has_first_batch_column, source_comment_map, source_ddl,
                                target_comment_map, target_ddl)
 
 
@@ -68,6 +69,8 @@ def init_all(cfg: JobConfig, force: bool = False, create_source: bool = True) ->
         if create_source:                  # 映射作业里源表是既有表，不能按演示结构去建
             notes += dbprobe.apply_ddl(src, source_ddl(cfg.source_table))
         notes += dbprobe.apply_ddl(tgt, target_ddl(cfg))
+        if cfg.tech_columns:
+            ensure_first_batch_column(tgt, cfg.target_table)   # v3.0.1：老表补 _first_batch_id + 回填
         control.ensure_control(tgt)
         dbprobe.raise_if_denied(notes)     # 缺对象又没权限 → 告诉人「属主是谁 / 让谁跑哪条 SQL」
         if create_source:
@@ -183,6 +186,8 @@ def _run_impl(cfg: JobConfig, batch_id: str, fault: str | None = None,
     src = Db(cfg.source_dsn)
     tgt = Db(cfg.target_dsn)
     control.ensure_control(tgt)
+    if cfg.tech_columns:
+        ensure_first_batch_column(tgt, cfg.target_table)       # v3.0.1：老表补 _first_batch_id（幂等）
     writer = build_writer(cfg)
     stats = {"batch_id": batch_id, "read": 0, "written": 0, "skipped_shards": 0,
              "recovered_rows": 0, "shards": 0, "worker": worker}
@@ -429,6 +434,13 @@ def rollback(cfg: JobConfig, batch_id: str, dry_run: bool = False) -> dict:
         else:
             conflicts += 1
 
+    # v3.0.1：本批创建（_first_batch_id=本批）、后来又被更晚批次覆盖掉的行 —— 以前看不出来，
+    # conflicts 恒为 0。现在把「本批创建但当前归属已是别的批次」的行也计进 conflicts（只统计、不删）。
+    if cfg.tech_columns and has_first_batch_column(tgt, t):
+        conflicts += tgt.scalar(
+            f"SELECT COUNT(*) FROM {t} WHERE _first_batch_id=? AND _batch_id<>?",
+            (batch_id, batch_id)) or 0
+
     if dry_run:
         return {"deleted": owned, "restored": len(plan), "conflicts": conflicts}
 
@@ -481,6 +493,9 @@ def _restore_one(tgt: Db, cfg: JobConfig, img: dict) -> None:
     # 恢复时重算指纹：JSON 往返会改变数值表示（123.40 与 123.4）
     if "_row_hash" in row:
         row["_row_hash"] = row_hash([row.get(c) for c in cfg.columns])
+    # v3.0.1：升级前的旧镜像里没有 _first_batch_id → 用行上的 _batch_id 顶上（那时它就是首次批次）
+    if cfg.tech_columns and not row.get("_first_batch_id"):
+        row["_first_batch_id"] = row.get("_batch_id") or ""
     cols = [c for c in cfg.target_columns if c in row]
     marks = ", ".join(["?"] * len(cols))
     tgt.execute(
