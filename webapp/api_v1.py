@@ -973,6 +973,8 @@ async def job_run(request: Request, name: str):
         stats = engine.run(cfg, log=lambda *a, **k: None)
     except engine.EmptySource as e:
         return err(409, f"源端为空，已熔断：{e}")
+    except engine.JobBusy as e:
+        return err(409, str(e))
     except dbprobe.DdlPermissionError as e:
         return err(409, str(e))
     except Exception as e:
@@ -1511,6 +1513,8 @@ async def mapping_sync(request: Request, job: str | None = None, reset: int = 0)
         spec.miss.clear()
         stats = engine.run(cfg, log=lambda *a, **k: None)
         res = rc.reconcile(cfg, batch_id=stats.get("batch_id"))
+    except engine.JobBusy as e:
+        return err(409, str(e))
     except dbprobe.DdlPermissionError as e:
         return err(409, str(e))
     except Exception as e:

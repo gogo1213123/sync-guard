@@ -13,6 +13,7 @@
 """
 from __future__ import annotations
 
+import contextlib
 import datetime as _dt
 import json
 import os
@@ -34,6 +35,10 @@ class EmptySource(RuntimeError):
 
 class InjectedCrash(RuntimeError):
     pass
+
+
+class JobBusy(RuntimeError):
+    """同一作业已有批次在运行（v3.0.2 单实例锁）。"""
 
 
 def utc_now() -> str:
@@ -157,26 +162,70 @@ def _mark_batch_failed(cfg: JobConfig, batch_id: str, exc: BaseException) -> Non
         pass
 
 
+@contextlib.contextmanager
+def job_lock(cfg: JobConfig):
+    """整作业单实例锁（v3.0.2）：同一作业同一时间只允许一个批次在跑。
+
+    为什么要有：分片级互斥（claim_shard 的 FOR UPDATE SKIP LOCKED）只保证「同一批次的多个 worker
+    不抢同一分片」；两批同时跑同一个作业谁也拦不住 —— 会互相覆盖写同一张目标表，而对账 L3/L4 用
+    全表口径，照样 PASS。这里用 PG 的会话级 advisory lock（跨进程 / 跨客户端都生效）拦一道：
+    拿不到锁直接抛 JobBusy，连批次都不建。锁挂在一条独立连接上，run 结束（含异常）就释放。
+    """
+    tgt = Db(cfg.target_dsn)
+    key = f"syncguard:{cfg.name}"
+    try:
+        got = tgt.scalar("SELECT pg_try_advisory_lock(hashtext(?))", (key,))
+    except Exception:
+        tgt.close()
+        raise
+    if not got:
+        who = ""
+        try:
+            who = tgt.scalar(
+                "SELECT batch_id FROM ctl_batch WHERE job=? AND status='running' "
+                "ORDER BY started_at DESC LIMIT 1", (cfg.name,)) or ""
+        except Exception:
+            who = ""
+        tgt.close()
+        hint = f"（批次 {who}）" if who else ""
+        raise JobBusy(f"同一作业已有批次在运行{hint}：{cfg.name}。等它跑完再运行，或先处理那个批次")
+    try:
+        yield
+    finally:
+        try:
+            tgt.scalar("SELECT pg_advisory_unlock(hashtext(?))", (key,))
+        except Exception:
+            pass
+        tgt.close()
+
+
 def run(cfg: JobConfig, batch_id: str | None = None, fault: str | None = None,
         fault_shard: int = 0, log=print, page_hook=None, worker: str | None = None) -> dict:
     """执行同步（入口）：异常时把批次落到 failed；注入崩溃（InjectedCrash）除外 ——
-    那是「进程被 kill -9」的模拟，批次保持 running 留给恢复实验。"""
-    if worker is None:
-        # 单进程：负责建批次 / 恢复时重置残片
-        batch_id = prepare_batch(cfg, batch_id, log)
-    elif not batch_id:
-        # 多进程：父进程已经 prepare 过；worker 若再 prepare，会把别的 worker
-        # 刚抢占的 running 分片重置回 pending（并发安全 bug）
-        raise RuntimeError("多进程模式必须先由父进程 prepare_batch，再传入 batch_id")
-    try:
+    那是「进程被 kill -9」的模拟，批次保持 running 留给恢复实验。
+
+    v3.0.2：worker=None（单进程 / 协调者）先拿整作业单实例锁（job_lock），拿不到抛 JobBusy；
+    多进程的 worker 不拿锁（锁在父进程那个会话上）。
+    """
+    if worker is not None:
+        if not batch_id:
+            # 多进程：父进程已经 prepare 过；worker 若再 prepare，会把别的 worker
+            # 刚抢占的 running 分片重置回 pending（并发安全 bug）
+            raise RuntimeError("多进程模式必须先由父进程 prepare_batch，再传入 batch_id")
         return _run_impl(cfg, batch_id, fault=fault, fault_shard=fault_shard,
                          log=log, page_hook=page_hook, worker=worker)
-    except InjectedCrash:
-        raise
-    except BaseException as e:  # noqa: BLE001 - 收尾后原样抛出
-        if worker is None:
+
+    with job_lock(cfg):
+        # 单进程：负责建批次 / 恢复时重置残片
+        batch_id = prepare_batch(cfg, batch_id, log)
+        try:
+            return _run_impl(cfg, batch_id, fault=fault, fault_shard=fault_shard,
+                             log=log, page_hook=page_hook, worker=worker)
+        except InjectedCrash:
+            raise
+        except BaseException as e:  # noqa: BLE001 - 收尾后原样抛出
             _mark_batch_failed(cfg, batch_id, e)
-        raise
+            raise
 
 
 def _run_impl(cfg: JobConfig, batch_id: str, fault: str | None = None,
@@ -304,9 +353,17 @@ def _process_shard(src: Db, tgt: Db, cfg: JobConfig, writer, sh: dict,
 
 
 def run_parallel(cfg: JobConfig, workers: int = 2, batch_id: str | None = None, log=print) -> dict:
-    """多进程跑同一批次：每个子进程用 claim_shard 抢占 pending 分片。"""
+    """多进程跑同一批次：每个子进程用 claim_shard 抢占 pending 分片。
+
+    v3.0.2：整作业单实例锁在父进程拿（job_lock）；worker 子进程各是独立会话、不重复拿锁。
+    """
     if cfg.commit_mode == "single":
         raise RuntimeError("commit.mode=single 不支持多进程")
+    with job_lock(cfg):
+        return _run_parallel_locked(cfg, workers, batch_id, log)
+
+
+def _run_parallel_locked(cfg: JobConfig, workers: int, batch_id: str | None, log) -> dict:
     import multiprocessing as mp
 
     batch_id = prepare_batch(cfg, batch_id, log)

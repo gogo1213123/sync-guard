@@ -709,6 +709,9 @@ def main(argv=None) -> int:
     except dbprobe.DdlPermissionError as e:
         print(f"数据库权限不足：{e}")
         return 3
+    except engine.JobBusy as e:
+        print(f"作业正在运行：{e}")
+        return 4
 
 
 if __name__ == "__main__":

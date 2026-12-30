@@ -401,3 +401,52 @@ def test_init_all_backfills_first_batch_column_for_old_table(make_job):
         assert tgt.scalar(f"SELECT _first_batch_id FROM {cfg.target_table} WHERE visit_id='V1'") == "BOLD"
     finally:
         tgt.close()
+
+
+def test_job_lock_blocks_second_run(make_job):
+    """v3.0.2：同一作业单实例锁 —— 锁被占时 run 抛 JobBusy，不建批次。"""
+    cfg = make_job("lock_one", rows=20, shard_size=10)
+    _prepare(cfg, rows=20).close()
+
+    other = Db(cfg.target_dsn)
+    try:
+        assert other.scalar("SELECT pg_try_advisory_lock(hashtext(?))",
+                            (f"syncguard:{cfg.name}",)) is True
+        with pytest.raises(engine.JobBusy):
+            engine.run(cfg, log=_quiet)
+        assert control.latest_batch(other, cfg.name) is None      # 没建批次
+    finally:
+        other.execute("SELECT pg_advisory_unlock(hashtext(?))", (f"syncguard:{cfg.name}",))
+        other.close()
+
+    stats = engine.run(cfg, log=_quiet)                           # 锁释放后正常
+    assert stats["written"] == 20
+
+
+def test_job_lock_released_after_run(make_job):
+    """v3.0.2：run 结束（含异常）要把锁放掉，下一次运行 / 别的连接能拿到。"""
+    cfg = make_job("lock_two", rows=10, shard_size=5)
+    _prepare(cfg, rows=10).close()
+    engine.run(cfg, log=_quiet)
+
+    other = Db(cfg.target_dsn)
+    try:
+        assert other.scalar("SELECT pg_try_advisory_lock(hashtext(?))",
+                            (f"syncguard:{cfg.name}",)) is True
+        other.execute("SELECT pg_advisory_unlock(hashtext(?))", (f"syncguard:{cfg.name}",))
+    finally:
+        other.close()
+
+
+def test_job_lock_blocks_run_parallel_too(make_job):
+    """v3.0.2：run_parallel 也走同一把锁（父进程拿）。"""
+    cfg = make_job("lock_par", rows=20, shard_size=10)
+    _prepare(cfg, rows=20).close()
+    other = Db(cfg.target_dsn)
+    try:
+        other.scalar("SELECT pg_try_advisory_lock(hashtext(?))", (f"syncguard:{cfg.name}",))
+        with pytest.raises(engine.JobBusy):
+            engine.run_parallel(cfg, workers=2, log=_quiet)
+    finally:
+        other.execute("SELECT pg_advisory_unlock(hashtext(?))", (f"syncguard:{cfg.name}",))
+        other.close()

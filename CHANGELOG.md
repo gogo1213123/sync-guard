@@ -1,5 +1,20 @@
 # Changelog
 
+## v3.0.2 — 2026-12-30
+
+补审查里最后一条和「数据正确性」相关的中级缺口：同一作业没有单实例锁 —— 两批同时跑同一个作业会互相覆盖写同一张目标表，而对账 L3/L4 用全表口径照样 PASS。
+
+数据正确性
+
+- 新增 `engine.job_lock()`：`pg_try_advisory_lock(hashtext('syncguard:' || job))` 会话级 advisory lock（跨进程 / 跨客户端都生效）—— `run()`（worker=None）与 `run_parallel()` 的父进程先拿锁；拿不到抛 `JobBusy`「同一作业已有批次在运行（批次 xxx）：<job>」，连批次都不建；`finally` 里 `pg_advisory_unlock` + 关连接（崩溃 / hard-exit 时 PG 会随会话断开放锁）
+- 多进程的 worker 子进程不重复拿锁（各是独立会话；锁在父进程那个会话上）
+- API：`POST /jobs/{name}/run`、`POST /mapping/sync` 遇到 `JobBusy` → 409 + 文案；CLI 退出码 4；`run-async` / 调度的任务里同样会以 failed + 该文案收尾
+- 说明：没加 `ctl_batch` 的部分唯一索引（`(job) WHERE status='running'`）—— 老库里若已有多条 running 记录（历史崩溃没落 failed 的）会让 `CREATE UNIQUE INDEX` 建不起来；advisory lock 本身已经是跨会话 / 跨进程的全局锁，够用
+
+测试
+
+- `tests/test_sync.py` 新增 3 条：锁被占时 `run` 抛 `JobBusy` 且不建批次、run 结束释放锁、`run_parallel` 也受同一把锁；全量 **258 passed / 2 skipped**
+
 ## v3.0.1 — 2026-12-29
 
 补审查里剩下的两条「高」：upsert 覆盖会改写 `_batch_id`（上一批「消失」）、回滚不核验后来批次归属（`conflicts` 恒 0）。加 `_first_batch_id`（首次写入批次，upsert 覆盖不改）+ 回滚按它核验。

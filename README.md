@@ -71,6 +71,7 @@ python -m syncguard demo --job examples/jobs/outpatient_diag_pg.yaml --rows 5000
 | v1.11.0 | 收尾修复 | 内置报表改 PG 数据源；`aggregate` 支持 `null_label`（NULL 归入「未知」）；用户创建 201 / 校验错误统一 JSON；`/users` 路由守卫 |
 | v1.12.0 | 导航与首页改版 | 8 顶栏 → 5 工作域 + 管理员「系统管理」；常驻左栏 + 页内子标签；任务优先首页；`Ctrl+K` 页面搜索 + 最近访问；作业/运行/质量/调度/血缘中文化；目录与数据标准非属主 `42501` 权限修复 |
 | v1.13.0 | 聚焦核心流程 + 业务表名 | 主导航收敛为 4 项（首页 / 同步作业 / 数据资产 / 更多功能）；首页明确“选择作业 → 预检 → 运行 → 对账”四步；新增表/作业中文业务名映射与「业务表 / 内部表」切换；README 清理经历相关表述 |
+| v3.0.2 | 同作业单实例锁 | `engine.job_lock()`：`pg_try_advisory_lock(hashtext('syncguard:'||job))` —— 同一作业同时只允许一个批次（`run` / `run_parallel` 父进程拿，worker 不重复拿）；拿不到抛 `JobBusy`（API 409 / CLI 4），不建批次 |
 | v3.0.1 | upsert 归属 + 回滚核验 | 加 `_first_batch_id`（首次写入批次，upsert 覆盖不改）；回滚 `conflicts` 能数出「本批创建后被更晚批次覆盖」的行（只统计不删）；L2 详情加 `first_batch_rows`；老目标表 init/run 时自动补列并用 `_batch_id` 回填 |
 | v3.0.0 | 删掉指标开发 | 移除 `/app/indicators`、`syncguard/indicator.py`、`/api/v1/indicators*`、`cli indicator`、`ctl_indicator`、`/metadata/algorithms`（指标算法）与演示规则表；`_sql_type` 挪到 `sqltypes.py` 给聚合 / 融合用（不兼容 → 主版本 3.0.0） |
 | v2.1.0 | 调度改日期选择器 + 工作台能干活 | 调度页去掉 cron 输入框，改「执行时间（年-月-日 时:分）」选择器（内部换算 cron）；开发工作台：节点 预检/初始化/运行 + 按依赖「运行整个工作流」；节点可拖动、树枝状连线、右键菜单（重命名工作流等）；布局存 `SYNCGUARD_HOME/studio.json`（GET/PUT `/api/v1/studio`） |
@@ -519,7 +520,6 @@ target:
 | 生成表 NOT NULL 占 85% | 文档把「必填」当硬约束；ODS 直灌脏数据会大面积入库失败 | 加 `--relax` 后置校验 |
 | 生成表无技术列、无二级索引 | 文档不描述 `_batch_id` / `_loaded_at`，也不描述查询模式 | 加 `--tech-cols` / `--indexes` |
 | MySQL DDL 未在实例上验证 | 方言层尚未接 MySQL，只做了语法生成 | 接入 MySQL 后统一回归 |
-| 同作业没有单实例锁 | 分片级互斥靠 `FOR UPDATE SKIP LOCKED`，整作业级没有 | 加 `pg_try_advisory_lock(job)` + 部分唯一索引 |
 | 调度错过窗口不补跑、无 TZ | 长任务跨过下一次触发时中间窗口会丢 | 记 `skipped` 并从上次计划时间推进 |
 
 **v0.2 修掉的三条**：UPSERT 改写批次归属（→ 前镜像 + 回滚还原）、只支持单进程（→ `run --workers N`）、
