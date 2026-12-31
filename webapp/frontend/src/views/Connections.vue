@@ -7,8 +7,8 @@
       </div>
       <div>
         <el-button @click="load" :loading="loading">刷新</el-button>
-        <el-tooltip :disabled="auth.isAdmin" content="需要管理员权限">
-          <span><el-button type="primary" :disabled="!auth.isAdmin" @click="openWizard">新建连接</el-button></span>
+        <el-tooltip :disabled="auth.canOperate" content="需要操作员及以上权限">
+          <span><el-button type="primary" :disabled="!auth.canOperate" @click="openWizard">新建连接</el-button></span>
         </el-tooltip>
       </div>
     </div>
@@ -44,9 +44,9 @@
             <el-tooltip :disabled="auth.canOperate" content="只读账号不能测试连接">
               <span><el-button size="small" :disabled="!auth.canOperate" @click="openTest(row)">测试</el-button></span>
             </el-tooltip>
-            <el-tooltip :disabled="auth.isAdmin && row.store !== 'repo'"
-                        :content="row.store === 'repo' ? '仓库内 demo 档案只读，要删请编辑 connections.yaml' : '需要管理员权限'">
-              <span><el-button size="small" type="danger" plain :disabled="!auth.isAdmin || row.store === 'repo'" @click="remove(row)">删除</el-button></span>
+            <el-tooltip :disabled="auth.canOperate && row.store !== 'repo'"
+                        :content="row.store === 'repo' ? '仓库内 demo 档案只读，要删请编辑 connections.yaml' : '需要操作员及以上权限'">
+              <span><el-button size="small" type="danger" plain :disabled="!auth.canOperate || row.store === 'repo'" @click="remove(row)">删除</el-button></span>
             </el-tooltip>
           </template>
         </el-table-column>
@@ -113,7 +113,7 @@
           <el-form-item label="备注">
             <el-input v-model="form.note" />
           </el-form-item>
-          <el-form-item label="可见性">
+          <el-form-item v-if="auth.isAdmin" label="可见性">
             <el-checkbox v-model="form.adminOnly">仅管理员可见（测试库）</el-checkbox>
             <span class="muted small" style="margin-left:8px">勾上后其他账号看不到这个连接</span>
           </el-form-item>

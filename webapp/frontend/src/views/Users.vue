@@ -90,6 +90,7 @@
           <el-select v-model="createForm.role" style="width: 100%">
             <el-option v-for="r in roleOptions" :key="r.value" :label="r.label" :value="r.value" />
           </el-select>
+          <div class="role-hint muted small">{{ roleDesc(createForm.role) }}</div>
         </el-form-item>
       </el-form>
       <template #footer>
@@ -114,6 +115,7 @@
           <el-select v-model="newRole" style="width: 100%">
             <el-option v-for="r in roleOptions" :key="r.value" :label="r.label" :value="r.value" />
           </el-select>
+          <div class="role-hint muted small">{{ roleDesc(newRole) }}</div>
         </el-form-item>
       </el-form>
       <template #footer>
@@ -183,10 +185,10 @@ const saving = ref(false)
 const togglingUser = ref('')
 const items = ref<UserRow[]>([])
 
-const roleOptions: { value: Role; label: string }[] = [
-  { value: 'viewer', label: '只读' },
-  { value: 'operator', label: '操作员' },
-  { value: 'admin', label: '管理员' }
+const roleOptions: { value: Role; label: string; desc: string }[] = [
+  { value: 'viewer', label: '只读', desc: '只能看（数据 / 作业 / 运行记录），不能改任何东西' },
+  { value: 'operator', label: '操作员', desc: '能建 / 改 / 跑自己的作业、映射、调度、规则表；能新建 / 测试 / 删除本机连接（不能管账号）' },
+  { value: 'admin', label: '管理员', desc: '操作员全部权限 + 用户管理 + 仅管理员可见的测试库连接' }
 ]
 
 const createVisible = ref(false)
@@ -233,6 +235,10 @@ function isSelf(row: UserRow) {
 
 function roleLabel(role?: string) {
   return roleOptions.find(r => r.value === role)?.label || role || '—'
+}
+
+function roleDesc(role?: string) {
+  return roleOptions.find(r => r.value === role)?.desc || ''
 }
 
 function roleTagType(role?: string): 'danger' | 'warning' | 'info' {
@@ -386,5 +392,6 @@ onMounted(load)
 .self-tag { margin-left: 8px; }
 .ops { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .ops > span { display: inline-flex; }
+.role-hint { margin-top: 4px; line-height: 1.5; font-size: 12px; }
 .tip { margin: 4px 0 0; font-size: 12px; }
 </style>

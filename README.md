@@ -71,6 +71,7 @@ python -m syncguard demo --job examples/jobs/outpatient_diag_pg.yaml --rows 5000
 | v1.11.0 | 收尾修复 | 内置报表改 PG 数据源；`aggregate` 支持 `null_label`（NULL 归入「未知」）；用户创建 201 / 校验错误统一 JSON；`/users` 路由守卫 |
 | v1.12.0 | 导航与首页改版 | 8 顶栏 → 5 工作域 + 管理员「系统管理」；常驻左栏 + 页内子标签；任务优先首页；`Ctrl+K` 页面搜索 + 最近访问；作业/运行/质量/调度/血缘中文化；目录与数据标准非属主 `42501` 权限修复 |
 | v1.13.0 | 聚焦核心流程 + 业务表名 | 主导航收敛为 4 项（首页 / 同步作业 / 数据资产 / 更多功能）；首页明确“选择作业 → 预检 → 运行 → 对账”四步；新增表/作业中文业务名映射与「业务表 / 内部表」切换；README 清理经历相关表述 |
+| v4.0.1 | 操作员可管连接 | 新建 / 删除连接从 admin 放宽到 operator（只读仍 403）；`admin_only` 标记仍只有管理员能设；非管理员不能写 `store=repo`、也删不了 admin_only 连接（404） |
 | **v4.0.0** | **账号工作区隔离** | 每个账号一个工作区 `SYNCGUARD_HOME/users/<账号>/`：作业 / 映射、工作台、调度、任务、规则表、运行记录都按账号隔离；升级自动把旧共享数据迁进 admin 工作区；`ctl_batch` 加 `owner`（批次 / 作业锁按账号）；CLI `--user` |
 | v3.1.0 | 测试库仅管理员可见 + 20M 验证入档 | 连接档案 `admin_only`（仅 admin 可见 / 可用；非 admin 列表不可见、按名访问 404）；仓库 demo 连接与本机 syncguard_src/dst 已标上；README 新增「2000 万行验证（v3.0.2 实测）」 |
 | v3.0.2 | 同作业单实例锁 | `engine.job_lock()`：`pg_try_advisory_lock(hashtext('syncguard:'||job))` —— 同一作业同时只允许一个批次（`run` / `run_parallel` 父进程拿，worker 不重复拿）；拿不到抛 `JobBusy`（API 409 / CLI 4），不建批次 |
@@ -378,11 +379,13 @@ python run_web.py
 $env:SYNCGUARD_HOST = "0.0.0.0"; python run_web.py
 ```
 
-| 角色 | 能看 | 能执行 | 能管账号 |
+| 能力 | viewer 只读 | operator 操作员 | admin 管理员 |
 |---|---|---|---|
-| viewer | ✅ | ❌ | ❌ |
-| operator | ✅ | ✅ | ❌ |
-| admin | ✅ | ✅ | ✅ |
+| 看数据 / 查询 / 报表 | ✅ | ✅ | ✅ |
+| 作业、映射、调度、规则表、质量、对账、任务 | ❌ | ✅ | ✅ |
+| 连接：新建 / 测试 / 删除（本机档案） | ❌ | ✅ | ✅ |
+| 「仅管理员可见（测试库）」连接 | ❌ | ❌ | ✅ |
+| 用户管理（建号 / 改角色 / 重置密码 / 启停） | ❌ | ❌ | ✅ |
 
 ---
 
@@ -491,6 +494,7 @@ target:
 - 界面：新建连接表单里勾「仅管理员可见（测试库）」；列表的「来源」列会给这类连接打「仅管理员」标
 - 命令行：`python -m syncguard conn add --name demo_x --dsn ... --admin-only`
 - 仓库 demo 连接（`demo_pg_src` / `demo_pg_dst`）已默认标上 `admin_only: true`
+- v4.0.1：操作员（operator）也能新建 / 删除**本机**连接（此前只有管理员能建，操作员连数据库都连不上）；「仅管理员可见（测试库）」这个标记只有管理员能设，操作员按名删 admin_only 连接也是 404；非管理员不能写仓库内档案（`store=repo` → 403）
 
 ### 账号工作区隔离（v4.0.0）
 

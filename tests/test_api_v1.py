@@ -141,12 +141,19 @@ def test_connections_list_masks_password(client):
     assert any(it["name"] == "demo_pg_src" for it in items)
 
 
-def test_create_connection_requires_admin(client):
-    _login(client, "op1", "secret123", "operator")
+def test_create_connection_requires_operator(client):
+    """v4.0.1：只读账号不能建连接；操作员可以（操作员 = 能干活：作业 / 映射 / 调度 / 连接）。"""
+    _login(client, "vw1", "secret123", "viewer")
     r = client.post("/api/v1/connections",
-                    json={"name": "x", "dsn": "postgresql://u@127.0.0.1:5432/db"},
+                    json={"name": "x_viewer", "dsn": "postgresql://u@127.0.0.1:5432/db"},
                     headers={"X-CSRF-Token": _csrf(client)})
     assert r.status_code == 403
+
+    _login(client, "op1", "secret123", "operator")
+    r = client.post("/api/v1/connections",
+                    json={"name": "x_op", "dsn": "postgresql://u@127.0.0.1:5432/db"},
+                    headers={"X-CSRF-Token": _csrf(client)})
+    assert r.status_code == 201, r.text
 
 
 def test_create_connection_admin_and_duplicate(client):
@@ -1792,3 +1799,34 @@ def test_connections_admin_only_hidden_from_non_admin(client):
     _login(client, "vw_conn", "secret123", "viewer")
     items = client.get("/api/v1/connections").json()["items"]
     assert all(i["name"] != "demo_pg_src" for i in items)
+
+
+def test_operator_manages_connections_but_not_admin_only(client):
+    """v4.0.1：操作员能新建 / 删除本机连接；admin_only 标记与 admin_only 连接仍只归管理员。"""
+    _login(client, "op_conn2", "secret123", "operator")
+    h = {"X-CSRF-Token": _csrf(client)}
+
+    # 操作员建连接：即使传 admin_only 也不生效（这个标记只有管理员能设）
+    r = client.post("/api/v1/connections",
+                    json={"name": "op_local", "dsn": "postgresql://u@127.0.0.1:5432/db",
+                          "admin_only": True},
+                    headers=h)
+    assert r.status_code == 201, r.text
+    assert r.json()["admin_only"] is False
+    hit = [i for i in client.get("/api/v1/connections").json()["items"] if i["name"] == "op_local"]
+    assert hit and hit[0]["admin_only"] is False
+
+    # 非管理员不能往仓库内连接档案写（store=repo）
+    r = client.post("/api/v1/connections",
+                    json={"name": "op_repo", "dsn": "postgresql://u@127.0.0.1:5432/db",
+                          "store": "repo"}, headers=h)
+    assert r.status_code == 403
+
+    # 仅管理员可见的连接：操作员按名删除也是 404
+    r = client.delete("/api/v1/connections/demo_pg_src?store=repo", headers=h)
+    assert r.status_code == 404
+
+    # 自己的本机连接可以删
+    r = client.delete("/api/v1/connections/op_local", headers=h)
+    assert r.status_code == 200, r.text
+    assert all(i["name"] != "op_local" for i in client.get("/api/v1/connections").json()["items"])

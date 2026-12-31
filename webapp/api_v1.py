@@ -351,7 +351,8 @@ async def list_connections(request: Request):
 
 @router.post("/connections")
 async def create_connection(request: Request):
-    sess, bad = _need(request, "admin")
+    # v4.0.1：操作员也能建连接 —— 操作员 = 能干活的账号（作业 / 映射 / 调度 / 连接都能自己配）
+    sess, bad = _need(request, "operator")
     if bad:
         return bad
     bad = _need_csrf(request)
@@ -362,7 +363,16 @@ async def create_connection(request: Request):
     note = body.get("note") or ""
     store = body.get("store") or "local"
     overwrite = bool(body.get("overwrite"))
-    admin_only = bool(body.get("admin_only"))        # v3.0.3：仅管理员可见（测试库）
+    # v3.0.3：仅管理员可见（测试库）。v4.0.1：这个标记只有管理员能设（操作员传了也按 False）
+    admin_only = bool(body.get("admin_only")) and _is_admin(sess)
+    if store == "repo" and not _is_admin(sess):
+        return err(403, "仓库内连接档案只能由管理员维护（存本机请用 store=local）")
+    try:
+        _old = cs.find(name)
+    except cs.ConnError:
+        _old = None
+    if _old is not None and _conn_hidden(sess, _old):
+        return err(404, f"找不到连接：{name}")         # 仅管理员可见的连接：非管理员当它不存在
     try:
         if body.get("dsn"):
             p = cs.add(name, body["dsn"], note, store, overwrite, admin_only)
@@ -383,7 +393,7 @@ async def create_connection(request: Request):
 
 @router.delete("/connections/{name}")
 async def delete_connection(request: Request, name: str, store: str | None = None):
-    sess, bad = _need(request, "admin")
+    sess, bad = _need(request, "operator")          # v4.0.1：操作员也能删本机连接
     if bad:
         return bad
     bad = _need_csrf(request)
@@ -393,6 +403,8 @@ async def delete_connection(request: Request, name: str, store: str | None = Non
         p = cs.find(name)
     except cs.ConnError as e:
         return err(404, str(e))
+    if _conn_hidden(sess, p):                       # 仅管理员可见的连接：非管理员当它不存在
+        return err(404, f"找不到连接：{name}")
     # 仓库内 demo 档案只读：界面上点一次删除就会把 connections.yaml 清空（v0.7.1 的事故）
     if p.store == "repo" or store == "repo":
         return err(403, "仓库内 demo 连接只能在文件里维护，界面不提供删除",
