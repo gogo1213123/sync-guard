@@ -289,6 +289,15 @@ async def probe_connection(request: Request):
     return {"ok": True, "dialect": info["declared"], "server_version": info["server_version"],
             "match": info["match"], "dsn": dg.mask_dsn(dsn)}
 
+def _is_admin(sess) -> bool:
+    return str((sess or {}).get("role") or "") == "admin"
+
+
+def _conn_hidden(sess, p) -> bool:
+    """v3.0.3：admin_only 的连接（测试库）—— 非 admin 角色看不到，也拿不到它的字段 / 测试连接。"""
+    return bool(getattr(p, "admin_only", False)) and not _is_admin(sess)
+
+
 @router.get("/connections")
 async def list_connections(request: Request):
     sess, bad = _need(request)
@@ -296,6 +305,8 @@ async def list_connections(request: Request):
         return bad
     items = []
     for p in cs.all_profiles():
+        if _conn_hidden(sess, p):
+            continue                       # v3.0.3：测试库只给管理员看；其他角色看到的是实际部署的连接
         try:
             dialect = p.dialect.name
         except Exception:
@@ -303,7 +314,8 @@ async def list_connections(request: Request):
         items.append({"name": p.name, "dialect": dialect, "dsn": dg.mask_dsn(p.dsn),
                       "note": p.note, "store": p.store,
                       "type": p.db_type or dialect, "host": p.host, "port": p.port,
-                      "database": p.database, "username": p.username})
+                      "database": p.database, "username": p.username,
+                      "admin_only": bool(getattr(p, "admin_only", False))})
     return {"items": items, "home": cs.home_dir()}
 
 
@@ -320,21 +332,23 @@ async def create_connection(request: Request):
     note = body.get("note") or ""
     store = body.get("store") or "local"
     overwrite = bool(body.get("overwrite"))
+    admin_only = bool(body.get("admin_only"))        # v3.0.3：仅管理员可见（测试库）
     try:
         if body.get("dsn"):
-            p = cs.add(name, body["dsn"], note, store, overwrite)
+            p = cs.add(name, body["dsn"], note, store, overwrite, admin_only)
         else:
             p = cs.add_from_fields(name, (body.get("type") or "").strip(),
                                    (body.get("host") or "").strip(), body.get("port"),
                                    (body.get("database") or "").strip(),
                                    (body.get("username") or "").strip(),
-                                   note, store, overwrite)
+                                   note, store, overwrite, admin_only)
     except cs.ConnError as e:
         return err(409, str(e))
     except dg.DialectError as e:
         return err(422, str(e))
     return JSONResponse({"name": p.name, "dialect": p.dialect.name,
-                         "dsn": dg.mask_dsn(p.dsn), "store": p.store}, status_code=201)
+                         "dsn": dg.mask_dsn(p.dsn), "store": p.store,
+                         "admin_only": bool(p.admin_only)}, status_code=201)
 
 
 @router.delete("/connections/{name}")
@@ -373,6 +387,8 @@ async def test_connection(request: Request, name: str):
         p = cs.find(name)
     except cs.ConnError as e:
         return err(404, str(e))
+    if _conn_hidden(sess, p):                      # v3.0.3：测试库对非管理员等于不存在
+        return err(404, f"找不到连接：{name}")
 
     dsn = p.dsn
     pw = (body or {}).get("password")
@@ -444,6 +460,8 @@ def _query_dsn(request: Request, body: dict):
         p = cs.find(name)
     except cs.ConnError as e:
         return None, err(404, str(e))
+    if _conn_hidden(_session(request), p):        # v3.0.3：测试库对非管理员等于不存在
+        return None, err(404, f"找不到连接：{name}")
     dsn = p.dsn
     pw = body.get("password")
     if not pw:
@@ -599,14 +617,17 @@ async def list_jobs(request: Request):
     return {"items": items}
 
 
-def _connection_profile(name: str):
+def _connection_profile(name: str, sess=None):
     name = (name or "").strip()
     if not name:
         return None, err(422, "请选择连接")
     try:
-        return cs.find(name), None
+        p = cs.find(name)
     except cs.ConnError as e:
         return None, err(422, f"连接不存在：{name}（{e}）")
+    if _conn_hidden(sess, p):                     # v3.0.3：测试库对非管理员等于不存在
+        return None, err(404, f"找不到连接：{name}")
+    return p, None
 
 
 _TABLE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?$")
@@ -647,7 +668,7 @@ async def connection_tables(request: Request, name: str):
     sess, bad = _need(request)
     if bad:
         return bad
-    profile, bad = _connection_profile(name)
+    profile, bad = _connection_profile(name, sess)
     if bad:
         return bad
     try:
@@ -664,7 +685,7 @@ async def connection_columns(request: Request, name: str, table: str = ""):
         return bad
     if not table.strip():
         return err(422, "缺少 table")
-    profile, bad = _connection_profile(name)
+    profile, bad = _connection_profile(name, sess)
     if bad:
         return bad
     try:

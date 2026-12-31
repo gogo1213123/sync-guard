@@ -51,6 +51,9 @@ class Profile:
     port: int | None = None
     database: str = ""
     username: str = ""
+    # v3.0.3：仅管理员可见（「测试库」）—— /api/v1/connections 对非 admin 角色不返回它，
+    # 非 admin 也拿不到它的字段 / 测试连接；别人看到的就只剩实际部署用的连接。
+    admin_only: bool = False
 
     @property
     def dialect(self) -> dg.Dialect:
@@ -129,7 +132,8 @@ def _read(path: str) -> list[Profile]:
         out.append(Profile(name=it["name"], dsn=dsn, note=it.get("note") or "",
                            store=store, db_type=db_type, host=it.get("host") or "",
                            port=it.get("port"), database=it.get("database") or "",
-                           username=it.get("username") or ""))
+                           username=it.get("username") or "",
+                           admin_only=bool(it.get("admin_only"))))
     return out
 
 
@@ -138,11 +142,14 @@ def _write(path: str, profiles: list[Profile]) -> None:
     items = []
     for p in profiles:
         if p.db_type:
-            items.append({"name": p.name, "type": p.db_type, "host": p.host,
-                          "port": p.port, "database": p.database,
-                          "username": p.username, "note": p.note})
+            item = {"name": p.name, "type": p.db_type, "host": p.host,
+                    "port": p.port, "database": p.database,
+                    "username": p.username, "note": p.note}
         else:
-            items.append({"name": p.name, "dsn": p.dsn, "note": p.note})
+            item = {"name": p.name, "dsn": p.dsn, "note": p.note}
+        if getattr(p, "admin_only", False):
+            item["admin_only"] = True
+        items.append(item)
     data = {"connections": items}
     body = yaml.safe_dump(data, allow_unicode=True, sort_keys=False)
     with open(path, "w", encoding="utf-8") as f:
@@ -160,7 +167,7 @@ def assert_no_password(dsn: str) -> None:
 
 
 def add(name: str, dsn: str, note: str = "", store: str = "local",
-        overwrite: bool = False) -> Profile:
+        overwrite: bool = False, admin_only: bool = False) -> Profile:
     assert_no_password(dsn)
     dg.detect(dsn)                      # 协议不认识就提前失败
     path = store_path(store)
@@ -169,7 +176,7 @@ def add(name: str, dsn: str, note: str = "", store: str = "local",
         if not overwrite:
             raise ConnError(f"连接 {name} 已存在（加 --force 覆盖）")
         profiles = [p for p in profiles if p.name != name]
-    p = Profile(name=name, dsn=dsn, note=note, store=store)
+    p = Profile(name=name, dsn=dsn, note=note, store=store, admin_only=admin_only)
     profiles.append(p)
     _write(path, profiles)
     return p
@@ -177,7 +184,7 @@ def add(name: str, dsn: str, note: str = "", store: str = "local",
 
 def add_from_fields(name: str, db_type: str, host: str, port, database: str,
                     username: str, note: str = "", store: str = "local",
-                    overwrite: bool = False) -> Profile:
+                    overwrite: bool = False, admin_only: bool = False) -> Profile:
     dsn = build_dsn(db_type, host, port, database, username)
     assert_no_password(dsn)
     path = store_path(store)
@@ -188,7 +195,7 @@ def add_from_fields(name: str, db_type: str, host: str, port, database: str,
         profiles = [p for p in profiles if p.name != name]
     p = Profile(name=name, dsn=dsn, note=note, store=store, db_type=db_type,
                 host=host, port=int(port or DEFAULT_PORTS.get(db_type, 0)),
-                database=database, username=username)
+                database=database, username=username, admin_only=admin_only)
     profiles.append(p)
     _write(path, profiles)
     return p

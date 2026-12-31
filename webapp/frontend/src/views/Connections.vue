@@ -33,8 +33,11 @@
         </el-table-column>
         <el-table-column prop="database" label="初始数据库" min-width="130" />
         <el-table-column prop="username" label="用户名" min-width="110" />
-        <el-table-column prop="store" label="来源" width="90">
-          <template #default="{ row }"><el-tag size="small" :type="row.store === 'repo' ? 'info' : 'warning'">{{ row.store === 'repo' ? '仓库内' : '本机' }}</el-tag></template>
+        <el-table-column label="来源" width="160">
+          <template #default="{ row }">
+            <el-tag size="small" :type="row.store === 'repo' ? 'info' : 'warning'">{{ row.store === 'repo' ? '仓库内' : '本机' }}</el-tag>
+            <el-tag v-if="row.admin_only" size="small" type="danger" effect="plain" style="margin-left:4px">仅管理员</el-tag>
+          </template>
         </el-table-column>
         <el-table-column label="操作" width="180" fixed="right">
           <template #default="{ row }">
@@ -110,6 +113,10 @@
           <el-form-item label="备注">
             <el-input v-model="form.note" />
           </el-form-item>
+          <el-form-item label="可见性">
+            <el-checkbox v-model="form.adminOnly">仅管理员可见（测试库）</el-checkbox>
+            <span class="muted small" style="margin-left:8px">勾上后其他账号看不到这个连接</span>
+          </el-form-item>
         </el-form>
 
         <el-alert v-if="probeResult" :type="probeResult.ok ? 'success' : 'error'" :closable="false" show-icon
@@ -152,7 +159,8 @@ const saving = ref(false)
 const probeResult = ref<any>(null)
 const form = reactive({
   name: '', type: '', host: '127.0.0.1', port: 5432,
-  database: '', username: '', password: '', savePassword: false, note: ''
+  database: '', username: '', password: '', savePassword: false, note: '',
+  adminOnly: false
 })
 
 function displayType(t: string) {
@@ -199,7 +207,8 @@ function openWizard() {
   step.value = 1
   Object.assign(form, {
     name: '', type: '', host: '127.0.0.1', port: 5432,
-    database: '', username: '', password: '', savePassword: false, note: ''
+    database: '', username: '', password: '', savePassword: false, note: '',
+    adminOnly: false
   })
   probeResult.value = null
   wizardVisible.value = true
@@ -259,7 +268,8 @@ async function save() {
       method: 'POST',
       json: {
         name: form.name.trim(), type: form.type, host: form.host, port: form.port,
-        database: form.database, username: form.username, note: form.note, store: 'local'
+        database: form.database, username: form.username, note: form.note, store: 'local',
+        admin_only: form.adminOnly
       }
     })
     ElMessage.success('已保存连接')

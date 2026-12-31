@@ -1,5 +1,22 @@
 # Changelog
 
+## v3.1.0 — 2026-12-31
+
+「测试库」只给管理员看：连接档案加 `admin_only`；README 写入另一台机器跑的 2000 万行验证。
+
+新功能
+
+- 连接档案 `admin_only`（仅管理员可见 · 测试库）：`connstore.Profile.admin_only`（`connections.yaml` 写 `admin_only: true`）；`GET /api/v1/connections` 对非 admin 角色过滤掉这些连接；`/connections/{name}/test|columns|tables` 与 `/query/*`（`_query_dsn`）对非 admin 视为「找不到连接」(404)；`POST /connections` 接受 `admin_only`；`conn add --admin-only`；`Connections.vue` 来源列加「仅管理员」标 + 新建连接表单加「仅管理员可见（测试库）」勾选
+- 仓库 demo 连接（`demo_pg_src` / `demo_pg_dst`）标成 `admin_only: true`；本机 `syncguard_src` / `syncguard_dst` 也标上（备份 `connections.yaml.bak-adminonly`）→ 非管理员看到的只剩实际部署用的连接
+
+文档
+
+- README 新增「2000 万行验证（v3.0.2 实测）」：20,000,000 行 / 21 字段 / 200 分片 / 4 worker，802.965 秒（24,907 行/秒），四层对账全 PASS；66 万行脏数据全部被质量规则抓住（4 FAIL + 1 WARN，与注入量逐条相等）
+
+测试
+
+- `tests/test_api_v1.py` 新增 `test_connections_admin_only_hidden_from_non_admin`；全量 **259 passed / 2 skipped**
+
 ## v3.0.2 — 2026-12-30
 
 补审查里最后一条和「数据正确性」相关的中级缺口：同一作业没有单实例锁 —— 两批同时跑同一个作业会互相覆盖写同一张目标表，而对账 L3/L4 用全表口径照样 PASS。

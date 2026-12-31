@@ -223,13 +223,14 @@ def cmd_conn(a):
                 return 0
             print(f"{'名称':<18}{'方言':<11}{'来源':<7}DSN")
             for p in profs:
-                print(f"{p.name:<18}{p.dialect.name:<11}{p.store:<7}{dg.mask_dsn(p.dsn)}")
+                tag = " [仅管理员]" if getattr(p, "admin_only", False) else ""
+                print(f"{p.name:<18}{p.dialect.name:<11}{p.store:<7}{dg.mask_dsn(p.dsn)}{tag}")
                 if p.note:
                     print(f"{'':<36}{p.note}")
             return 0
 
         if a.conn_cmd == "add":
-            p = cs.add(a.name, a.dsn, a.note, a.store, a.force)
+            p = cs.add(a.name, a.dsn, a.note, a.store, a.force, a.admin_only)
             print(f"已保存连接 {p.name}（{p.dialect.display}，store={p.store}）")
             print(f"  文件：{cs.store_path(p.store)}")
             print(f"  DSN ：{dg.mask_dsn(p.dsn)}")
@@ -635,6 +636,8 @@ def build_parser():
     p2.add_argument("--store", choices=["local", "repo"], default="local",
                     help="local=仓库外（真实连接）；repo=仓库内（只放 demo）")
     p2.add_argument("--force", action="store_true", help="同名时覆盖")
+    p2.add_argument("--admin-only", action="store_true",
+                    help="仅管理员可见（测试库）——非 admin 角色看不到 / 用不了这个连接")
     p2.set_defaults(func=cmd_conn)
 
     p2 = sub2.add_parser("list", help="列出连接档案")

@@ -1774,3 +1774,21 @@ def test_studio_layout_get_put(client):
     _login(client, "v_studio", "secret123", "viewer")
     assert client.put("/api/v1/studio", headers={"X-CSRF-Token": _csrf(client)},
                       json={"flows": {}}).status_code == 403
+
+
+def test_connections_admin_only_hidden_from_non_admin(client):
+    """v3.0.3：admin_only 的连接（测试库）只有管理员看得到；其他角色列表里没有，按名访问也是 404。"""
+    _login(client)
+    items = client.get("/api/v1/connections").json()["items"]
+    assert any(i["name"] == "demo_pg_src" and i["admin_only"] for i in items)
+
+    _login(client, "op_conn", "secret123", "operator")
+    items = client.get("/api/v1/connections").json()["items"]
+    assert all(i["name"] != "demo_pg_src" for i in items)
+    assert all(not i["admin_only"] for i in items)
+    assert client.get("/api/v1/connections/demo_pg_src/tables").status_code == 404
+    assert client.get("/api/v1/connections/demo_pg_src/columns?table=src_visit_diag").status_code == 404
+
+    _login(client, "vw_conn", "secret123", "viewer")
+    items = client.get("/api/v1/connections").json()["items"]
+    assert all(i["name"] != "demo_pg_src" for i in items)

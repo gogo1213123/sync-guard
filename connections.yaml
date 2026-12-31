@@ -5,6 +5,8 @@ connections:
   - name: demo_pg_src
     dsn: postgresql://syncguard@127.0.0.1:5432/syncguard_src
     note: 本机 PostgreSQL 源库 demo（密码不落盘）
+    admin_only: true
   - name: demo_pg_dst
     dsn: postgresql://syncguard@127.0.0.1:5432/syncguard_dst
     note: 本机 PostgreSQL 目标库 demo（密码不落盘）
+    admin_only: true
