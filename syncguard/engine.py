@@ -121,7 +121,7 @@ def prepare_batch(cfg: JobConfig, batch_id: str | None = None, log=print) -> str
     # 只保留近 N 天、误删区间）时分片仍然非空，旧行就永久留在目标端当孤儿，
     # 而四层对账只看本批口径，检查全 PASS。这里加一道「行数大幅缩水」熔断。
     if cfg.empty_source == "abort" and cfg.min_rows_ratio > 0:
-        prev = control.last_committed_rows(tgt, cfg.name)
+        prev = control.last_committed_rows(tgt, cfg.name, owner=cfg.owner or None)
         # 小表不算：演示 / 回归里 100 行降到 5 行是正常业务变更，比例跌幅没有统计意义。
         if prev and prev >= 1000:
             now_rows = src.scalar(f"SELECT COUNT(*) FROM {cfg.source_table}") or 0
@@ -137,6 +137,7 @@ def prepare_batch(cfg: JobConfig, batch_id: str | None = None, log=print) -> str
         {"shard_size": cfg.shard_size, "page_size": cfg.page_size,
          "page_mode": cfg.page_mode, "write_mode": cfg.write_mode,
          "commit_mode": cfg.commit_mode, "tech_columns": cfg.tech_columns},
+        owner=cfg.owner or None,          # v4.0.0：批次归属账号
     )
     log(f"[batch] {bid}  分片数={len(shards)}")
     return bid
@@ -172,7 +173,8 @@ def job_lock(cfg: JobConfig):
     拿不到锁直接抛 JobBusy，连批次都不建。锁挂在一条独立连接上，run 结束（含异常）就释放。
     """
     tgt = Db(cfg.target_dsn)
-    key = f"syncguard:{cfg.name}"
+    # v4.0.0：锁 key 带上账号 —— 不同账号的同名作业互不阻塞（各管各的工作区）
+    key = f"syncguard:{cfg.owner}:{cfg.name}" if cfg.owner else f"syncguard:{cfg.name}"
     try:
         got = tgt.scalar("SELECT pg_try_advisory_lock(hashtext(?))", (key,))
     except Exception:
@@ -181,9 +183,14 @@ def job_lock(cfg: JobConfig):
     if not got:
         who = ""
         try:
-            who = tgt.scalar(
-                "SELECT batch_id FROM ctl_batch WHERE job=? AND status='running' "
-                "ORDER BY started_at DESC LIMIT 1", (cfg.name,)) or ""
+            if cfg.owner:
+                who = tgt.scalar(
+                    "SELECT batch_id FROM ctl_batch WHERE job=? AND owner=? AND status='running' "
+                    "ORDER BY started_at DESC LIMIT 1", (cfg.name, cfg.owner)) or ""
+            else:
+                who = tgt.scalar(
+                    "SELECT batch_id FROM ctl_batch WHERE job=? AND status='running' "
+                    "ORDER BY started_at DESC LIMIT 1", (cfg.name,)) or ""
         except Exception:
             who = ""
         tgt.close()

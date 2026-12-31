@@ -38,6 +38,7 @@ from syncguard import reconcile as rc
 from syncguard import scheduler as sch
 from syncguard import taskq
 from syncguard import security as sec
+from syncguard import workspace
 from syncguard import standards as std
 from syncguard import stdtables as st
 from syncguard.config import ConfigError, load_job
@@ -46,6 +47,7 @@ from syncguard.db import Db
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # 应用只读取用户自己的作业目录（仓库外）；仓库里的 examples/jobs 只作参考示例。
 JOBS_DIR = jobstore.user_jobs_dir()
+_DEFAULT_JOBS_DIR = JOBS_DIR          # v4.0.0：测试 monkeypatch 了 JOBS_DIR 就沿用那个目录
 
 router = APIRouter(prefix="/api/v1")
 
@@ -55,8 +57,30 @@ def err(status: int, msg: str, detail=None):
     return JSONResponse({"error": msg, "detail": detail}, status_code=status)
 
 
-def _job_path() -> str:
-    """默认作业：优先 SYNCGUARD_JOB，其次用户作业目录里的第一个**同步**作业。
+def _uid(sess) -> str:
+    """v4.0.0：当前登录账号名（账号之间互相独立，一切状态按它分目录 / 分归属）。"""
+    return str((sess or {}).get("username") or "")
+
+
+def _jobs_dir(sess=None) -> str:
+    """当前账号的作业目录：SYNCGUARD_HOME/users/<账号>/jobs。
+
+    兼容旧调用 / 测试：api_v1.JOBS_DIR 被 monkeypatch 成别的目录时，一律用那个目录。
+    """
+    if JOBS_DIR != _DEFAULT_JOBS_DIR:
+        return JOBS_DIR
+    if not sess:
+        return JOBS_DIR
+    return jobstore.jobs_dir_for(_uid(sess))
+
+
+def _runs_dir(sess) -> str:
+    """当前账号新建作业的默认 run_dir（SYNCGUARD_HOME/users/<账号>/runs）。"""
+    return jobstore.runs_dir_for(_uid(sess))
+
+
+def _job_path(sess=None) -> str:
+    """默认作业：优先 SYNCGUARD_JOB，其次**当前账号**作业目录里的第一个**同步**作业。
 
     映射规格（带 fields）不算同步作业 —— 它的执行入口在「字段映射」页；
     以前把映射规格当默认同步作业 → 运行记录 / 质量 等页面报 ConfigError: 缺少 'columns'。
@@ -64,12 +88,13 @@ def _job_path() -> str:
     env = os.environ.get("SYNCGUARD_JOB")
     if env and os.path.isfile(env):
         return env
+    jobs_dir = _jobs_dir(sess)
     try:
-        files = sorted(fn for fn in os.listdir(JOBS_DIR) if fn.endswith(".yaml"))
+        files = sorted(fn for fn in os.listdir(jobs_dir) if fn.endswith(".yaml"))
     except OSError:
         return ""
     for fn in files:
-        path = os.path.join(JOBS_DIR, fn)
+        path = os.path.join(jobs_dir, fn)
         try:
             with open(path, "r", encoding="utf-8") as f:
                 raw = yaml.safe_load(f) or {}
@@ -80,16 +105,20 @@ def _job_path() -> str:
     return ""
 
 
-def _load_cfg_any(path: str):
+def _load_cfg_any(path: str, owner: str = ""):
     """作业 YAML → JobConfig：同步作业走 load_job；映射规格（带 fields）走 mp.load_mapping(path).to_job()。
 
     映射页的「同步」也写 ctl_batch（job = 映射名），所以运行记录 / 质量 等页面也要能读映射规格。
+    v4.0.0：owner = 当前账号 → 写进 cfg.owner（ctl_batch.owner / 作业锁都按账号隔离）。
     """
     with open(path, "r", encoding="utf-8") as f:
         raw = yaml.safe_load(f) or {}
     if "fields" in raw:
-        return mp.load_mapping(path).to_job()
-    return load_job(path)
+        cfg = mp.load_mapping(path).to_job()
+    else:
+        cfg = load_job(path)
+    cfg.owner = owner or ""
+    return cfg
 
 
 def _session(request: Request):
@@ -114,17 +143,18 @@ def _need_csrf(request: Request):
     return None
 
 
-def _job_file(name: str) -> str:
-    """按名称找用户作业目录下的 {name}.yaml；禁止路径穿越。"""
+def _job_file(name: str, sess=None) -> str:
+    """按名称找**当前账号**作业目录下的 {name}.yaml；禁止路径穿越。"""
     if not name or "/" in name or "\\" in name or ".." in name:
         return ""
+    jobs_dir = _jobs_dir(sess)
     try:
-        files = os.listdir(JOBS_DIR)
+        files = os.listdir(jobs_dir)
     except OSError:
         return ""
     for fn in files:
         if fn.endswith(".yaml") and os.path.splitext(fn)[0] == name:
-            return os.path.join(JOBS_DIR, fn)
+            return os.path.join(jobs_dir, fn)
     return ""
 
 
@@ -603,12 +633,13 @@ async def list_jobs(request: Request):
     sess, bad = _need(request)
     if bad:
         return bad
-    os.makedirs(JOBS_DIR, exist_ok=True)
+    jobs_dir = _jobs_dir(sess)
+    os.makedirs(jobs_dir, exist_ok=True)
     items = []
-    for fn in sorted(os.listdir(JOBS_DIR)):
+    for fn in sorted(os.listdir(jobs_dir)):
         if not fn.endswith(".yaml"):
             continue
-        path = os.path.join(JOBS_DIR, fn)
+        path = os.path.join(jobs_dir, fn)
         try:
             items.append(_job_summary(path))
         except Exception as e:
@@ -696,7 +727,7 @@ async def connection_columns(request: Request, name: str, table: str = ""):
         return err(502, f"读取字段失败：{type(e).__name__}: {e}")
 
 
-def _build_job_cfg(body: dict, name: str):
+def _build_job_cfg(body: dict, name: str, sess=None):
     """校验新建 / 编辑作业的请求体；返回 (cfg, None) 或 (None, 错误响应)。"""
     if not _JOB_NAME_RE.match(name) or name in (".", ".."):
         return None, err(422, "作业名称需为 1-64 位中英文、数字、下划线或短横线")
@@ -705,9 +736,11 @@ def _build_job_cfg(body: dict, name: str):
     dst_conn = str(body.get("target_connection") or "").strip()
     for label, conn_name in (("源连接", src_conn), ("目标连接", dst_conn)):
         try:
-            cs.find(conn_name)
+            p_conn = cs.find(conn_name)
         except cs.ConnError as e:
             return None, err(422, f"{label}不存在：{conn_name or '未选择'}（{e}）")
+        if _conn_hidden(sess, p_conn):   # v4.0.0：仅管理员可见的连接，非管理员按名引用也当不存在
+            return None, err(404, f"找不到连接：{conn_name}")
 
     src_table = str(body.get("source_table") or "").strip()
     dst_table = str(body.get("target_table") or "").strip()
@@ -768,7 +801,7 @@ def _build_job_cfg(body: dict, name: str):
         "write": {"mode": write_mode, "unique_key": write_mode == "upsert",
                   "tech_columns": True, "empty_source": "abort"},
         "commit": {"mode": "per_shard"},
-        "run_dir": os.path.join(cs.home_dir(), "runs"),
+        "run_dir": _runs_dir(sess),
     }
     return cfg, None
 
@@ -804,11 +837,12 @@ async def create_job(request: Request):
     name = str(body.get("name") or "").strip()
     if not _JOB_NAME_RE.match(name) or name in (".", ".."):
         return err(422, "作业名称需为 1-64 位中英文、数字、下划线或短横线")
-    os.makedirs(JOBS_DIR, exist_ok=True)
-    path = os.path.join(JOBS_DIR, f"{name}.yaml")
+    jobs_dir = _jobs_dir(sess)
+    os.makedirs(jobs_dir, exist_ok=True)
+    path = os.path.join(jobs_dir, f"{name}.yaml")
     if os.path.exists(path):
         return err(409, f"作业已存在：{name}")
-    cfg, bad = _build_job_cfg(body, name)
+    cfg, bad = _build_job_cfg(body, name, sess)
     if bad:
         return bad
     _write_job_yaml(path, cfg)
@@ -821,7 +855,7 @@ async def job_detail(request: Request, name: str):
     sess, bad = _need(request)
     if bad:
         return bad
-    path = _job_file(name)
+    path = _job_file(name, sess)
     if not path:
         return err(404, f"找不到作业：{name}")
     raw, msg = _editable_job_raw(path)
@@ -856,14 +890,14 @@ async def update_job(request: Request, name: str):
     bad = _need_csrf(request)
     if bad:
         return bad
-    path = _job_file(name)
+    path = _job_file(name, sess)
     if not path:
         return err(404, f"找不到作业：{name}")
     raw, msg = _editable_job_raw(path)
     if raw is None:
         return err(422, msg)
     body = await request.json()
-    cfg, bad = _build_job_cfg(body, name)
+    cfg, bad = _build_job_cfg(body, name, sess)
     if bad:
         return bad
     merged = dict(raw)                       # 保留手写的 quality / layer / page / commit 等
@@ -889,7 +923,7 @@ async def delete_job(request: Request, name: str):
     bad = _need_csrf(request)
     if bad:
         return bad
-    path = _job_file(name)
+    path = _job_file(name, sess)
     if not path:
         return err(404, f"找不到作业：{name}")
     try:
@@ -908,7 +942,7 @@ async def init_job(request: Request, name: str):
     bad = _need_csrf(request)
     if bad:
         return bad
-    path = _job_file(name)
+    path = _job_file(name, sess)
     if not path:
         return err(404, f"找不到作业：{name}")
     with open(path, "r", encoding="utf-8") as f:
@@ -934,7 +968,7 @@ async def job_preflight(request: Request, name: str):
     bad = _need_csrf(request)
     if bad:
         return bad
-    path = _job_file(name)
+    path = _job_file(name, sess)
     if not path:
         return err(404, f"找不到作业：{name}")
     with open(path, "r", encoding="utf-8") as f:
@@ -964,7 +998,7 @@ async def job_run(request: Request, name: str):
     bad = _need_csrf(request)
     if bad:
         return bad
-    path = _job_file(name)
+    path = _job_file(name, sess)
     if not path:
         return err(404, f"找不到作业：{name}")
     with open(path, "r", encoding="utf-8") as f:
@@ -991,6 +1025,7 @@ async def job_run(request: Request, name: str):
         return err(422, "这是映射规格，请用 map 命令执行（映射页在 v0.8 提供）")
     try:
         cfg = load_job(path)
+        cfg.owner = sess["username"]          # v4.0.0：批次归属当前账号
         stats = engine.run(cfg, log=lambda *a, **k: None)
     except engine.EmptySource as e:
         return err(409, f"源端为空，已熔断：{e}")
@@ -1007,27 +1042,38 @@ async def job_run(request: Request, name: str):
 STALE_RUNNING_MINUTES = 15
 
 
-def _active_task_jobs() -> set[str]:
-    """任务队列里还在排队 / 执行中的作业：这些作业的 running 批次不算卡死。"""
+def _active_task_jobs(sess=None) -> set[str]:
+    """任务队列里还在排队 / 执行中的作业（只看当前账号的）：这些作业的 running 批次不算卡死。"""
     try:
-        return {str(t.get("job") or "") for t in taskq.list_tasks(50)
+        return {str(t.get("job") or "") for t in taskq.list_tasks(50, owner=_uid(sess) or None)
                 if str(t.get("status") or "") in ("queued", "running")}
     except Exception:
         return set()
 
 
-def _heal_stale_running(tgt, minutes: int = STALE_RUNNING_MINUTES) -> int:
-    """把长时间停在 running、又没有活动任务的批次标记为 failed（进程被杀 / 异常没收尾）。"""
+def _heal_stale_running(tgt, sess=None, minutes: int = STALE_RUNNING_MINUTES) -> int:
+    """把长时间停在 running、又没有活动任务的批次标记为 failed（进程被杀 / 异常没收尾）。
+
+    v4.0.0：只收当前账号自己的批次（升级前没有 owner 的老批次 owner 为空，也算）。
+    """
+    uid = _uid(sess)
     try:
-        rows = tgt.rows(
-            "SELECT batch_id, job FROM ctl_batch WHERE status='running' "
-            "AND started_at < now() - (? * interval '1 minute')",
-            (int(minutes),))
+        if uid:
+            rows = tgt.rows(
+                "SELECT batch_id, job FROM ctl_batch WHERE status='running' "
+                "AND started_at < now() - (? * interval '1 minute') "
+                "AND (owner = ? OR owner IS NULL)",
+                (int(minutes), uid))
+        else:
+            rows = tgt.rows(
+                "SELECT batch_id, job FROM ctl_batch WHERE status='running' "
+                "AND started_at < now() - (? * interval '1 minute')",
+                (int(minutes),))
     except Exception:
         return 0
     if not rows:
         return 0
-    active = _active_task_jobs()
+    active = _active_task_jobs(sess)
     healed = 0
     for b in rows:
         if str(b.get("job") or "") in active:
@@ -1042,14 +1088,22 @@ def _heal_stale_running(tgt, minutes: int = STALE_RUNNING_MINUTES) -> int:
     return healed
 
 
-def _runs_job(name: str | None):
+def _runs_job(sess, name: str | None):
     """按作业名找配置；不传就取默认作业；没有作业时返回空路径。"""
     if not name:
-        return _job_path(), None
-    path = _job_file(name)
+        return _job_path(sess), None
+    path = _job_file(name, sess)
     if not path:
         return None, err(404, f"找不到作业：{name}")
     return path, None
+
+
+def _batch_visible(batch, sess) -> bool:
+    """v4.0.0：批次归属校验 —— 只看自己的批次；升级前的老批次（owner 为空）仍可见。"""
+    if batch is None:
+        return False
+    owner = str(dict(batch).get("owner") or "")
+    return (not owner) or owner == _uid(sess)
 
 
 @router.get("/runs")
@@ -1057,13 +1111,13 @@ async def list_runs(request: Request, limit: int = 20, job: str | None = None):
     sess, bad = _need(request)
     if bad:
         return bad
-    path, bad = _runs_job(job)
+    path, bad = _runs_job(sess, job)
     if bad:
         return bad
     if not path:
         return {"items": [], "job": ""}
     try:
-        c = _load_cfg_any(path)
+        c = _load_cfg_any(path, _uid(sess))
     except ConfigError:
         # 聚合作业 / 融合作业 / 指标作业不写 ctl_batch（没有批次记录）—— 不算错误
         name = job or os.path.splitext(os.path.basename(path))[0]
@@ -1072,8 +1126,14 @@ async def list_runs(request: Request, limit: int = 20, job: str | None = None):
         tgt = Db(c.target_dsn)
         try:
             control.ensure_control(tgt)
-            _heal_stale_running(tgt)
-            rows = tgt.rows("SELECT * FROM ctl_batch ORDER BY started_at DESC LIMIT ?", (int(limit),))
+            _heal_stale_running(tgt, sess)
+            uid = _uid(sess)
+            if uid:      # v4.0.0：只看当前账号自己的批次（升级前 owner 为空的老批次仍可见）
+                rows = tgt.rows(
+                    "SELECT * FROM ctl_batch WHERE owner = ? OR owner IS NULL "
+                    "ORDER BY started_at DESC LIMIT ?", (uid, int(limit)))
+            else:
+                rows = tgt.rows("SELECT * FROM ctl_batch ORDER BY started_at DESC LIMIT ?", (int(limit),))
             items = []
             for b in rows:
                 m = mx.batch_metrics(tgt, b["batch_id"])
@@ -1098,18 +1158,19 @@ async def run_detail(request: Request, batch_id: str, job: str | None = None):
     sess, bad = _need(request)
     if bad:
         return bad
-    path, bad = _runs_job(job)
+    path, bad = _runs_job(sess, job)
     if bad:
         return bad
     if not path:
         return err(422, "还没有同步作业：请先在「作业」页新建一个作业")
     try:
-        c = _load_cfg_any(path)
+        c = _load_cfg_any(path, _uid(sess))
         tgt = Db(c.target_dsn)
         try:
-            _heal_stale_running(tgt)
+            control.ensure_control(tgt)
+            _heal_stale_running(tgt, sess)
             b = control.get_batch(tgt, batch_id)
-            if not b:
+            if not b or not _batch_visible(b, sess):
                 return err(404, f"批次不存在：{batch_id}")
             shards = control.list_shards(tgt, batch_id)
             recon = tgt.rows("SELECT * FROM ctl_recon WHERE batch_id=? ORDER BY layer", (batch_id,))
@@ -1134,13 +1195,21 @@ async def run_reconcile(request: Request, batch_id: str, job: str | None = None)
     bad = _need_csrf(request)
     if bad:
         return bad
-    path, bad = _runs_job(job)
+    path, bad = _runs_job(sess, job)
     if bad:
         return bad
     if not path:
         return err(422, "还没有同步作业：请先在「作业」页新建一个作业")
     try:
-        cfg = _load_cfg_any(path)
+        cfg = _load_cfg_any(path, _uid(sess))
+        tgt = Db(cfg.target_dsn)
+        try:
+            control.ensure_control(tgt)
+            b = control.get_batch(tgt, batch_id)
+            if not b or not _batch_visible(b, sess):
+                return err(404, f"批次不存在：{batch_id}")
+        finally:
+            tgt.close()
         res = rc.reconcile(cfg, batch_id=batch_id)
     except Exception as e:
         msg = str(e)
@@ -1151,18 +1220,18 @@ async def run_reconcile(request: Request, batch_id: str, job: str | None = None)
             "layers": [{"layer": l["layer"], "status": l["status"]} for l in res.get("layers", [])]}
 
 # ---------------- 数据质量（架构图：数据管理 / 数据质量管理） ----------------
-def _sync_job_cfg(job: str | None):
-    """按作业名取同步作业配置；不传就取用户作业目录里的默认同步作业。"""
+def _sync_job_cfg(sess, job: str | None):
+    """按作业名取同步作业配置；不传就取**当前账号**作业目录里的默认同步作业。"""
     if job:
-        path = _job_file(job)
+        path = _job_file(job, sess)
         if not path:
             return None, err(404, f"找不到作业：{job}")
     else:
-        path = _job_path()
+        path = _job_path(sess)
         if not path:
             return None, err(422, "还没有同步作业：请先在「作业」页新建一个作业")
     try:
-        return _load_cfg_any(path), None
+        return _load_cfg_any(path, _uid(sess)), None
     except ConfigError as e:
         return None, err(422, str(e))
     except FileNotFoundError:
@@ -1175,7 +1244,7 @@ async def get_quality(request: Request, job: str | None = None):
     sess, bad = _need(request)
     if bad:
         return bad
-    cfg, bad = _sync_job_cfg(job)
+    cfg, bad = _sync_job_cfg(sess, job)
     if bad:
         return bad
     tgt = Db(cfg.target_dsn)
@@ -1210,7 +1279,7 @@ async def run_quality(request: Request, job: str | None = None):
     bad = _need_csrf(request)
     if bad:
         return bad
-    cfg, bad = _sync_job_cfg(job)
+    cfg, bad = _sync_job_cfg(sess, job)
     if bad:
         return bad
     try:
@@ -1225,7 +1294,7 @@ async def get_standards(request: Request, job: str | None = None):
     sess, bad = _need(request)
     if bad:
         return bad
-    cfg, bad = _sync_job_cfg(job)
+    cfg, bad = _sync_job_cfg(sess, job)
     if bad:
         return bad
     tgt = Db(cfg.target_dsn)
@@ -1256,7 +1325,7 @@ async def seed_standards_api(request: Request, job: str | None = None):
     bad = _need_csrf(request)
     if bad:
         return bad
-    cfg, bad = _sync_job_cfg(job)
+    cfg, bad = _sync_job_cfg(sess, job)
     if bad:
         return bad
     tgt = Db(cfg.target_dsn)
@@ -1277,7 +1346,7 @@ async def std_view_api(request: Request, job: str | None = None):
     bad = _need_csrf(request)
     if bad:
         return bad
-    cfg, bad = _sync_job_cfg(job)
+    cfg, bad = _sync_job_cfg(sess, job)
     if bad:
         return bad
     tgt = Db(cfg.target_dsn)
@@ -1295,7 +1364,7 @@ async def std_items(request: Request, set_code: str, job: str | None = None):
     sess, bad = _need(request)
     if bad:
         return bad
-    cfg, bad = _sync_job_cfg(job)
+    cfg, bad = _sync_job_cfg(sess, job)
     if bad:
         return bad
     tgt = Db(cfg.target_dsn)
@@ -1317,7 +1386,7 @@ async def get_catalog(request: Request, job: str | None = None):
     sess, bad = _need(request)
     if bad:
         return bad
-    cfg, bad = _sync_job_cfg(job)
+    cfg, bad = _sync_job_cfg(sess, job)
     if bad:
         return bad
     tgt = Db(cfg.target_dsn)
@@ -1354,7 +1423,7 @@ async def catalog_snapshot(request: Request, job: str | None = None):
     bad = _need_csrf(request)
     if bad:
         return bad
-    cfg, bad = _sync_job_cfg(job)
+    cfg, bad = _sync_job_cfg(sess, job)
     if bad:
         return bad
     tgt = Db(cfg.target_dsn)
@@ -1376,7 +1445,7 @@ async def catalog_table(request: Request, schema: str = "public", table: str = "
         return bad
     if not table:
         return err(422, "缺少 table")
-    cfg, bad = _sync_job_cfg(job)
+    cfg, bad = _sync_job_cfg(sess, job)
     if bad:
         return bad
     tgt = Db(cfg.target_dsn)
@@ -1396,18 +1465,19 @@ async def catalog_table(request: Request, schema: str = "public", table: str = "
 
 
 # ---------------- 字段映射（架构图：数据封装 / 映射规格） ----------------
-def _mapping_job(name: str | None):
-    """按名字找映射规格；不传就取用户作业目录下第一个带 fields 的配置。"""
+def _mapping_job(sess, name: str | None):
+    """按名字找映射规格；不传就取**当前账号**作业目录下第一个带 fields 的配置。"""
     if name:
-        path = _job_file(name)
+        path = _job_file(name, sess)
         if not path:
             return None, err(404, f"找不到映射规格：{name}")
     else:
         path = ""
-        for fn in sorted(os.listdir(JOBS_DIR)):
+        jobs_dir = _jobs_dir(sess)
+        for fn in sorted(os.listdir(jobs_dir)):
             if not fn.endswith(".yaml"):
                 continue
-            p = os.path.join(JOBS_DIR, fn)
+            p = os.path.join(jobs_dir, fn)
             try:
                 with open(p, "r", encoding="utf-8") as f:
                     raw = __import__("yaml").safe_load(f) or {}
@@ -1454,7 +1524,7 @@ async def get_mapping(request: Request, job: str | None = None):
     sess, bad = _need(request)
     if bad:
         return bad
-    spec, bad = _mapping_job(job)
+    spec, bad = _mapping_job(sess, job)
     if bad:
         return bad
     return _mapping_detail(spec.path)
@@ -1468,7 +1538,7 @@ async def mapping_validate(request: Request, job: str | None = None):
     bad = _need_csrf(request)
     if bad:
         return bad
-    spec, bad = _mapping_job(job)
+    spec, bad = _mapping_job(sess, job)
     if bad:
         return bad
     try:
@@ -1487,7 +1557,7 @@ async def mapping_ddl(request: Request, job: str | None = None, apply: int = 0):
     bad = _need_csrf(request)
     if bad:
         return bad
-    spec, bad = _mapping_job(job)
+    spec, bad = _mapping_job(sess, job)
     if bad:
         return bad
     try:
@@ -1519,7 +1589,7 @@ async def mapping_sync(request: Request, job: str | None = None, reset: int = 0)
     bad = _need_csrf(request)
     if bad:
         return bad
-    spec, bad = _mapping_job(job)
+    spec, bad = _mapping_job(sess, job)
     if bad:
         return bad
     try:
@@ -1530,6 +1600,7 @@ async def mapping_sync(request: Request, job: str | None = None, reset: int = 0)
         return err(422, "映射校验未通过：" + "；".join(f"{c['code']} {c['message']}" for c in fails))
     try:
         cfg = spec.to_job()
+        cfg.owner = _uid(sess)                # v4.0.0：批次归属当前账号
         engine.init_all(cfg, create_source=False, force=bool(reset))
         spec.miss.clear()
         stats = engine.run(cfg, log=lambda *a, **k: None)
@@ -1549,7 +1620,7 @@ async def std_tables(request: Request):
     sess, bad = _need(request)
     if bad:
         return bad
-    return st.summarize()
+    return st.summarize(owner=_uid(sess))
 
 
 @router.post("/std-tables/import")
@@ -1583,13 +1654,13 @@ async def import_std_table(request: Request, file: UploadFile = File(...)):
     if not data:
         return err(422, "文件是空的")
     try:
-        res = st.import_bytes(name, data)
+        res = st.import_bytes(name, data, owner=_uid(sess))
     except ValueError as e:
         return err(422, str(e))
     except Exception as e:
         return err(422, f"解析失败：{type(e).__name__}: {e}")
     return {"ok": True, "imported": res["imported"], "rule_file": res.get("rule_file", ""),
-            "summary": st.summarize()}
+            "summary": st.summarize(owner=_uid(sess))}
 
 
 @router.delete("/std-tables/files/{name}")
@@ -1602,14 +1673,14 @@ async def delete_std_table_file(request: Request, name: str):
     if bad:
         return bad
     try:
-        res = st.delete_rule_file(name)
+        res = st.delete_rule_file(name, owner=_uid(sess))
     except ValueError as e:
         return err(422, str(e))
     except Exception as e:
         return err(500, f"删除规则表文件失败：{type(e).__name__}: {e}")
     if not res["existed"] and not res["removed_tables"]:
         return err(404, f"规则表文件不存在：{name}")
-    return {"ok": True, **res, "summary": st.summarize()}
+    return {"ok": True, **res, "summary": st.summarize(owner=_uid(sess))}
 
 
 @router.get("/std-tables/{table}")
@@ -1618,7 +1689,7 @@ async def std_table_detail(request: Request, table: str):
     sess, bad = _need(request)
     if bad:
         return bad
-    t = st.get_table(table)
+    t = st.get_table(table, owner=_uid(sess))
     if not t:
         return err(404, f"标准表不存在：{table}（先跑 python -m syncguard spec --do import）")
     return t
@@ -1641,7 +1712,7 @@ async def mappings_auto_match(request: Request):
 _MAP_FIELD_KINDS = ("source", "const", "concat")
 
 
-def _build_mapping_cfg(body: dict, name: str):
+def _build_mapping_cfg(body: dict, name: str, sess=None):
     """校验拖拽设计器提交的映射规格（与 mapping.load_mapping 的格式一致）。"""
     src = body.get("source") or {}
     tgt = body.get("target") or {}
@@ -1649,9 +1720,11 @@ def _build_mapping_cfg(body: dict, name: str):
     dst_conn = str(tgt.get("connection") or "").strip()
     for label, conn_name in (("源连接", src_conn), ("目标连接", dst_conn)):
         try:
-            cs.find(conn_name)
+            p_conn = cs.find(conn_name)
         except cs.ConnError as e:
             return None, err(422, f"{label}不存在：{conn_name or '未选择'}（{e}）")
+        if _conn_hidden(sess, p_conn):   # v4.0.0：仅管理员可见的连接，非管理员按名引用也当不存在
+            return None, err(404, f"找不到连接：{conn_name}")
     src_table = _norm_table(str(src.get("table") or "").strip())
     dst_table = _norm_table(str(tgt.get("table") or "").strip())
     for label, table in (("源表", src_table), ("目标表", dst_table)):
@@ -1734,7 +1807,7 @@ def _build_mapping_cfg(body: dict, name: str):
         "key": key,
         "shard": {"column": shard_column, "size": shard_size},
         "page": {"size": 1000},
-        "run_dir": os.path.join(cs.home_dir(), "runs"),
+        "run_dir": _runs_dir(sess),
         "fields": fields,
     }
     return cfg, None
@@ -1753,11 +1826,12 @@ async def create_mapping(request: Request):
     name = str(body.get("name") or "").strip()
     if not _JOB_NAME_RE.match(name) or name in (".", ".."):
         return err(422, "映射名称需为 1-64 位中英文、数字、下划线或短横线")
-    os.makedirs(JOBS_DIR, exist_ok=True)
-    path = os.path.join(JOBS_DIR, f"{name}.yaml")
+    jobs_dir = _jobs_dir(sess)
+    os.makedirs(jobs_dir, exist_ok=True)
+    path = os.path.join(jobs_dir, f"{name}.yaml")
     if os.path.exists(path):
         return err(409, f"映射规格已存在：{name}")
-    cfg, bad = _build_mapping_cfg(body, name)
+    cfg, bad = _build_mapping_cfg(body, name, sess)
     if bad:
         return bad
     _write_job_yaml(path, cfg)
@@ -1778,7 +1852,7 @@ async def update_mapping(request: Request, name: str):
     bad = _need_csrf(request)
     if bad:
         return bad
-    path = _job_file(name)
+    path = _job_file(name, sess)
     if not path:
         return err(404, f"找不到映射规格：{name}")
     with open(path, "r", encoding="utf-8") as f:
@@ -1786,7 +1860,7 @@ async def update_mapping(request: Request, name: str):
     if "fields" not in raw:
         return err(422, "只有映射规格（带 fields 的配置）可以在这里修改")
     body = await request.json()
-    cfg, bad = _build_mapping_cfg(body, name)
+    cfg, bad = _build_mapping_cfg(body, name, sess)
     if bad:
         return bad
     merged = dict(raw)
@@ -1814,7 +1888,7 @@ async def metadata_lineage(request: Request):
     if bad:
         return bad
     try:
-        return lin.collect(JOBS_DIR)
+        return lin.collect(_jobs_dir(sess))
     except Exception as e:
         return err(502, f"{type(e).__name__}: {e}")
 
@@ -1825,7 +1899,7 @@ async def metadata_storage(request: Request, job: str | None = None):
     sess, bad = _need(request)
     if bad:
         return bad
-    cfg, bad = _sync_job_cfg(job)
+    cfg, bad = _sync_job_cfg(sess, job)
     if bad:
         return bad
     tgt = Db(cfg.target_dsn)
@@ -1880,7 +1954,7 @@ async def get_layers(request: Request):
     if bad:
         return bad
     try:
-        return lay.collect(JOBS_DIR)
+        return lay.collect(_jobs_dir(sess))
     except Exception as e:
         return err(502, f"{type(e).__name__}: {e}")
 
@@ -1892,7 +1966,7 @@ async def get_security(request: Request, job: str | None = None):
     sess, bad = _need(request)
     if bad:
         return bad
-    cfg, bad = _sync_job_cfg(job)
+    cfg, bad = _sync_job_cfg(sess, job)
     if bad:
         return bad
     cols = list(cfg.columns or []) + list(cfg.tech_cols or [])
@@ -1913,7 +1987,7 @@ async def quality_interface(request: Request, job: str | None = None):
     sess, bad = _need(request)
     if bad:
         return bad
-    cfg, bad = _sync_job_cfg(job)
+    cfg, bad = _sync_job_cfg(sess, job)
     if bad:
         return bad
     try:
@@ -1923,13 +1997,16 @@ async def quality_interface(request: Request, job: str | None = None):
 
 
 # ---------------- 调度（架构图：获取层 / ETL 调度工具） ----------------
-def _sched_jobs() -> list[dict]:
-    """用户作业目录下的同步作业（排除映射规格与指标作业）。"""
+def _sched_jobs(sess=None) -> list[dict]:
+    """当前账号作业目录下的同步作业（排除映射规格与指标作业）。"""
+    jobs_dir = _jobs_dir(sess)
     out = []
-    for fn in sorted(os.listdir(JOBS_DIR)):
+    if not os.path.isdir(jobs_dir):
+        return out
+    for fn in sorted(os.listdir(jobs_dir)):
         if not fn.endswith(".yaml"):
             continue
-        path = os.path.join(JOBS_DIR, fn)
+        path = os.path.join(jobs_dir, fn)
         try:
             with open(path, "r", encoding="utf-8") as f:
                 raw = __import__("yaml").safe_load(f) or {}
@@ -1949,12 +2026,13 @@ async def list_schedules_api(request: Request):
     if bad:
         return bad
     try:
-        sched = {s["name"]: s for s in sch.list_schedules()}
+        owner = _uid(sess)
+        sched = {s["name"]: s for s in sch.list_schedules(owner=owner)}
         jobs = []
-        for j in _sched_jobs():
+        for j in _sched_jobs(sess):
             j["schedule"] = sched.get(j["name"])
             jobs.append(j)
-        return {"jobs": jobs, "runs": sch.recent_runs(20)}
+        return {"jobs": jobs, "runs": sch.recent_runs(20, owner=owner)}
     except Exception as e:
         return err(502, f"{type(e).__name__}: {e}")
 
@@ -1969,7 +2047,7 @@ async def schedules_run_due(request: Request):
     if bad:
         return bad
     try:
-        return {"ran": sch.run_due(JOBS_DIR)}
+        return {"ran": sch.run_due(_jobs_dir(sess), owner=_uid(sess))}
     except Exception as e:
         return err(502, f"{type(e).__name__}: {e}")
 
@@ -1982,14 +2060,14 @@ async def set_schedule_api(request: Request, name: str):
     bad = _need_csrf(request)
     if bad:
         return bad
-    if not _job_file(name):
+    if not _job_file(name, sess):
         return err(404, f"找不到作业：{name}")
     body = await request.json()
     cron = (body.get("cron") or "").strip()
     if not cron:
         return err(422, "缺少 cron")
     try:
-        return sch.set_schedule(name, cron, bool(body.get("enabled", True)))
+        return sch.set_schedule(name, cron, bool(body.get("enabled", True)), owner=_uid(sess))
     except sch.CronError as e:
         return err(422, str(e))
 
@@ -2002,7 +2080,7 @@ async def delete_schedule_api(request: Request, name: str):
     bad = _need_csrf(request)
     if bad:
         return bad
-    if not sch.remove_schedule(name):
+    if not sch.remove_schedule(name, owner=_uid(sess)):
         return err(404, f"没有这个调度：{name}")
     return {"ok": True}
 
@@ -2011,8 +2089,13 @@ async def delete_schedule_api(request: Request, name: str):
 _STUDIO_FILE = "studio.json"
 
 
-def _studio_doc() -> dict:
-    doc = localstore.read_json(_STUDIO_FILE, {}) or {}
+def _studio_key(sess) -> str:
+    """v4.0.0：工作台布局按账号隔离（SYNCGUARD_HOME/users/<账号>/studio.json）。"""
+    return workspace.state_key(_uid(sess), _STUDIO_FILE)
+
+
+def _studio_doc(sess) -> dict:
+    doc = localstore.read_json(_studio_key(sess), {}) or {}
     if not isinstance(doc, dict):
         doc = {}
     flows = doc.get("flows") if isinstance(doc.get("flows"), dict) else {}
@@ -2028,7 +2111,7 @@ async def get_studio_layout(request: Request):
     if bad:
         return bad
     try:
-        return _studio_doc()
+        return _studio_doc(sess)
     except Exception as e:
         return err(502, f"{type(e).__name__}: {e}")
 
@@ -2089,7 +2172,7 @@ async def put_studio_layout(request: Request):
         return doc
 
     try:
-        doc = localstore.update_json(_STUDIO_FILE, {}, apply)
+        doc = localstore.update_json(_studio_key(sess), {}, apply)
     except Exception as e:
         return err(502, f"{type(e).__name__}: {e}")
     return {"flows": doc.get("flows") or {}, "positions": doc.get("positions") or {},

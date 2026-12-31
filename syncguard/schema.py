@@ -75,7 +75,8 @@ CONTROL_DDL = [
         finished_at   TIMESTAMPTZ,
         total_shards  INTEGER NOT NULL DEFAULT 0,
         params        TEXT,
-        note          TEXT
+        note          TEXT,
+        owner         TEXT
     )""",
     """CREATE TABLE IF NOT EXISTS ctl_shard (
         batch_id     TEXT NOT NULL,
@@ -168,6 +169,7 @@ CONTROL_COMMENTS = {
             "total_shards": "本批次分片总数",
             "params": "本次运行的参数快照（JSON）：分片大小、分页大小、写模式等",
             "note": "备注，例如回滚删除行数",
+            "owner": "批次归属账号（v4.0.0 账号隔离）；升级前的老批次为空",
         },
     ),
     "ctl_shard": (

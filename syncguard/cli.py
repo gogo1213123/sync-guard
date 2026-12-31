@@ -274,24 +274,37 @@ def cmd_conn(a):
         print(f"失败：{type(e).__name__}: {e}")
         return 3
 
+def _cli_owner(a) -> str:
+    """v4.0.0：命令行按账号找工作区 —— --user / SYNCGUARD_USER，否则只有一个启用账号时用它。"""
+    name = (getattr(a, "user", None) or os.environ.get("SYNCGUARD_USER") or "").strip()
+    if name:
+        return name
+    active = [u["username"] for u in auth.list_users() if u.get("active")]
+    if len(active) == 1:
+        return active[0]
+    raise SystemExit("请用 --user 指定账号（现在有多个账号，不知道用哪个工作区）："
+                     "syncguard ... --user admin ...")
+
+
 def cmd_spec(a):
-    """采集目录（两份 Word）→ 标准表目录 SYNCGUARD_HOME/std_tables.json。"""
+    """采集目录（两份 Word）→ 账号工作区的标准表目录 std_tables.json。"""
     from syncguard import stdtables as st
 
+    owner = _cli_owner(a)
     if a.do == "import":
         if not a.file:
             print("请用 --file 指定 DOCX 或文本导出（可重复）："
                   "python -m syncguard spec --do import --file 核心数据集.docx --file 全民健康.txt")
             return 2
-        doc = st.import_files(a.file)
+        doc = st.import_files(a.file, owner=owner)
         print(f"已导入 {len(doc['tables'])} 张标准表、"
-              f"{sum(len(t['fields']) for t in doc['tables'])} 个字段 → {st.catalog_path()}")
+              f"{sum(len(t['fields']) for t in doc['tables'])} 个字段 → {st.catalog_path(owner=owner)}")
         for s in doc["sources"]:
             print(f"  - {s['name']}（{s['file']}）：{s['tables']} 表 / {s['fields']} 字段")
         return 0
 
     if a.do == "show":
-        t = st.get_table(a.table or "")
+        t = st.get_table(a.table or "", owner=owner)
         if not t:
             print(f"找不到标准表：{a.table or '(未指定 --table)'}")
             return 1
@@ -301,7 +314,7 @@ def cmd_spec(a):
             print(f"  {i:>3}  {f['code']:<32} {f.get('name', ''):<18} {f.get('pg_type', ''):<16} {mark}  {f.get('note', '')[:40]}")
         return 0
 
-    doc = st.summarize()
+    doc = st.summarize(owner=owner)
     if not doc["items"]:
         print("还没有标准表目录：python -m syncguard spec --do import --file <docx|txt>")
         return 1
@@ -371,11 +384,12 @@ def cmd_map(a):
     return 2
 
 def cmd_schedule(a):
-    from syncguard import scheduler as sch
-    jobs_dir = os.path.join(ROOT, "jobs")
+    from syncguard import jobstore, scheduler as sch
+    owner = _cli_owner(a)
+    jobs_dir = jobstore.jobs_dir_for(owner)
     try:
         if a.do == "list":
-            rows = sch.list_schedules()
+            rows = sch.list_schedules(owner=owner)
             if not rows:
                 print("还没有调度。用法：syncguard schedule --do set --name outpatient_diag --cron '0 2 * * *'")
                 return 0
@@ -388,22 +402,22 @@ def cmd_schedule(a):
             if not a.name or not a.cron:
                 print("set 需要 --name 和 --cron")
                 return 2
-            r = sch.set_schedule(a.name, a.cron)
+            r = sch.set_schedule(a.name, a.cron, owner=owner)
             print(f"已设置调度：{a.name}  cron={r['cron']}  下次 {r['next_run_at']}")
             return 0
         if a.do == "rm":
-            ok = sch.remove_schedule(a.name or "")
+            ok = sch.remove_schedule(a.name or "", owner=owner)
             print("已删除调度" if ok else "没有这个调度")
             return 0 if ok else 1
         if a.do in ("enable", "disable"):
-            r = sch.set_enabled(a.name or "", a.do == "enable")
+            r = sch.set_enabled(a.name or "", a.do == "enable", owner=owner)
             if not r:
                 print("没有这个调度")
                 return 1
             print(f"{a.name}: 已{a.do}")
             return 0
         if a.do == "run-due":
-            ran = sch.run_due(jobs_dir)
+            ran = sch.run_due(jobs_dir, owner=owner)
             print(f"本次执行 {len(ran)} 个到期任务")
             for x in ran:
                 print(f"  {x['name']:<22}{x['status']:<8}{x['batch_id']}  {x['message']}")
@@ -665,12 +679,14 @@ def build_parser():
     sp.add_argument("--do", choices=["import", "list", "show"], default="list")
     sp.add_argument("--file", action="append", default=[], help="DOCX 或其文本导出 txt（可重复传）")
     sp.add_argument("--table", help="show 时的标准表名（如 t_patient / ods_outpatient_info）")
+    sp.add_argument("--user", help="账号名（v4.0.0 起标准表按账号隔离；多个账号时必须指定）")
     sp.set_defaults(func=cmd_spec)
 
     sp = sub.add_parser("schedule", help="ETL 调度：按 cron 定时运行作业")
     sp.add_argument("--do", choices=["list", "set", "rm", "enable", "disable", "run-due"], default="list")
     sp.add_argument("--name", help="作业名（用户作业目录 SYNCGUARD_HOME/jobs 下的文件名）")
     sp.add_argument("--cron", help="5 段 cron，例：0 2 * * *")
+    sp.add_argument("--user", help="账号名（v4.0.0 起作业 / 调度按账号隔离；多个账号时必须指定）")
     sp.set_defaults(func=cmd_schedule)
 
     sp = sub.add_parser("aggregate", help="企业模型：主题聚合（group_by + count/sum/avg/min/max）")

@@ -1518,7 +1518,7 @@ def _write_std_catalog():
             ],
         }],
     }
-    st.save_catalog(doc)
+    st.save_catalog(doc, owner="admin")     # v4.0.0：标准表按账号隔离（client 默认登录 admin）
     return doc
 
 
@@ -1728,8 +1728,8 @@ def test_rule_table_files_folder_and_delete(client):
                     headers=h)
     assert r.status_code == 200, r.text
     assert "ods_f2" in [i["table"] for i in client.get("/api/v1/std-tables").json()["items"]]
-    from syncguard import stdtables as st
-    os.remove(os.path.join(st.rule_tables_dir(), "second.csv"))
+    rule_dir = client.get("/api/v1/std-tables").json()["dir"]   # v4.0.0：当前账号的 rule_tables 目录
+    os.remove(os.path.join(rule_dir, "second.csv"))
     assert "ods_f2" not in [i["table"] for i in client.get("/api/v1/std-tables").json()["items"]]
 
 

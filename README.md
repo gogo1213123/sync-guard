@@ -71,6 +71,7 @@ python -m syncguard demo --job examples/jobs/outpatient_diag_pg.yaml --rows 5000
 | v1.11.0 | 收尾修复 | 内置报表改 PG 数据源；`aggregate` 支持 `null_label`（NULL 归入「未知」）；用户创建 201 / 校验错误统一 JSON；`/users` 路由守卫 |
 | v1.12.0 | 导航与首页改版 | 8 顶栏 → 5 工作域 + 管理员「系统管理」；常驻左栏 + 页内子标签；任务优先首页；`Ctrl+K` 页面搜索 + 最近访问；作业/运行/质量/调度/血缘中文化；目录与数据标准非属主 `42501` 权限修复 |
 | v1.13.0 | 聚焦核心流程 + 业务表名 | 主导航收敛为 4 项（首页 / 同步作业 / 数据资产 / 更多功能）；首页明确“选择作业 → 预检 → 运行 → 对账”四步；新增表/作业中文业务名映射与「业务表 / 内部表」切换；README 清理经历相关表述 |
+| **v4.0.0** | **账号工作区隔离** | 每个账号一个工作区 `SYNCGUARD_HOME/users/<账号>/`：作业 / 映射、工作台、调度、任务、规则表、运行记录都按账号隔离；升级自动把旧共享数据迁进 admin 工作区；`ctl_batch` 加 `owner`（批次 / 作业锁按账号）；CLI `--user` |
 | v3.1.0 | 测试库仅管理员可见 + 20M 验证入档 | 连接档案 `admin_only`（仅 admin 可见 / 可用；非 admin 列表不可见、按名访问 404）；仓库 demo 连接与本机 syncguard_src/dst 已标上；README 新增「2000 万行验证（v3.0.2 实测）」 |
 | v3.0.2 | 同作业单实例锁 | `engine.job_lock()`：`pg_try_advisory_lock(hashtext('syncguard:'||job))` —— 同一作业同时只允许一个批次（`run` / `run_parallel` 父进程拿，worker 不重复拿）；拿不到抛 `JobBusy`（API 409 / CLI 4），不建批次 |
 | v3.0.1 | upsert 归属 + 回滚核验 | 加 `_first_batch_id`（首次写入批次，upsert 覆盖不改）；回滚 `conflicts` 能数出「本批创建后被更晚批次覆盖」的行（只统计不删）；L2 详情加 `first_batch_rows`；老目标表 init/run 时自动补列并用 `_batch_id` 回填 |
@@ -490,6 +491,33 @@ target:
 - 界面：新建连接表单里勾「仅管理员可见（测试库）」；列表的「来源」列会给这类连接打「仅管理员」标
 - 命令行：`python -m syncguard conn add --name demo_x --dsn ... --admin-only`
 - 仓库 demo 连接（`demo_pg_src` / `demo_pg_dst`）已默认标上 `admin_only: true`
+
+### 账号工作区隔离（v4.0.0）
+
+每个账号一个独立工作区：`SYNCGUARD_HOME/users/<账号>/` —— 换账号登录看到的是自己的东西，
+作业 / 映射规格、工作台布局、调度、异步任务、规则表与标准表、运行记录都按账号隔离。
+
+```
+SYNCGUARD_HOME/
+  users.json / session.key / connections.yaml    ← 全局：账号、会话密钥、本机连接档案（管理员维护）
+  users/<账号>/
+    jobs/          作业 & 映射规格 YAML
+    runs/          对账报告等运行产物（新建作业的默认 run_dir）
+    studio.json    开发工作台布局
+    scheduler.json 调度配置与运行记录
+    tasks.json + task_logs/     异步任务与日志
+    std_tables.json + rule_tables/  标准表目录 / 导入的规则表（统一 CSV）
+    tmp/           docx 解析临时目录
+```
+
+- **升级迁移**：v3.x 的共享数据在 `SYNCGUARD_HOME` 根下；升级后第一次 `python run_web.py` 会把它们整体搬进
+  `admin` 工作区（只迁一次，记在 `users/.legacy_migrated.json`）。老批次（`ctl_batch.owner` 为空）仍可见。
+- **运行记录**：`ctl_batch` 加 `owner` 列 —— 新建批次记当前账号；`/runs` 只列自己的批次；
+  `/runs/{batch_id}`、`/runs/{batch_id}/reconcile` 别人的批次 → 404；作业锁 key 带账号（同名作业互不阻塞）。
+- **命令行**：`syncguard spec ... --user <账号>`、`syncguard schedule ... --user <账号>`（也可 `SYNCGUARD_USER`；
+  只有一个启用账号时自动取它）。
+- **连接档案仍是全局的**（`connections.yaml`，管理员维护，`admin_only` 决定非管理员能否看到）——
+  账号隔离的是「账号自己的东西」，连接是这台机器的部署配置。
 
 ---
 

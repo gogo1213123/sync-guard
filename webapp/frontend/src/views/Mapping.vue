@@ -84,7 +84,7 @@
       </el-card>
 
       <div v-else-if="!warning" class="empty-tip">
-        没有映射规格（用户作业目录中带 fields 的配置；示例见 examples/jobs/map_outpatient_diag.yaml）。
+        没有映射规格（当前账号作业目录中带 fields 的配置；示例见 examples/jobs/map_outpatient_diag.yaml）。
       </div>
     </template>
 
@@ -366,7 +366,7 @@
     <el-dialog v-model="ruleFilesVisible" title="已导入的规则表文件" width="760px">
       <div class="rules-hint">
         每次导入都会归一化成一份统一格式 CSV 存到规则表文件夹：
-        <code class="mono">{{ ruleFilesDir || 'SYNCGUARD_HOME/rule_tables' }}</code>
+        <code class="mono">{{ ruleFilesDir || 'SYNCGUARD_HOME/users/<账号>/rule_tables' }}</code>
         （可直接用 Excel 打开、也能重新导入）。删掉文件后，它带来的标准表会一起从下拉里消失。
       </div>
       <el-table v-if="ruleFiles.length" :data="ruleFiles" size="small" max-height="360">

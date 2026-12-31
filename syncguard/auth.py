@@ -17,6 +17,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import time
 
@@ -28,6 +29,8 @@ _ROLE_RANK = {"viewer": 1, "operator": 2, "admin": 3}
 PBKDF2_ROUNDS = 200_000
 COOKIE_NAME = "sg_session"
 _USERS_FILE = "users.json"
+# v4.0.0：账号名直接当工作区目录名，建号时就要和 workspace.check_username 同一套规则挡住路径字符
+_USERNAME_RE = re.compile(r"^[A-Za-z0-9_.-]{2,32}$")
 
 
 class AuthError(RuntimeError):
@@ -91,6 +94,8 @@ def create_user(username: str, password: str, role: str = "viewer") -> None:
     username = (username or "").strip()
     if not username:
         raise AuthError("用户名不能为空")
+    if not _USERNAME_RE.fullmatch(username) or username in (".", ".."):
+        raise AuthError("用户名需为 2~32 位字母、数字、下划线、点或连字符")
     if role not in ROLES:
         raise AuthError(f"角色只能是 {'/'.join(ROLES)}")
     pwd_hash = hash_password(password)

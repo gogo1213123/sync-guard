@@ -37,7 +37,7 @@ def reconcile(cfg: JobConfig, batch_id: str | None = None, write_report: bool = 
     src = Db(cfg.source_dsn)
     tgt = Db(cfg.target_dsn)
     if not batch_id:
-        b = control.latest_batch(tgt, cfg.name)
+        b = control.latest_batch(tgt, cfg.name, owner=cfg.owner or None)
         if not b:
             raise RuntimeError("没有可对账的批次")
         batch_id = b["batch_id"]

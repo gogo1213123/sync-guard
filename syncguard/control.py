@@ -28,6 +28,29 @@ def new_batch_id() -> str:
 def ensure_control(db: Db) -> None:
     """补建控制表：先探一遍（已存在就跳过）；缺表又没建表权限 → DdlPermissionError 写清属主 / 该授什么权。"""
     dbprobe.raise_if_denied(dbprobe.apply_ddl(db, CONTROL_DDL))
+    ensure_batch_owner_column(db)      # v4.0.0：老库的控制表补 owner 列
+
+
+def has_batch_owner_column(db: Db) -> bool:
+    """v4.0.0：ctl_batch 有没有 owner 列（升级前建的老控制表没有）。"""
+    return bool(db.scalar(
+        "SELECT 1 FROM information_schema.columns "
+        "WHERE table_schema = current_schema() AND table_name = 'ctl_batch' "
+        "AND column_name = 'owner'"))
+
+
+def ensure_batch_owner_column(db: Db) -> None:
+    """v4.0.0：老库的 ctl_batch 补 owner 列（升级前没有账号隔离，老批次 owner 留空）。"""
+    if has_batch_owner_column(db):
+        return
+    try:
+        db.execute("ALTER TABLE ctl_batch ADD COLUMN IF NOT EXISTS owner TEXT")
+    except Exception as e:
+        if getattr(e, "pgcode", None) == "42501":
+            raise dbprobe.DdlPermissionError(
+                "给控制表 ctl_batch 补列 owner 失败：当前账号不是它的属主。\n"
+                "  让属主执行：ALTER TABLE ctl_batch ADD COLUMN IF NOT EXISTS owner TEXT;") from None
+        raise
 
 
 def audit(db: Db, batch_id: str | None, event: str, detail: str = "") -> None:
@@ -37,13 +60,16 @@ def audit(db: Db, batch_id: str | None, event: str, detail: str = "") -> None:
     )
 
 
-def create_batch(db: Db, job: str, shards: list[dict], params: dict) -> str:
+def create_batch(db: Db, job: str, shards: list[dict], params: dict,
+                 owner: str | None = None) -> str:
+    """建批次。v4.0.0：owner = 账号（ctl_batch.owner）；不传（CLI / 旧调用）记 NULL。"""
     batch_id = new_batch_id()
     with db.transaction():
         db.execute(
-            "INSERT INTO ctl_batch(batch_id, job, status, started_at, total_shards, params) "
-            "VALUES (?,?,?,?,?,?)",
-            (batch_id, job, "running", now(), len(shards), json.dumps(params, ensure_ascii=False)),
+            "INSERT INTO ctl_batch(batch_id, job, status, started_at, total_shards, params, owner) "
+            "VALUES (?,?,?,?,?,?,?)",
+            (batch_id, job, "running", now(), len(shards),
+             json.dumps(params, ensure_ascii=False), owner or None),
         )
         for s in shards:
             db.execute(
@@ -58,17 +84,25 @@ def get_batch(db: Db, batch_id: str):
     return db.one("SELECT * FROM ctl_batch WHERE batch_id=?", (batch_id,))
 
 
-def latest_batch(db: Db, job: str):
+def latest_batch(db: Db, job: str, owner: str | None = None):
+    """最近一个批次。v4.0.0：传 owner 就只看这个账号的（账号之间同名作业互不串）。"""
+    if owner:
+        return db.one(
+            "SELECT * FROM ctl_batch WHERE job=? AND owner=? ORDER BY started_at DESC LIMIT 1",
+            (job, owner))
     return db.one("SELECT * FROM ctl_batch WHERE job=? ORDER BY started_at DESC LIMIT 1", (job,))
 
-def last_committed_rows(db: Db, job: str) -> int | None:
+def last_committed_rows(db: Db, job: str, owner: str | None = None) -> int | None:
     """上一批成功批次实际读了多少行（v2.0.1，用于「源端大幅缩水」熔断）。
 
-    没有历史批次时返回 None（首跑不参与跌幅比较）。
+    没有历史批次时返回 None（首跑不参与跌幅比较）。v4.0.0：传 owner 就只看这个账号的批次。
     """
-    row = db.one(
-        "SELECT batch_id FROM ctl_batch WHERE job=? AND status='committed' "
-        "ORDER BY started_at DESC LIMIT 1", (job,))
+    sql = "SELECT batch_id FROM ctl_batch WHERE job=? AND status='committed'"
+    args: list = [job]
+    if owner:
+        sql += " AND owner=?"
+        args.append(owner)
+    row = db.one(sql + " ORDER BY started_at DESC LIMIT 1", tuple(args))
     if not row:
         return None
     return db.scalar(

@@ -1,8 +1,9 @@
 """v1.7.0 异步任务队列：把作业放到后台按顺序执行，实时把日志写到独立日志文件。
 
 设计：
-- 元数据存 SYNCGUARD_HOME/tasks.json，日志存 SYNCGUARD_HOME/task_logs/<id>.log
-  （仓库外，和账号 / 调度 / 连接档案同目录）；任务状态 queued → running → done / failed。
+- 元数据按账号存（v4.0.0：SYNCGUARD_HOME/users/<账号>/tasks.json，日志在 users/<账号>/task_logs/<id>.log；
+  不传 owner 时退回旧路径 SYNCGUARD_HOME/tasks.json —— 兼容命令行 / 老测试）；
+  任务状态 queued → running → done / failed。
 - 一个 daemon worker 线程 + 内存队列，同时只跑 1 个作业；首次 submit 时才懒启动线程，
   import 本模块不会起线程；队列清空后 worker 自行退出，下次 submit 再拉起。
 - 元数据用 localstore 的原子 JSON 写入；日志逐行追加并 flush，轮询可实时看到。
@@ -21,6 +22,7 @@ import time
 import uuid
 
 from syncguard import localstore
+from syncguard import workspace
 
 FMT = "%Y-%m-%d %H:%M:%S"
 _TASKS_FILE = "tasks.json"
@@ -29,7 +31,7 @@ _LOG_DIR = "task_logs"
 # v2.0.1：以前 queue 无上限，operator 连点「运行」就能把内存与 tasks.json 撞满。
 # 满了返回 429，让用户等前面的任务跑完。
 QUEUE_MAX = 200
-_Q: "queue.Queue[tuple[str, str, str]]" = queue.Queue(maxsize=QUEUE_MAX)
+_Q: "queue.Queue[tuple[str, str, str, str | None]]" = queue.Queue(maxsize=QUEUE_MAX)
 
 class TaskQueueFull(RuntimeError):
     """队列已满（v2.0.1）；API 层转成 429。"""
@@ -37,8 +39,13 @@ _LOCK = threading.Lock()
 _WORKER: threading.Thread | None = None
 
 
-def state_path() -> str:
-    return localstore.path_for(_TASKS_FILE)
+def _state_key(owner: str | None = None) -> str:
+    """v4.0.0：任务元数据按账号分文件（users/<账号>/tasks.json）；owner 为空走旧路径。"""
+    return workspace.state_key(owner, _TASKS_FILE) if owner else _TASKS_FILE
+
+
+def state_path(owner: str | None = None) -> str:
+    return localstore.path_for(_state_key(owner))
 
 
 def _now() -> str:
@@ -82,27 +89,28 @@ def _task_view(raw: object, log: str | None = None) -> dict:
     return out
 
 
-def _log_path(task_id: str) -> str:
-    return localstore.path_for(os.path.join(_LOG_DIR, f"{task_id}.log"))
+def _log_path(task_id: str, owner: str | None = None) -> str:
+    name = os.path.join(_LOG_DIR, f"{task_id}.log")
+    return localstore.path_for(workspace.state_key(owner, name) if owner else name)
 
 
-def _touch_log(task_id: str) -> None:
-    path = _log_path(task_id)
+def _touch_log(task_id: str, owner: str | None = None) -> None:
+    path = _log_path(task_id, owner)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "a", encoding="utf-8", newline="\n"):
         pass
 
 
-def _append_log(task_id: str, text: str) -> None:
-    path = _log_path(task_id)
+def _append_log(task_id: str, text: str, owner: str | None = None) -> None:
+    path = _log_path(task_id, owner)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "a", encoding="utf-8", newline="\n") as f:
         f.write(text)
         f.flush()
 
 
-def _read_log(task_id: str) -> str:
-    path = _log_path(task_id)
+def _read_log(task_id: str, owner: str | None = None) -> str:
+    path = _log_path(task_id, owner)
     try:
         with open(path, "r", encoding="utf-8", errors="replace", newline="") as f:
             return f.read()
@@ -110,7 +118,7 @@ def _read_log(task_id: str) -> str:
         return ""
 
 
-def _update_task(task_id: str, **fields) -> None:
+def _update_task(task_id: str, owner: str | None = None, **fields) -> None:
     def apply(doc: dict) -> dict:
         tasks = _tasks_map(doc)
         raw = tasks.get(task_id)
@@ -119,12 +127,12 @@ def _update_task(task_id: str, **fields) -> None:
             tasks[task_id] = raw
         return doc
 
-    localstore.update_json(_TASKS_FILE, _empty_state(), apply)
+    localstore.update_json(_state_key(owner), _empty_state(), apply)
 
 
 # ------------------------------------------------------------------ 公开 API
-def submit(job_name: str, jobs_dir: str) -> str:
-    """提交一个异步任务，返回 task_id（T + 时间戳 + 随机）。"""
+def submit(job_name: str, jobs_dir: str, owner: str | None = None) -> str:
+    """提交一个异步任务，返回 task_id（T + 时间戳 + 随机）。v4.0.0：owner = 账号。"""
     job_name = (job_name or "").strip()
     task_id = _new_id()
     created = _now()
@@ -142,12 +150,12 @@ def submit(job_name: str, jobs_dir: str) -> str:
             }
             return doc
 
-        localstore.update_json(_TASKS_FILE, _empty_state(), insert)
+        localstore.update_json(_state_key(owner), _empty_state(), insert)
         try:
-            _Q.put_nowait((task_id, job_name, jobs_dir))
+            _Q.put_nowait((task_id, job_name, jobs_dir, owner))
         except queue.Full:
             # 没进队列就把状态改成 rejected，不留下一个永远 queued 的僵尸任务
-            _update_task(task_id, status="rejected",
+            _update_task(task_id, owner=owner, status="rejected",
                          message=f"任务队列已满（上限 {QUEUE_MAX}），本次未执行")
             raise TaskQueueFull(
                 f"任务队列已满（上限 {QUEUE_MAX}），等前面的任务跑完再提交"
@@ -156,28 +164,28 @@ def submit(job_name: str, jobs_dir: str) -> str:
     return task_id
 
 
-def list_tasks(limit: int = 20) -> list[dict]:
-    """最近的任务（新的在前）；不含 log 大字段（要日志用 get_task）。"""
+def list_tasks(limit: int = 20, owner: str | None = None) -> list[dict]:
+    """最近的任务（新的在前，只看该账号的）；不含 log 大字段（要日志用 get_task）。"""
     try:
         limit = max(1, min(int(limit), 500))
     except (TypeError, ValueError):
         limit = 20
-    doc = localstore.read_json(_TASKS_FILE, _empty_state())
+    doc = localstore.read_json(_state_key(owner), _empty_state())
     tasks = _tasks_map(doc)
     items = [(idx, _task_view(raw)) for idx, raw in enumerate(tasks.values())]
     items.sort(key=lambda pair: (pair[1]["created_at"], pair[0]), reverse=True)
     return [item for _, item in items[:limit]]
 
 
-def get_task(task_id: str) -> dict | None:
-    """任务详情（含 log）；不存在返回 None。"""
+def get_task(task_id: str, owner: str | None = None) -> dict | None:
+    """任务详情（含 log，只看该账号的）；不存在返回 None。"""
     if not task_id:
         return None
-    doc = localstore.read_json(_TASKS_FILE, _empty_state())
+    doc = localstore.read_json(_state_key(owner), _empty_state())
     raw = _tasks_map(doc).get(task_id)
     if not isinstance(raw, dict):
         return None
-    return _task_view(raw, log=_read_log(task_id))
+    return _task_view(raw, log=_read_log(task_id, owner))
 
 
 def wait_idle(timeout: float = 5.0) -> bool:
@@ -210,7 +218,7 @@ def _worker_loop() -> None:
     global _WORKER
     while True:
         try:
-            task_id, job_name, jobs_dir = _Q.get_nowait()
+            task_id, job_name, jobs_dir, owner = _Q.get_nowait()
         except queue.Empty:
             with _LOCK:
                 if _Q.empty():
@@ -219,7 +227,7 @@ def _worker_loop() -> None:
                     return
                 continue
         try:
-            _run_task(task_id, job_name, jobs_dir)
+            _run_task(task_id, job_name, jobs_dir, owner)
         except Exception:
             pass        # _run_task 已尽力把失败写回元数据；worker 不能因为单条任务挂掉
         finally:
@@ -268,16 +276,16 @@ def _run_job(job_name: str, jobs_dir: str, log) -> str:
             f"写 {stats.get('written', 0)}")
 
 
-def _run_task(task_id: str, job_name: str, jobs_dir: str) -> None:
+def _run_task(task_id: str, job_name: str, jobs_dir: str, owner: str | None = None) -> None:
     try:
-        _touch_log(task_id)
-        _update_task(task_id, status="running", started_at=_now(), message="")
+        _touch_log(task_id, owner)
+        _update_task(task_id, owner=owner, status="running", started_at=_now(), message="")
 
         def log(*args, **kwargs) -> None:
             line = " ".join(str(a) for a in args if a is not None).rstrip("\n")
             if not line:
                 return
-            _append_log(task_id, line + "\n")
+            _append_log(task_id, line + "\n", owner)
 
         try:
             message = _run_job(job_name, jobs_dir, log)
@@ -289,11 +297,12 @@ def _run_task(task_id: str, job_name: str, jobs_dir: str) -> None:
                 log(f"[failed] {message}")
             except Exception:
                 pass
-        _update_task(task_id, status=status, finished_at=_now(), message=message[:1000])
+        _update_task(task_id, owner=owner, status=status, finished_at=_now(), message=message[:1000])
     except Exception as e:
         try:
             _update_task(
                 task_id,
+                owner=owner,
                 status="failed",
                 finished_at=_now(),
                 message=f"{type(e).__name__}: {e}"[:1000],

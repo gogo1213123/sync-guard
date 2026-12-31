@@ -1,10 +1,11 @@
 """获取层 · ETL 调度：按 cron 定时跑作业（架构图：获取层 → ETL 调度工具）。
 
-调度配置存 SYNCGUARD_HOME/scheduler.json（本地 JSON 文档，仓库外，和账号 / 连接档案同目录）；
-作业本身仍由用户作业目录（SYNCGUARD_HOME/jobs）的 *.yaml 定义。
+调度配置存账号工作区（v4.0.0：SYNCGUARD_HOME/users/<账号>/scheduler.json，账号之间互相独立；
+不传 owner 时退回旧路径 SYNCGUARD_HOME/scheduler.json —— 兼容命令行 / 老测试）。
+作业本身由该账号作业目录（SYNCGUARD_HOME/users/<账号>/jobs）的 *.yaml 定义。
 
 cron = 5 段：分 时 日 月 周（0/7 = 周日），支持 `*`、`*/n`、`a-b`、`a,b`。
-后台循环在 run_web.py 启动时开一个 daemon 线程跑 loop()；设 SYNCGUARD_SCHEDULER=0 可关闭。
+后台循环在 run_web.py 启动时开一个 daemon 线程跑 loop()（逐账号检查到期调度）；设 SYNCGUARD_SCHEDULER=0 可关闭。
 """
 from __future__ import annotations
 
@@ -16,6 +17,7 @@ import time
 import yaml
 
 from syncguard import localstore
+from syncguard import workspace
 
 RANGES = [(0, 59), (0, 23), (1, 31), (1, 12), (0, 7)]
 FMT = "%Y-%m-%d %H:%M:%S"
@@ -27,17 +29,22 @@ class CronError(RuntimeError):
     pass
 
 
-def state_path() -> str:
-    return localstore.path_for(_STATE_FILE)
+def _state_key(owner: str | None = None) -> str:
+    """v4.0.0：调度状态按账号分文件（users/<账号>/scheduler.json）；owner 为空走旧路径。"""
+    return workspace.state_key(owner, _STATE_FILE) if owner else _STATE_FILE
+
+
+def state_path(owner: str | None = None) -> str:
+    return localstore.path_for(_state_key(owner))
 
 
 def _empty_state() -> dict:
     return {"next_run_id": 1, "jobs": {}, "runs": []}
 
 
-def _state(doc=None) -> dict:
+def _state(doc=None, owner: str | None = None) -> dict:
     if doc is None:
-        doc = localstore.read_json(_STATE_FILE, _empty_state())
+        doc = localstore.read_json(_state_key(owner), _empty_state())
     if not isinstance(doc, dict):
         raise ValueError("调度数据文件格式错误：scheduler.json")
     jobs = doc.get("jobs")
@@ -166,19 +173,20 @@ def next_run(expr: str, after=None) -> str:
 
 
 # ------------------------------------------------------------------ 存取
-def list_schedules() -> list[dict]:
-    state = _state()
+def list_schedules(owner: str | None = None) -> list[dict]:
+    state = _state(owner=owner)
     jobs = state["jobs"]
     return [_job_view(name, jobs[name]) for name in sorted(jobs)]
 
 
-def get_schedule(name: str) -> dict | None:
-    state = _state()
+def get_schedule(name: str, owner: str | None = None) -> dict | None:
+    state = _state(owner=owner)
     raw = state["jobs"].get(name)
     return _job_view(name, raw) if raw is not None else None
 
 
-def set_schedule(name: str, cron: str, enabled: bool = True) -> dict:
+def set_schedule(name: str, cron: str, enabled: bool = True,
+                 owner: str | None = None) -> dict:
     cron = (cron or "").strip()
     nxt = next_run(cron)                      # 校验 + 算下次
     created_at = _now()
@@ -208,11 +216,11 @@ def set_schedule(name: str, cron: str, enabled: bool = True) -> dict:
             }
         return state
 
-    localstore.update_json(_STATE_FILE, _empty_state(), apply)
-    return get_schedule(name)
+    localstore.update_json(_state_key(owner), _empty_state(), apply)
+    return get_schedule(name, owner=owner)
 
 
-def remove_schedule(name: str) -> bool:
+def remove_schedule(name: str, owner: str | None = None) -> bool:
     removed = False
 
     def apply(doc: dict) -> dict:
@@ -223,11 +231,11 @@ def remove_schedule(name: str) -> bool:
             removed = True
         return state
 
-    localstore.update_json(_STATE_FILE, _empty_state(), apply)
+    localstore.update_json(_state_key(owner), _empty_state(), apply)
     return removed
 
 
-def set_enabled(name: str, enabled: bool) -> dict | None:
+def set_enabled(name: str, enabled: bool, owner: str | None = None) -> dict | None:
     flag = 1 if enabled else 0
 
     def apply(doc: dict) -> dict:
@@ -239,12 +247,12 @@ def set_enabled(name: str, enabled: bool) -> dict | None:
             state["jobs"][name] = view
         return state
 
-    localstore.update_json(_STATE_FILE, _empty_state(), apply)
-    return get_schedule(name)
+    localstore.update_json(_state_key(owner), _empty_state(), apply)
+    return get_schedule(name, owner=owner)
 
 
-def recent_runs(limit: int = 20) -> list[dict]:
-    state = _state()
+def recent_runs(limit: int = 20, owner: str | None = None) -> list[dict]:
+    state = _state(owner=owner)
     n = int(limit)
     out = [_run_view(raw) for raw in reversed(state["runs"])]
     if n >= 0:
@@ -278,15 +286,18 @@ def _record_run(doc: dict, *, name: str, started: str, finished: str,
     return state
 
 
-def run_due(jobs_dir: str, now=None) -> list[dict]:
-    """把到期的调度跑掉（单次检查）。返回本次跑了的 [{name, status, batch_id, message}]。"""
+def run_due(jobs_dir: str, now=None, owner: str | None = None) -> list[dict]:
+    """把到期的调度跑掉（单次检查）。返回本次跑了的 [{name, status, batch_id, message}]。
+
+    v4.0.0：owner = 账号 —— 读该账号的 scheduler.json，跑出来的批次也归该账号。
+    """
     from syncguard.config import load_job
     from syncguard import engine
 
     with _RUN_LOCK:
         now = now or _dt.datetime.now()
         now_s = now.strftime(FMT)
-        state = _state()
+        state = _state(owner=owner)
         due = []
         for name in sorted(state["jobs"]):
             raw = state["jobs"][name]
@@ -316,6 +327,7 @@ def run_due(jobs_dir: str, now=None) -> list[dict]:
                     msg = f"融合 {r['rows']} 行 -> {r['table']}"
                 else:
                     cfg = load_job(path)
+                    cfg.owner = owner or ""        # v4.0.0：定时跑出来的批次归这个账号
                     stats = engine.run(cfg, log=lambda *a, **k: None)
                     batch = stats.get("batch_id") or ""
                     msg = f"读 {stats.get('read')} 写 {stats.get('written')}"
@@ -330,7 +342,7 @@ def run_due(jobs_dir: str, now=None) -> list[dict]:
                 nxt = None
 
             localstore.update_json(
-                _STATE_FILE,
+                _state_key(owner),
                 _empty_state(),
                 lambda doc, name=name, started=started, finished=finished,
                        status=status, batch=batch, msg=msg, nxt=nxt: _record_run(
@@ -348,11 +360,28 @@ def run_due(jobs_dir: str, now=None) -> list[dict]:
         return out
 
 
-def loop(jobs_dir: str, interval: int = 30) -> None:
-    """后台循环（run_web.py 启动时开 daemon 线程跑这个）。"""
+def run_due_all(now=None) -> list[dict]:
+    """v4.0.0：逐个启用账号检查到期调度（账号之间互相独立，各看各的 scheduler.json / jobs）。"""
+    from syncguard import auth, jobstore
+
+    out: list[dict] = []
+    for user in auth.list_users():
+        if not user.get("active"):
+            continue
+        name = user["username"]
+        try:
+            jobs_dir = jobstore.jobs_dir_for(name)
+            out.extend(run_due(jobs_dir, now=now, owner=name))
+        except Exception:
+            continue
+    return out
+
+
+def loop(interval: int = 30) -> None:
+    """后台循环（run_web.py 启动时开 daemon 线程跑这个）：每次把所有账号的到期调度都看一遍。"""
     while True:
         try:
-            run_due(jobs_dir)
+            run_due_all()
         except Exception:
             pass
         time.sleep(interval)

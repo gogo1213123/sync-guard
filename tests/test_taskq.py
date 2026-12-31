@@ -257,13 +257,14 @@ def test_run_async_queue_full_returns_429(client, env, monkeypatch):
     h = {"X-CSRF-Token": _csrf(client)}
 
     q = _queue.Queue(maxsize=1)
-    q.put(("busy", "agg_full", env["jobs"]))     # 先占满
+    q.put(("busy", "agg_full", env["jobs"], None))     # 先占满（v4.0.0：队列项多了 owner 一列）
     monkeypatch.setattr(taskq, "_Q", q)
 
     r = client.post("/api/v1/jobs/agg_full/run-async", headers=h)
     assert r.status_code == 429, r.text
     assert "队列已满" in r.json()["error"]
-    state = localstore.read_json("tasks.json", {"tasks": {}})
+    # v4.0.0：任务按账号隔离，op_full 的 tasks.json 在 users/op_full/ 下
+    state = localstore.read_json("users/op_full/tasks.json", {"tasks": {}})
     assert any(t.get("status") == "rejected" for t in state["tasks"].values())
     # 清掉占位任务：env fixture 的 wait_idle 会看 unfinished_tasks
     q.get_nowait()

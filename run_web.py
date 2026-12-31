@@ -14,13 +14,15 @@ from webapp.app import app
 
 
 def _start_scheduler():
-    """run_web.py 启动时开一个后台线程跑调度（SYNCGUARD_SCHEDULER=0 可关）。"""
+    """run_web.py 启动时开一个后台线程跑调度（SYNCGUARD_SCHEDULER=0 可关）。
+
+    v4.0.0：调度按账号隔离 —— 后台线程每次遍历所有启用账号，各看各的调度 / 作业目录。
+    """
     if os.environ.get("SYNCGUARD_SCHEDULER", "1") == "0":
         return
     import threading
-    from syncguard import jobstore, scheduler as sch
-    jobs_dir = jobstore.user_jobs_dir()
-    threading.Thread(target=sch.loop, args=(jobs_dir,), daemon=True).start()
+    from syncguard import scheduler as sch
+    threading.Thread(target=sch.loop, daemon=True).start()
 
 
 def _lan_ip() -> str:
@@ -45,6 +47,12 @@ if __name__ == "__main__":
         print(f"    初始密码：{pwd}")
         print("请登录后立刻改掉：python -m syncguard user passwd --name admin")
         print("=" * 60)
+
+    # v4.0.0 账号隔离：把 v3.x 的 HOME 根下共享数据搬进 admin 工作区（只迁一次）
+    from syncguard import workspace
+    mig = workspace.migrate_legacy()
+    if mig.get("moved"):
+        print(f"[迁移] 旧版共享数据已迁到账号 {mig['owner']} 的工作区：{', '.join(mig['moved'])}")
 
     spa_index = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                              "webapp", "static", "app", "index.html")

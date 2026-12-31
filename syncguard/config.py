@@ -60,6 +60,9 @@ class JobConfig:
     # v2.0.1：源端行数较上一批的跌幅阈值；低于它就按 empty_source 熔断。
     # 0 表示不检查（上游本来就只保留近 N 天、或确实要整体缩量时关掉）。
     min_rows_ratio: float = 0.5
+    # v4.0.0：账号隔离 —— 这次运行归哪个账号（写进 ctl_batch.owner）。
+    # 空串 = 未指定（CLI / 旧调用），批次 owner 记为 NULL。
+    owner: str = ""
 
     @property
     def tech_cols(self) -> list[str]:

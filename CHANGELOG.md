@@ -1,5 +1,31 @@
 # Changelog
 
+## v4.0.0 — 2026-12-31
+
+「每个账号之间的东西应该互相独立」：**账号工作区** —— 账号自己的东西全部按账号分目录 / 分归属，换个账号登录不再看到别人的作业、工作台、调度、任务、规则表、运行记录。
+
+不兼容变更
+
+- 状态文件按账号分目录：`SYNCGUARD_HOME/users/<账号>/` 下放 `jobs/`（作业 + 映射规格）、`runs/`（新建作业的默认 run_dir）、`studio.json`、`scheduler.json`、`tasks.json`、`task_logs/`、`std_tables.json`、`rule_tables/`、`tmp/`；账号之间互不相干
+- 升级自动迁移：`run_web.py` 启动时 `workspace.migrate_legacy()` 把 v3.x 的 `SYNCGUARD_HOME` 根下共享数据整体搬进 `admin` 工作区（只迁一次，标记 `users/.legacy_migrated.json`）；`runs/` 不动（老作业 YAML 里 `run_dir` 指向它）
+- `ctl_batch` 增加 `owner` 列（老库 `ensure_control()` 自动补列并提示属主 SQL）：批次归属账号；升级前的老批次 `owner` 为空、仍可见
+- 账号名规则收紧：`auth.create_user` 只允许 `[A-Za-z0-9_.-]{2,32}`（与用户管理 API 一致）—— 工作区目录名直接用账号名
+- CLI：`spec` / `schedule` 增加 `--user`（也可 `SYNCGUARD_USER`；只有一个启用账号时自动取它）
+
+新功能
+
+- 新增 `syncguard/workspace.py`：账号工作区路径（`user_root` / `user_path` / `state_key`）+ 旧数据迁移（`legacy_owner` / `migrate_legacy`）
+- Web API 全部按登录账号取工作区：`/jobs*`、`/mapping*`、`/mappings*`、`/studio`、`/schedules*`、`/std-tables*`、`/tasks*`、`/metadata/lineage`、`/layers`；`taskq` / `scheduler` / `stdtables` 都加了 `owner` 参数（默认 None 走旧路径，兼容 CLI / 老测试）
+- 调度后台线程 `scheduler.loop()` 改成逐账号检查（`run_due_all`）；定时跑出来的批次 `owner` = 该账号
+- `ctl_batch.owner`：`control.create_batch / latest_batch / last_committed_rows` 加 `owner`；`engine.job_lock` 的 key 带账号（不同账号的同名作业互不阻塞）；`/runs` 只列自己的批次，`/runs/{id}`、`/runs/{id}/reconcile` 别人的批次 → 404；`_heal_stale_running` 只收当前账号的卡死批次
+- 顺手补漏：新建 / 编辑作业与映射时也校验 `admin_only` 连接（此前非管理员只是列表看不到，按名引用还能过）
+- 前端文案更新为账号工作区路径（Guide / Mapping / Studio）
+
+测试
+
+- 新增 `tests/test_user_isolation.py`（4 条）：旧数据迁移 + 账号名规则、工作台 / 标准表隔离、同名作业的作业 / 调度 / 批次隔离、任务队列隔离
+- `tests/test_api_v1.py` / `tests/test_taskq.py` 适配按账号路径；全量 **263 passed / 2 skipped**
+
 ## v3.1.0 — 2026-12-31
 
 「测试库」只给管理员看：连接档案加 `admin_only`；README 写入另一台机器跑的 2000 万行验证。

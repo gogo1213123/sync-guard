@@ -29,6 +29,7 @@ import zipfile
 from xml.etree import ElementTree as ET
 
 from syncguard import spec as sp
+from syncguard import workspace
 from syncguard.connstore import home_dir
 
 SOURCE_NAMES = {
@@ -37,16 +38,22 @@ SOURCE_NAMES = {
 }
 
 
-def catalog_path() -> str:
+def catalog_path(owner: str | None = None) -> str:
+    """标准表目录 JSON。v4.0.0：传 owner 就是该账号工作区里的（users/<账号>/std_tables.json）。"""
+    if owner:
+        return os.path.join(workspace.user_root(owner), "std_tables.json")
     return os.path.join(home_dir(), "std_tables.json")
 
 
-def rule_tables_dir() -> str:
+def rule_tables_dir(owner: str | None = None) -> str:
     """规则表文件夹：每个导入的规则表都归一成一份 CSV 存这里（可直接用 Excel 打开 / 重新导入 / 删掉即失效）。
 
-    位置：``SYNCGUARD_HOME/rule_tables/``。和 ``std_tables.json``（索引）分开放：
+    位置：v4.0.0 起按账号放 ``SYNCGUARD_HOME/users/<账号>/rule_tables/``（owner 为空时退回旧的
+    ``SYNCGUARD_HOME/rule_tables/``）。和 ``std_tables.json``（索引）分开放：
     JSON 是给程序读的合并目录，文件夹里是「一份文件 = 一次导入」的可管理原件（统一格式）。
     """
+    if owner:
+        return os.path.join(workspace.user_root(owner), "rule_tables")
     return os.path.join(home_dir(), "rule_tables")
 
 
@@ -76,12 +83,12 @@ def _tables_to_csv(tables: list[dict]) -> bytes:
     return buf.getvalue().encode("utf-8-sig")   # 带 BOM：Windows 上 Excel 直接打开不乱码
 
 
-def _store_rule_file(original_name: str, tables: list[dict]) -> str:
+def _store_rule_file(original_name: str, tables: list[dict], owner: str | None = None) -> str:
     """把这次导入的表写成一份归一化 CSV（rule_tables/<名字>.csv），并给每张表记上 file。"""
     if not tables:
         return ""
     fn = _rule_file_name(original_name)
-    d = rule_tables_dir()
+    d = rule_tables_dir(owner)
     os.makedirs(d, exist_ok=True)
     with open(os.path.join(d, fn), "wb") as f:
         f.write(_tables_to_csv(tables))
@@ -90,8 +97,8 @@ def _store_rule_file(original_name: str, tables: list[dict]) -> str:
     return fn
 
 
-def load_catalog() -> dict:
-    p = catalog_path()
+def load_catalog(owner: str | None = None) -> dict:
+    p = catalog_path(owner)
     if not os.path.exists(p):
         return {"imported_at": "", "sources": [], "tables": []}
     with open(p, "r", encoding="utf-8") as f:
@@ -100,7 +107,7 @@ def load_catalog() -> dict:
     doc.setdefault("sources", [])
     doc.setdefault("tables", [])
     # 规则表文件夹里的文件被手动删掉（或整个文件夹清了）→ 对应标准表自动失效，不用两头维护
-    d = rule_tables_dir()
+    d = rule_tables_dir(owner)
     if os.path.isdir(d):
         alive = {fn for fn in os.listdir(d) if fn.lower().endswith(".csv")}
         doc["tables"] = [t for t in doc["tables"] if not t.get("file") or t.get("file") in alive]
@@ -108,12 +115,12 @@ def load_catalog() -> dict:
     return doc
 
 
-def list_rule_files() -> list[dict]:
+def list_rule_files(owner: str | None = None) -> list[dict]:
     """规则表文件夹里已经归一化好的文件清单（管理/删除用）。"""
-    d = rule_tables_dir()
+    d = rule_tables_dir(owner)
     if not os.path.isdir(d):
         return []
-    doc = load_catalog()
+    doc = load_catalog(owner)
     src_by_rule = {s.get("rule_file"): s for s in doc.get("sources", []) if s.get("rule_file")}
     tables_by_file: dict[str, list] = {}
     for t in doc.get("tables", []):
@@ -141,27 +148,27 @@ def list_rule_files() -> list[dict]:
     return out
 
 
-def delete_rule_file(name: str) -> dict:
+def delete_rule_file(name: str, owner: str | None = None) -> dict:
     """删掉 rule_tables/ 里的一个文件，并把它带来的标准表从目录里摘掉（幂等）。"""
     raw = str(name or "").strip()
     fn = os.path.basename(raw)
     if not fn or fn != raw or not fn.lower().endswith(".csv") or ".." in fn:
         raise ValueError("文件名不合法")
-    full = os.path.join(rule_tables_dir(), fn)
+    full = os.path.join(rule_tables_dir(owner), fn)
     existed = os.path.exists(full)
     # 先读目录（文件还在 → 这次导入的表还看得到），再删文件、摘表、回写
-    doc = load_catalog()
+    doc = load_catalog(owner)
     removed = [t.get("table") for t in doc.get("tables", []) if t.get("file") == fn]
     doc["tables"] = [t for t in doc.get("tables", []) if t.get("file") != fn]
     doc["sources"] = [s for s in doc.get("sources", []) if s.get("rule_file") != fn]
     if existed:
         os.remove(full)
-    save_catalog(doc)
+    save_catalog(doc, owner=owner)
     return {"file": fn, "existed": existed, "removed_tables": removed}
 
 
-def save_catalog(doc: dict) -> None:
-    p = catalog_path()
+def save_catalog(doc: dict, owner: str | None = None) -> None:
+    p = catalog_path(owner)
     os.makedirs(os.path.dirname(p), exist_ok=True)
     with open(p, "w", encoding="utf-8", newline="\n") as f:
         json.dump(doc, f, ensure_ascii=False, indent=1)
@@ -215,7 +222,7 @@ def _dataset_to_table(ds) -> dict:
     }
 
 
-def import_files(paths: list[str]) -> dict:
+def import_files(paths: list[str], owner: str | None = None) -> dict:
     """解析若干 .docx / .txt 导出 → 覆盖写 std_tables.json（同时每个文件存一份归一化 CSV 到 rule_tables/）。"""
     tables: list[dict] = []
     seen: set[str] = set()
@@ -228,7 +235,7 @@ def import_files(paths: list[str]) -> dict:
         base = os.path.basename(path)
         got = [_dataset_to_table(ds) for ds in cat.datasets if ds.table and ds.table not in seen]
         seen.update(t["table"] for t in got)
-        rule_file = _store_rule_file(base, got)
+        rule_file = _store_rule_file(base, got, owner)
         tables.extend(got)
         sources.append({
             "file": base,
@@ -243,7 +250,7 @@ def import_files(paths: list[str]) -> dict:
         "sources": sources,
         "tables": tables,
     }
-    save_catalog(doc)
+    save_catalog(doc, owner=owner)
     return doc
 
 
@@ -374,10 +381,10 @@ def _table_name_from_file(filename: str) -> str:
     return re.sub(r"[^A-Za-z0-9_]+", "_", stem).strip("_") or "rule_table"
 
 
-def _docx_or_dump_bytes(filename: str, data: bytes):
-    """docx / txt 文本导出：写到 SYNCGUARD_HOME/tmp 下再交给 spec 解析（不碰 C 盘）。"""
+def _docx_or_dump_bytes(filename: str, data: bytes, owner: str | None = None):
+    """docx / txt 文本导出：写到账号工作区 tmp（或旧 SYNCGUARD_HOME/tmp）下再交给 spec 解析（不碰 C 盘）。"""
     suffix = os.path.splitext(filename)[1].lower() or ".docx"
-    tmpdir = os.path.join(home_dir(), "tmp")
+    tmpdir = workspace.user_path(owner, "tmp") if owner else os.path.join(home_dir(), "tmp")
     os.makedirs(tmpdir, exist_ok=True)
     tmp = os.path.join(tmpdir, f"std_upload_{int(time.time() * 1000)}{suffix}")
     with open(tmp, "wb") as f:
@@ -409,7 +416,7 @@ def _check_zip_budget(data: bytes, suffix: str) -> None:
             f"{ZIP_MAX_UNCOMPRESSED // (1024 * 1024)} MB），已拒绝"
         )
 
-def import_bytes(filename: str, data: bytes) -> dict:
+def import_bytes(filename: str, data: bytes, owner: str | None = None) -> dict:
     """网页上传：按后缀解析（.docx / .xlsx / .csv / .txt 文本导出）→ 并入标准表目录。"""
     name = os.path.basename(filename or "")
     suffix = os.path.splitext(name)[1].lower()
@@ -421,9 +428,9 @@ def import_bytes(filename: str, data: bytes) -> dict:
     default_table = _table_name_from_file(name)
 
     if suffix == ".docx":
-        tables = _docx_or_dump_bytes(name, data)
+        tables = _docx_or_dump_bytes(name, data, owner)
     elif suffix == ".txt":
-        tables = _docx_or_dump_bytes(name, data)
+        tables = _docx_or_dump_bytes(name, data, owner)
     elif suffix == ".csv":
         text = None
         for enc in ("utf-8-sig", "utf-8", "gbk"):
@@ -449,9 +456,9 @@ def import_bytes(filename: str, data: bytes) -> dict:
                          "（.docx 需要是采集目录版式：数据项代码+主键 或 字段名+宽度）")
 
     # 统一格式落盘：rule_tables/<原文件名>.csv（以后可直接再导入 / 用 Excel 打开 / 删掉即失效）
-    rule_file = _store_rule_file(name, tables)
+    rule_file = _store_rule_file(name, tables, owner)
 
-    doc = load_catalog()
+    doc = load_catalog(owner)
     new_names = {t["table"] for t in tables}
     keep = [t for t in doc.get("tables", [])
             if t.get("file") != rule_file and t.get("table") not in new_names]
@@ -467,7 +474,7 @@ def import_bytes(filename: str, data: bytes) -> dict:
         "tables": len(tables), "fields": sum(len(t.get("fields") or []) for t in tables),
     })
     doc["sources"] = srcs
-    save_catalog(doc)
+    save_catalog(doc, owner=owner)
     return {
         "imported": [{"table": t["table"], "title": t.get("title", ""),
                       "field_count": len(t.get("fields") or [])} for t in tables],
@@ -476,14 +483,14 @@ def import_bytes(filename: str, data: bytes) -> dict:
     }
 
 
-def summarize(doc: dict | None = None) -> dict:
+def summarize(doc: dict | None = None, owner: str | None = None) -> dict:
     """列表用摘要（不带 fields 明细）；files = rule_tables/ 里的文件清单（管理/删除用）。"""
-    doc = doc or load_catalog()
+    doc = doc or load_catalog(owner)
     return {
         "imported_at": doc.get("imported_at", ""),
         "sources": doc.get("sources", []),
-        "files": list_rule_files(),
-        "dir": rule_tables_dir(),
+        "files": list_rule_files(owner),
+        "dir": rule_tables_dir(owner),
         "items": [{
             "table": t["table"],
             "title": t.get("title", ""),
@@ -496,14 +503,14 @@ def summarize(doc: dict | None = None) -> dict:
     }
 
 
-def get_table(name: str) -> dict | None:
+def get_table(name: str, owner: str | None = None) -> dict | None:
     name = (name or "").strip()
     if not name:
         return None
-    for t in load_catalog().get("tables", []):
+    for t in load_catalog(owner).get("tables", []):
         if t.get("table") == name:
             return t
-    for t in load_catalog().get("tables", []):
+    for t in load_catalog(owner).get("tables", []):
         if str(t.get("title") or "") == name:
             return t
     return None

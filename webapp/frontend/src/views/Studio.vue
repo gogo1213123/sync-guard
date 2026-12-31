@@ -725,7 +725,7 @@ async function copyText(text: string) {
   }
 }
 
-// ---------------- 工作流改名 / 节点位置（存 SYNCGUARD_HOME/studio.json） ----------------
+// ---------------- 工作流改名 / 节点位置（存 SYNCGUARD_HOME/users/<账号>/studio.json） ----------------
 async function saveStudio(payload: { flows?: Record<string, string>; positions?: Record<string, { x: number; y: number } | null> }) {
   if (!auth.canOperate) return
   try {
